@@ -241,7 +241,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.72-OPTIONAL-FIREBASE-LOCAL-MODE-AR-20261203';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.74-ANDROID-FAST-BOOT-20261203';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -3619,10 +3619,11 @@ async function withApiUserLock(username,fn){
   tracked=run.finally(()=>{if(API_USER_LOCKS.get(k)===tracked)API_USER_LOCKS.delete(k)});
   API_USER_LOCKS.set(k,tracked); return tracked;
 }
-// Firebase is OPTIONAL. The public site, login and local account store must work even
-// when the owner has not connected a Firebase project. Never silently contact a bundled
-// database: enable Firebase only after an explicit Railway variable or an authenticated
-// admin-panel connection has been configured.
+// Restore the original Sada Iraq Firebase connection. The Railway environment variable
+// or an explicitly saved admin-panel connection takes precedence; if neither exists, keep
+// using the same project database that earlier releases used. This preserves account,
+// wallet, order and service-catalog continuity across deployments.
+const BUNDLED_FIREBASE_DATABASE_URL='https://sada-iraq-app-default-rtdb.firebaseio.com';
 const FIREBASE_CONNECTION_CONFIG_FILE=path.join(DATA,'firebase-connection.json');
 const FIREBASE_SERVICE_ACCOUNT_PRIVATE_FILE=path.join(DATA,'firebase-service-account.json');
 function firebaseDatabaseProjectHint(raw){
@@ -3645,14 +3646,12 @@ function loadFirebaseConnectionConfig(){
 }
 const SAVED_FIREBASE_CONNECTION_CONFIG=loadFirebaseConnectionConfig();
 const CONFIGURED_FIREBASE_DATABASE_URL=String(process.env.FIREBASE_DATABASE_URL||'').trim().replace(/\/+$/,'');
-// SADA_STORAGE_MODE=local is a hard override for owners who want to run without Firebase,
-// including when an old connection file or FIREBASE_DATABASE_URL is still present.
-const FORCE_LOCAL_STORAGE=/^(?:local|local-only|offline)$/i.test(String(process.env.SADA_STORAGE_MODE||'').trim());
-// A saved admin-panel connection or an explicit environment URL enables Firebase only
-// when local-only mode has not been requested. There is no bundled/default Firebase host.
-const FIREBASE_ENABLED=!FORCE_LOCAL_STORAGE&&!!(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL);
-const FIREBASE_DATABASE_URL_SOURCE=FORCE_LOCAL_STORAGE?'forced-local':(SAVED_FIREBASE_CONNECTION_CONFIG?'admin-panel':(CONFIGURED_FIREBASE_DATABASE_URL?'environment':'disabled'));
-const FIREBASE_DATABASE_URL=FIREBASE_ENABLED?String(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL).trim().replace(/\/+$/,''):'';
+// Do not let the legacy SADA_STORAGE_MODE=local value from the previous experimental
+// release silently disable Firebase. The production default remains the established
+// Sada Iraq database unless Railway or the admin panel explicitly selects another URL.
+const FIREBASE_DATABASE_URL_SOURCE=SAVED_FIREBASE_CONNECTION_CONFIG?'admin-panel':(CONFIGURED_FIREBASE_DATABASE_URL?'environment':'bundled-default');
+const FIREBASE_DATABASE_URL=String(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL||BUNDLED_FIREBASE_DATABASE_URL).trim().replace(/\/+$/,'');
+const FIREBASE_ENABLED=!!FIREBASE_DATABASE_URL;
 function firebaseDatabaseDiagnosticInfo(){
   let host='',databaseProjectHint='';
   try{
@@ -11317,22 +11316,24 @@ async function routeAPI(req,res,urlObj){
     const uiVersion=readMeta(html,'sada-version'),uiBuildId=readMeta(html,'sada-build-id');
     const addon=readText('api-addon.js'),addonVersion=String(addon.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addon.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||'');
     const addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;
-    const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&packageVersion===APP_VERSION&&packageBuild===BUILD_ID&&configVersion===APP_VERSION&&configBuild===BUILD_ID&&addonConsistent;
+    const deferredRuntimeScriptCount=(html.match(/<script\b[^>]*type=["']application\/x-sada-deferred-runtime["']/gi)||[]).length;
+    const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&html.includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP');
+    const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&packageVersion===APP_VERSION&&packageBuild===BUILD_ID&&configVersion===APP_VERSION&&configBuild===BUILD_ID&&addonConsistent&&deferredRuntimeConsistent;
     const digest=html?crypto.createHash('sha256').update(html).digest('hex'):'';
     res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
     res.setHeader('CDN-Cache-Control','no-store');
     res.setHeader('Surrogate-Control','no-store');
     res.setHeader('X-Sada-Release-Version',APP_VERSION);res.setHeader('X-Sada-Release-Build',BUILD_ID);
-    return json(res,deploymentConsistent?200:503,{ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,versionFile,buildFile,packageVersion,packageBuild,configVersion,configBuild,deploymentConsistent,htmlSha256:digest,branch:process.env.RAILWAY_GIT_BRANCH||null,commit:process.env.RAILWAY_GIT_COMMIT_SHA||null,checkedAt:new Date().toISOString()});
+    return json(res,deploymentConsistent?200:503,{ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,deferredRuntimeScriptCount,deferredRuntimeConsistent,versionFile,buildFile,packageVersion,packageBuild,configVersion,configBuild,deploymentConsistent,htmlSha256:digest,branch:process.env.RAILWAY_GIT_BRANCH||null,commit:process.env.RAILWAY_GIT_COMMIT_SHA||null,checkedAt:new Date().toISOString()});
   }
   if(p==='/api/health') {
     let uiVersion='', uiBuildId='', versionFile='', buildFile='';
     try { const html=fs.readFileSync(path.join(ROOT,'index.html'),'utf8'); uiVersion=String(html.match(/<meta\s+name=["']sada-version["']\s+content=["']([^"']+)["']/i)?.[1]||''); uiBuildId=String(html.match(/<meta\s+name=["']sada-build-id["']\s+content=["']([^"']+)["']/i)?.[1]||''); } catch(_) {}
     try { versionFile=fs.readFileSync(path.join(ROOT,'version.txt'),'utf8').trim(); } catch(_) {}
     try { buildFile=fs.readFileSync(path.join(ROOT,'BUILD_ID.txt'),'utf8').trim(); } catch(_) {}
-    let releasePackage={},releaseConfig={},addonText='';try{releasePackage=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8'))}catch(_){}try{releaseConfig=JSON.parse(fs.readFileSync(path.join(ROOT,'config.json'),'utf8'))}catch(_){}try{addonText=fs.readFileSync(path.join(ROOT,'api-addon.js'),'utf8')}catch(_){}const addonVersion=String(addonText.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addonText.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&String(releasePackage.version||'').split('.').slice(0,2).join('.')===APP_VERSION&&releasePackage.buildId===BUILD_ID&&releaseConfig.version===APP_VERSION&&releaseConfig.buildId===BUILD_ID&&addonConsistent;
+    let releasePackage={},releaseConfig={},addonText='';try{releasePackage=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8'))}catch(_){}try{releaseConfig=JSON.parse(fs.readFileSync(path.join(ROOT,'config.json'),'utf8'))}catch(_){}try{addonText=fs.readFileSync(path.join(ROOT,'api-addon.js'),'utf8')}catch(_){}const addonVersion=String(addonText.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addonText.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;const deferredRuntimeScriptCount=(String(fs.readFileSync(path.join(ROOT,'index.html'),'utf8')).match(/<script\b[^>]*type=["']application\/x-sada-deferred-runtime["']/gi)||[]).length;const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&fs.readFileSync(path.join(ROOT,'index.html'),'utf8').includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP');const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&String(releasePackage.version||'').split('.').slice(0,2).join('.')===APP_VERSION&&releasePackage.buildId===BUILD_ID&&releaseConfig.version===APP_VERSION&&releaseConfig.buildId===BUILD_ID&&addonConsistent&&deferredRuntimeConsistent;
     const dbInfo=firebaseDatabaseDiagnosticInfo();
-    const health={ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,versionFile,buildFile,deploymentConsistent,dataStorageMode:DATA_IS_EXTERNAL?'external-directory':'release-local',firebaseUrlConfigured:!!FIREBASE_DATABASE_URL,firebaseDatabaseSource:FIREBASE_DATABASE_URL_SOURCE,firebaseServerAuthConfigured:firebaseAuthAvailable(),firebaseDatabaseDriver:firebaseAdminEnabled()?'admin-sdk':'rest-oauth',priceGuard:PRICE_GUARD_ENABLED,securityPatch:'1.6.92',providerCount:Object.keys(providerStore().providers||{}).length,time:new Date().toISOString(),node:process.version};
+    const health={ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,deferredRuntimeScriptCount,deferredRuntimeConsistent,versionFile,buildFile,deploymentConsistent,dataStorageMode:DATA_IS_EXTERNAL?'external-directory':'release-local',firebaseUrlConfigured:!!FIREBASE_DATABASE_URL,firebaseDatabaseSource:FIREBASE_DATABASE_URL_SOURCE,firebaseServerAuthConfigured:firebaseAuthAvailable(),firebaseDatabaseDriver:firebaseAdminEnabled()?'admin-sdk':'rest-oauth',priceGuard:PRICE_GUARD_ENABLED,securityPatch:'1.6.92',providerCount:Object.keys(providerStore().providers||{}).length,time:new Date().toISOString(),node:process.version};
     // Keep operational configuration details private; only an authenticated admin can inspect them.
     if(isAdmin(req)){const credentialStatus=firebaseServiceAccountStatus();health.firebaseDatabase={host:dbInfo.host,source:dbInfo.source,databaseProjectHint:dbInfo.databaseProjectHint,serviceAccountProjectId:dbInfo.serviceAccountProjectId||null,configuredWebProjectId:dbInfo.configuredWebProjectId||null,serviceAccountProjectMatch:dbInfo.serviceAccountProjectMatch};health.securityConfig={sessionSecretConfigured:!!String(process.env.SESSION_SECRET||'').trim(),sessionSigningKeySource:SESSION_SECRET_SOURCE,sessionSigningKeyStable:['environment','firebase-service-credential','firebase-database-secret','admin-password-hash-env','sada-encryption-key','bundled-admin-auth-hash'].includes(SESSION_SECRET_SOURCE)||(DATA_IS_EXTERNAL&&['persistent-file','created-file'].includes(SESSION_SECRET_SOURCE)),dedicatedEncryptionKeyConfigured:!!String(process.env.SADA_ENCRYPTION_KEY||'').trim(),stableEncryptionAvailable:telegramEncryptionReady(),firebaseConfigured:!!FIREBASE_DATABASE_URL,firebaseServiceAccountConfigured:credentialStatus.ok,firebaseCredentialStatus:{ok:credentialStatus.ok,code:credentialStatus.code,source:credentialStatus.source,message:credentialStatus.message},firebaseDatabaseSecretConfigured:!!String(process.env.FIREBASE_DATABASE_SECRET||'').trim(),firebaseAuthAvailable:firebaseAuthAvailable(),emailServiceConfigured:!!(String(process.env.RESEND_API_KEY||'').trim()&&String(process.env.RESEND_FROM_EMAIL||process.env.EMAIL_FROM||'').trim()),telegramTokenFromEnvironment:!!String(process.env.TELEGRAM_BOT_TOKEN||'').trim(),adminPasswordFromEnvironment:!!(String(process.env.ADMIN_PASSWORD||'').trim()||String(process.env.ADMIN_PASSWORD_HASH||'').trim()),adminPasswordConfigured:adminPasswordConfigured()};}
     return json(res,200,health);
