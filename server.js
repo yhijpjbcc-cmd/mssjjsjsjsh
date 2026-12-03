@@ -241,7 +241,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.71-POST-LOAD-FIREBASE-SDK-AR-20261203';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.72-OPTIONAL-FIREBASE-LOCAL-MODE-AR-20261203';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -1978,6 +1978,8 @@ async function findRemoteUserByUsername(username,preferredFirebaseKey=''){
   const localStore=readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
   const localEntry=Object.entries(localUsers).find(([key,v])=>fold(v?.username||key)===target||fold(key)===target);
   const localUser=localEntry?.[1]&&typeof localEntry[1]==='object'?localEntry[1]:null;
+  if(localUser&&!FIREBASE_ENABLED)return {username:String(localUser.username||localEntry[0]),user:localUser,firebasePath:'users/'+firebaseSafeKey(localEntry[0]),source:'local'};
+  if(!FIREBASE_ENABLED)return null;
   const localStrong=['email','mail','emailAddress','phone','phoneNumber','uid','firebaseUid','authUid','userId','user_id','authUserId','firebaseKey','databaseKey'];
   // Some legacy RTDB users are stored under their Firebase UID while the profile omits that UID
   // from the record itself. The exact child key is part of the account link and must be checked,
@@ -2360,7 +2362,7 @@ function recordSuccessfulUserLogin(username){
   const who=String(username||'').trim();if(!who)return '';
   const at=nowISO();
   try{const store=readJSON('users.json',{users:{}});const users=store.users&&typeof store.users==='object'?store.users:{};const key=Object.keys(users).find(k=>k===who)||Object.keys(users).find(k=>k.toLowerCase()===who.toLowerCase());if(key){users[key]={...users[key],lastLoginAt:at};store.users=users;writeJSON('users.json',store);}}catch(e){console.warn('Could not update local last-login timestamp:',String(e.message||e).slice(0,80));}
-  setImmediate(async()=>{try{const record=await findRemoteUserByUsername(who);const pathName=record?.firebasePath||('users/'+firebaseSafeKey(who));await firebasePatchJson(pathName,{lastLoginAt:at},3500);}catch(e){console.warn('Remote last-login timestamp could not be synced:',String(e.message||e).slice(0,80));}});
+  if(FIREBASE_ENABLED)setImmediate(async()=>{try{const record=await findRemoteUserByUsername(who);const pathName=record?.firebasePath||('users/'+firebaseSafeKey(who));await firebasePatchJson(pathName,{lastLoginAt:at},3500);}catch(e){console.warn('Remote last-login timestamp could not be synced:',String(e.message||e).slice(0,80));}});
   return at;
 }
 
@@ -2416,6 +2418,7 @@ async function findAccountByEmail(email){
   if(localMatches.length>1)throw new Error('البريد مرتبط بأكثر من سجل محلي؛ يلزم توحيد الحسابات يدوياً لتجنب الدخول إلى حساب خاطئ.');
   if(localMatches.length===1){const [key,user]=localMatches[0];return {username:String(user.username||key),user,firebasePath:'users/'+firebaseSafeKey(key),source:'local'};}
   if(normalized===normalizeEmail(ADMIN_USER))return {username:ADMIN_USER,user:{email:ADMIN_USER,role:'admin'},source:'admin'};
+  if(!FIREBASE_ENABLED)return null;
   const all=await firebaseGetJson('users',5000);if(!all||typeof all!=='object'||Array.isArray(all))return null;
   const matches=collectionEntries(all).filter(([key,u])=>u&&typeof u==='object'&&!Array.isArray(u)&&firebaseRecordEmail(u)===normalized);
   // Different Firebase child keys for the same email are ambiguous; never guess which password record to use.
@@ -3616,12 +3619,10 @@ async function withApiUserLock(username,fn){
   tracked=run.finally(()=>{if(API_USER_LOCKS.get(k)===tracked)API_USER_LOCKS.delete(k)});
   API_USER_LOCKS.set(k,tracked); return tracked;
 }
-// Use the explicitly configured Railway database URL when present, and fall back to
-// the bundled Sada Iraq database only when no URL was configured. The previous production
-// build silently ignored FIREBASE_DATABASE_URL, so key creation and validation could point
-// at different Firebase projects and return 401 for keys that exist in the intended database.
-// This single effective URL is shared by all Firebase reads, writes and transactions.
-const BUNDLED_FIREBASE_DATABASE_URL='https://sada-iraq-app-default-rtdb.firebaseio.com';
+// Firebase is OPTIONAL. The public site, login and local account store must work even
+// when the owner has not connected a Firebase project. Never silently contact a bundled
+// database: enable Firebase only after an explicit Railway variable or an authenticated
+// admin-panel connection has been configured.
 const FIREBASE_CONNECTION_CONFIG_FILE=path.join(DATA,'firebase-connection.json');
 const FIREBASE_SERVICE_ACCOUNT_PRIVATE_FILE=path.join(DATA,'firebase-service-account.json');
 function firebaseDatabaseProjectHint(raw){
@@ -3644,10 +3645,14 @@ function loadFirebaseConnectionConfig(){
 }
 const SAVED_FIREBASE_CONNECTION_CONFIG=loadFirebaseConnectionConfig();
 const CONFIGURED_FIREBASE_DATABASE_URL=String(process.env.FIREBASE_DATABASE_URL||'').trim().replace(/\/+$/,'');
-// An explicit save from the authenticated admin panel takes effect after the server restarts.
-// Environment values remain the deployment default unless an owner intentionally saves an override.
-const FIREBASE_DATABASE_URL_SOURCE=SAVED_FIREBASE_CONNECTION_CONFIG?'admin-panel':(CONFIGURED_FIREBASE_DATABASE_URL?'environment':'bundled-default');
-const FIREBASE_DATABASE_URL=String(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL||BUNDLED_FIREBASE_DATABASE_URL).trim().replace(/\/+$/,'');
+// SADA_STORAGE_MODE=local is a hard override for owners who want to run without Firebase,
+// including when an old connection file or FIREBASE_DATABASE_URL is still present.
+const FORCE_LOCAL_STORAGE=/^(?:local|local-only|offline)$/i.test(String(process.env.SADA_STORAGE_MODE||'').trim());
+// A saved admin-panel connection or an explicit environment URL enables Firebase only
+// when local-only mode has not been requested. There is no bundled/default Firebase host.
+const FIREBASE_ENABLED=!FORCE_LOCAL_STORAGE&&!!(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL);
+const FIREBASE_DATABASE_URL_SOURCE=FORCE_LOCAL_STORAGE?'forced-local':(SAVED_FIREBASE_CONNECTION_CONFIG?'admin-panel':(CONFIGURED_FIREBASE_DATABASE_URL?'environment':'disabled'));
+const FIREBASE_DATABASE_URL=FIREBASE_ENABLED?String(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL).trim().replace(/\/+$/,''):'';
 function firebaseDatabaseDiagnosticInfo(){
   let host='',databaseProjectHint='';
   try{
@@ -3812,6 +3817,7 @@ function firebaseWithTimeout(operation,timeoutMs,label){
 // Admin SDK use is now an explicit opt-in only; no Railway variable is required for the default.
 function firebaseAdminEnabled(){return false; /* RTDB operations are pinned to REST/OAuth to match the connectivity probe. */}
 async function firebaseGetJson(pathname,timeoutMs=8000){
+  if(!FIREBASE_ENABLED)throw new Error('Firebase غير مربوط؛ يعمل الموقع بوضع التخزين المحلي.');
   if(firebaseAdminEnabled()){
     const snap=await firebaseWithTimeout(firebaseAdminDatabase().ref(String(pathname||'/')).once('value'),timeoutMs,'read');
     return snap.val();
@@ -10235,7 +10241,15 @@ async function routeAPI(req,res,urlObj){
       return json(res,503,{ok:false,error:'تعذر حفظ الرابط بشكل دائم في Firebase؛ لم نؤكد الحفظ. تحقق من اتصال قاعدة البيانات ثم أعد المحاولة.',details:String(e.message||e).slice(0,120)});
     }
   }
-  if(p==='/api/config'){ const cfg=readJSON('settings.json',{}); const waUrl=normalizeWhatsAppUrl(cfg.waUrl||cfg.waNum||'https://wa.me/9647762267959'); let telegramChannelUrl=String(cfg.telegramChannelUrl||'').trim();try{const remote=await firebaseGetJson('config/telegramChannelUrl',1800);if(typeof remote==='string'&&remote.trim())telegramChannelUrl=remote.trim();else if(remote&&typeof remote.url==='string')telegramChannelUrl=remote.url.trim();}catch(_){}if(!isValidTelegramChannelUrl(telegramChannelUrl)||['https://t.me/jgkhfcvn','https://t.me/hddjh55'].includes(telegramChannelUrl.replace(/\/$/,'')))telegramChannelUrl='https://t.me/jbhbhg58'; return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,firebase:firebaseWebConfig(),firebaseVapidKey:String(process.env.FIREBASE_WEB_PUSH_VAPID_KEY||'').trim(),maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,fixedRecharge:'5000 IQD = 4 USD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:i/FIXED_RATE})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl}); }
+  if(p==='/api/config'){
+    const cfg=readJSON('settings.json',{});
+    const waUrl=normalizeWhatsAppUrl(cfg.waUrl||cfg.waNum||'https://wa.me/9647762267959');
+    let telegramChannelUrl=String(cfg.telegramChannelUrl||'').trim();
+    // A not-yet-connected app must not wait for or silently query the old bundled RTDB.
+    if(FIREBASE_ENABLED){try{const remote=await firebaseGetJson('config/telegramChannelUrl',1800);if(typeof remote==='string'&&remote.trim())telegramChannelUrl=remote.trim();else if(remote&&typeof remote.url==='string')telegramChannelUrl=remote.url.trim();}catch(_){}}
+    if(!isValidTelegramChannelUrl(telegramChannelUrl)||['https://t.me/jgkhfcvn','https://t.me/hddjh55'].includes(telegramChannelUrl.replace(/\/$/,'')))telegramChannelUrl='https://t.me/jbhbhg58';
+    return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,storageMode:FIREBASE_ENABLED?'firebase+local':'local-only',firebase:firebaseWebConfig(),firebaseVapidKey:FIREBASE_ENABLED?String(process.env.FIREBASE_WEB_PUSH_VAPID_KEY||'').trim():'',maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,fixedRecharge:'5000 IQD = 4 USD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:i/FIXED_RATE})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl});
+  }
   if(p==='/api/auth/google-config'&&req.method==='GET'){return json(res,200,{ok:true,enabled:!!String(process.env.GOOGLE_CLIENT_ID||'').trim(),clientId:String(process.env.GOOGLE_CLIENT_ID||'').trim()});}
   if(p==='/api/auth/captcha'&&req.method==='GET'){const wait=rateLimit(req,'captcha');if(wait)return json(res,429,{ok:false,error:'طلبات تحقق كثيرة؛ أعد المحاولة بعد قليل.'},{'Retry-After':String(wait)});return json(res,200,{ok:true,...issueMathCaptcha(req)});}
   if(p==='/api/auth/google'&&req.method==='POST'){
@@ -10260,7 +10274,19 @@ async function routeAPI(req,res,urlObj){
       if(pw.length<8) return json(res,422,{ok:false,error:'كلمة المرور يجب أن تكون 8 أحرف على الأقل'});
       const email=normalizeEmail(b.email);if(!validEmail(email))return json(res,422,{ok:false,error:'أدخل بريدك الإلكتروني الصحيح.'});
       if(u.toLowerCase()===ADMIN_USER.toLowerCase()) return json(res,409,{ok:false,error:'اسم المستخدم محجوز'});
-      const store=readJSON('users.json',{users:{}});if(Object.keys(store.users||{}).some(k=>k.toLowerCase()===u.toLowerCase()))return json(res,409,{ok:false,error:'اسم المستخدم موجود مسبقاً'});
+      const store=readJSON('users.json',{users:{}});store.users=store.users&&typeof store.users==='object'?store.users:{};
+      if(Object.keys(store.users).some(k=>k.toLowerCase()===u.toLowerCase()||String(store.users[k]?.username||'').toLowerCase()===u.toLowerCase()))return json(res,409,{ok:false,error:'اسم المستخدم موجود مسبقاً'});
+      if(!FIREBASE_ENABLED){
+        const localEmailMatch=Object.values(store.users).find(row=>row&&typeof row==='object'&&firebaseRecordEmail(row)===email);
+        if(localEmailMatch)return json(res,409,{ok:false,error:'هذا البريد مرتبط بحساب موجود بالفعل. سجّل الدخول باستخدامه أو ببريد آخر.'});
+        const now=nowISO();
+        const user={username:u,name,email,emailVerified:false,emailVerificationRequired:false,passwordHash:hashPassword(pw),balance:0,level:'مبتدئ',telegram:'',phone:'',joined:now,lastLoginAt:now,totalSpent:0,totalOrders:0,role:'user',storageMode:'local-only'};
+        store.users[u]=user;
+        try{writeJSON('users.json',store);}catch(e){console.error('[AUTH_REGISTER_LOCAL_WRITE_FAILED]',String(e.message||e).slice(0,180));return json(res,507,{ok:false,error:'تعذر حفظ الحساب محلياً على الاستضافة. تحقق من صلاحية مجلد البيانات أو ربط Railway Volume.'});}
+        const sessionToken=setSession(res,{role:'user',username:u});
+        const clean={...user};delete clean.password;delete clean.passwordHash;
+        return json(res,200,{ok:true,role:'user',username:u,user:clean,sessionToken,emailVerificationRequired:false,storageMode:'local-only',message:'تم إنشاء الحساب وحفظه في تخزين الموقع المحلي؛ Firebase غير مطلوب للتسجيل.'});
+      }
       let remoteCheck;try{remoteCheck=await findRemoteUserByUsername(u);}catch(e){
         const detail=String(e&&e.message||e||'unknown').slice(0,220);
         console.error('[AUTH_REGISTER_FIREBASE_USERNAME_CHECK_FAILED]',JSON.stringify({code:e?.code||'',statusCode:e?.statusCode||0,message:detail,credentialCode:firebaseServiceAccountStatus().code,hasServiceAccount:firebaseServiceAccountConfigured(),databaseHost:(()=>{try{return new URL(FIREBASE_DATABASE_URL).host}catch(_){return 'invalid-url'}})()}));
