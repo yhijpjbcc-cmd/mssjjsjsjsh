@@ -1,4 +1,4 @@
-# صدى العراق 4.0 — R21.89 مزودون وبوت النسخ
+# صدى العراق 4.0 — R21.92 التدقيق الشامل
 
 ## قاعدة البيانات في هذا الإصدار
 
@@ -55,7 +55,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.92-FULL-AUDIT-SQLITE-RAILWAY-PROVIDER-TELEGRAM-20261204`
 
 
 ## إصلاح النشر R21.87
@@ -95,3 +95,27 @@ Build ID:
 
 - بدون Railway Volume يمكن إكمال اختبار المزود وربط البوت في نسخة التشغيل الحالية، لكن حفظ SQLite ومفتاح التشفير يكون مؤقتاً وقد يضيع بعد إعادة النشر.
 - للحفظ الدائم اربط Volume على `/data` واضبط `SADA_DATA_DIR=/data` قبل استخدام بيانات الإنتاج. لا تعتبر الربط دائماً لمجرد ظهور «تم الحفظ في SQLite» إذا كانت الواجهة تعرض تحذير التخزين المؤقت.
+
+
+## R21.90 — بقاء توكن البوت واستقبال رسائل Start تلقائياً
+
+- بعد الضغط على «حفظ التوكن» يبقى التوكن الذي أدخله المسؤول في الحقل مخفياً بنمط كلمة المرور؛ لا تمسحه الواجهة عند نجاح الحفظ.
+- عند فتح لوحة الإدارة لاحقاً يعرض الحقل تلميحاً مقنّعاً للتوكن المحفوظ فقط، ولا يعيد الخادم السر الكامل إلى المتصفح. زر «تغيير التوكن» يفرغ الحقل لإدخال توكن جديد.
+- أضيف `telegram-bot-polling.js` لاستقبال تحديثات Telegram بطريقة long polling عبر `getUpdates`. يبدأ الاستقبال بعد حفظ التوكن، ويبدأ تلقائياً عند تشغيل الخدمة إذا كان التوكن محفوظاً.
+- عند إرسال `/start` العادي يرد البوت برسالة توضح الخطوة المطلوبة. عند إرسال `/start CODE` الصحيح خلال خمس دقائق، يربط النظام المحادثة الخاصة تلقائياً ويرسل رسالة تأكيد.
+- لا تُقبل مجموعات أو قنوات كوجهة نسخ احتياطي؛ الربط مقصور على محادثة خاصة يكون فيها مرسل الرسالة هو صاحب المحادثة.
+- يُحفظ موضع التحديثات في إعدادات قاعدة SQLite لتفادي إعادة معالجة الرسائل القديمة بعد إعادة تشغيل الخدمة.
+- هذا البوت مخصص للنسخ الاحتياطي ويستخدم `getUpdates`؛ لا تربطه في الوقت نفسه بخدمة Webhook أخرى.
+- الاستقبال يحتاج اتصالاً صادراً من Railway إلى `api.telegram.org` (أو `TELEGRAM_API_BASE` عند استخدام بوابة مخصصة). يستخدم Replica واحدة فقط حتى لا تتنافس عمليتا polling على نفس البوت.
+- التوكن يُحفظ مشفراً في SQLite. اربط Railway Volume على `/data` واضبط `SADA_DATA_DIR=/data` حتى يبقى التوكن ومفتاح التشفير ومحادثة البوت بعد إعادة النشر.
+
+
+## R21.92 — التدقيق الشامل وإصلاح التخزين والإدارة
+
+- تصنيف دوام البيانات صار يعتمد على وجود `RAILWAY_VOLUME_MOUNT_PATH` مؤكد ووقوع `SADA_DATA_DIR` داخله؛ لا يكفي مجرد ضبط مسار خارجي أو اسم متغير لتسمية التخزين دائماً.
+- اختُبر الإقلاع الإنتاجي دون Volume: يستجيب `/healthz` ويعلن `release-local` مع تحذير واضح بأن البيانات مؤقتة.
+- اختُبر الإقلاع مع Volume محاكى عبر `RAILWAY_VOLUME_MOUNT_PATH`: لا يُعلن `persistent-volume` إلا عندما يقع مجلد قاعدة SQLite داخل مسار Volume.
+- أصلحت استجابة سجلات المحفظة والتمويل حتى تُعرّف السجلات المقروءة من SQLite كموجودة، وتظهر مصادر الإحصاءات المحلية.
+- عند تغيير توكن بوت النسخ، تُحذف حالة المحادثة القديمة ويُصفّر Telegram update offset، ويُربط موضع التحديث ببصمة SHA-256 للتوكن الحالي حتى لا يرث البوت الجديد موضع البوت السابق.
+- اختُبرت رسائل `/start` والرمز الخاص والربط والتأكيد وتدوير التوكن باستخدام Telegram API محاكى، وليس توكناً حقيقياً.
+- يجب استخدام Replica واحدة مع SQLite على Volume محلي، وربط Volume على `/data` وضبط `SADA_DATA_DIR=/data` قبل تخزين بيانات الإنتاج.
