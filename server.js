@@ -8,7 +8,7 @@ const { isPrivateAddress, validateProviderUrl, fetchProviderWithSafeRedirects } 
 const { mergeBackupPreservingExisting, buildCatalogSnapshotRestoreState, mergeDeletionLedgers, filterCatalogByDeletionLedger } = require('./catalog-backup');
 const { createLocalRtdb } = require('./local-rtdb');
 const { makeZipArchive } = require('./database-backup');
-const { restore: restoreDatabaseArchive } = require('./restore-database-backup');
+const { restore: restoreDatabaseArchive, rollbackRestore: rollbackDatabaseRestore, finalizeRestore: finalizeDatabaseRestore, recoverInterruptedRestores } = require('./restore-database-backup');
 const { createTelegramBotPoller } = require('./telegram-bot-polling');
 const ORDER_CACHE_API = (() => {
 const DEFAULT_MAX_ORDERS_PER_USER = 5000;
@@ -342,7 +342,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -522,7 +522,7 @@ async function releaseAsiacellOperationLock(lock){
   if(!lock?.path||!lock.owner)return;
   try{await firebaseTransaction(lock.path,current=>current&&current.owner===lock.owner?{write:true,value:null,result:{released:true}}:{write:false,result:{released:false}},4000,4)}catch(_){/* The lease expires automatically; never retry a money-moving provider call here. */}
 }
-const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
+const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:24}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
 // SECURITY (1.6.29-p1): the left-most X-Forwarded-For value is chosen by the caller and let attackers reset every
 // rate limit (login, register, API) by changing it. Railway's proxy appends the real client IP on the right, so
 // use the TRUSTED_PROXY_HOPS-th value from the right (default 1). TRUSTED_PROXY_HOPS=0 restores the legacy behaviour.
@@ -4125,6 +4125,10 @@ const LOCAL_DATABASE_FILE=path.join(DATABASE_DIR,'sadairaq.sqlite');
 const LEGACY_LOCAL_DATABASE_FILE=path.join(DATA,'sadairaq.sqlite');
 const DATABASE_RESTORE_FILE=String(process.env.SADA_DATABASE_RESTORE_FILE||'').trim();
 fs.mkdirSync(DATABASE_DIR,{recursive:true,mode:0o700});
+// Recover an interrupted DB+side-file restore before opening SQLite. A rollback journal is
+// finalized only after migrations/health checks complete; an unfinished journal is rolled back.
+try{const restoreRecovery=recoverInterruptedRestores({dataDir:DATA});if(restoreRecovery.rolledBack.length||restoreRecovery.cleaned.length)console.warn('[SQLITE_RESTORE_STARTUP_RECOVERY]',JSON.stringify(restoreRecovery));}
+catch(error){throw new Error('تعذر التحقق من عملية استعادة قاعدة البيانات السابقة؛ أوقفنا بدء التشغيل لحماية البيانات: '+String(error.message||error).slice(0,200));}
 // One-time, verified move from the former data-root SQLite location into database/.
 // The old file is not removed unless a reopened destination has the same node count.
 if(!fs.existsSync(LOCAL_DATABASE_FILE)&&fs.existsSync(LEGACY_LOCAL_DATABASE_FILE)){
@@ -4170,7 +4174,7 @@ let LOCAL_DB=null;
 try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
 catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعدة SQLite المحلية: '+String(error.message||error));console.warn('[LOCAL_DATABASE_INIT_DEFERRED]',String(error.message||error).slice(0,180));}
 let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
-if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified encrypted SQLite backup from the Database admin section.');
+if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified Sada Iraq ZIP/SQLite backup from the Database admin section. Legacy ZIP.ENC archives still need their original key.');
 const FIREBASE_ENABLED=!LOCAL_DATABASE_PRIMARY&&!!FIREBASE_DATABASE_URL;
 // Keep older server modules that still call readJSON/writeJSON compatible with SQLite.
 // In local-primary mode, catalog JSON names are migration adapters only; no mirrors are written.
@@ -4220,7 +4224,8 @@ const LOCAL_JSON_ROOT_MAP=Object.freeze({
   'legacy_import_users_private.json':{path:'legacyImportUsersPrivate',shape:'array',fallback:[]},
   'legacy_import_transactions_private.json':{path:'legacyImportTransactionsPrivate',shape:'array',fallback:[]},
   'legacy_seed_bootstrap_status.json':{path:'legacySeedBootstrapStatus',shape:'object',fallback:{}},
-  'catalog_settings.json':{path:'catalogSettings',shape:'object',fallback:{}}
+  'catalog_settings.json':{path:'catalogSettings',shape:'object',fallback:{}},
+  'translations.json':{path:'translations',shape:'object',fallback:{}}
 });
 const LOCAL_PRIMARY_PERSISTENT_FILE_NAMES=new Set(Object.keys(LOCAL_JSON_ROOT_MAP));
 const LOCAL_CATALOG_SINGLE_SOURCE_FILES=LEGACY_CATALOG_JSON_MIRROR_FILENAMES;
@@ -8417,6 +8422,45 @@ async function routeAPI(req,res,urlObj){
       return json(res,503,{ok:false,code:'account_ban_check_unavailable',error:'تعذر التحقق من حالة الحساب في قاعدة البيانات؛ لم نسمح بمتابعة الجلسة حفاظاً على أمان الحساب.'});
     }
   }
+  if(p==='/api/translate/text'&&req.method==='POST'){
+    const retryAfter=rateLimit(req,'translation');
+    if(retryAfter)return json(res,429,{ok:false,code:'translation_rate_limited',error:'تم تجاوز عدد طلبات الترجمة المؤقت. انتظر قليلاً ثم أعد المحاولة.',retryAfterSeconds:retryAfter});
+    let body={};try{body=await bodyJSON(req,96*1024)}catch(error){return json(res,error.statusCode||400,{ok:false,error:error.message||'طلب الترجمة غير صالح.'});}
+    const target=String(body.targetLanguage||body.language||'').toLowerCase();
+    if(!['ar','en'].includes(target))return json(res,422,{ok:false,error:'لغة الترجمة يجب أن تكون ar أو en.'});
+    const incoming=Array.isArray(body.items)?body.items:[];
+    if(!incoming.length||incoming.length>80)return json(res,422,{ok:false,error:'أرسل من 1 إلى 80 نصاً في كل دفعة.'});
+    const items=incoming.map((row,index)=>({id:String(row?.id??index).slice(0,100),text:String(row?.text??'').trim()})).filter(row=>row.text&&row.text.length<=2400);
+    if(items.length!==incoming.length)return json(res,422,{ok:false,error:'يوجد نص فارغ أو يتجاوز 2400 حرفاً؛ لم تبدأ الترجمة.'});
+    const languageOf=value=>{const ar=(String(value).match(/[\u0600-\u06FF]/g)||[]).length,en=(String(value).match(/[A-Za-z]/g)||[]).length;if(ar>en*1.15&&ar>0)return 'ar';if(en>ar*1.15&&en>0)return 'en';return '';};
+    const splitChunks=(value,maxBytes=430)=>{const words=String(value).match(/\S+\s*/gu)||[String(value)];const chunks=[];let current='';for(const word of words){if(Buffer.byteLength(current+word,'utf8')<=maxBytes){current+=word;continue;}if(current){chunks.push(current);current='';}if(Buffer.byteLength(word,'utf8')<=maxBytes){current=word;continue;}let part='';for(const char of Array.from(word)){if(Buffer.byteLength(part+char,'utf8')>maxBytes){if(part)chunks.push(part);part=char;}else part+=char;}current=part;}if(current)chunks.push(current);return chunks;};
+    const cacheRaw=readJSON('translations.json',{}),cache=cacheRaw&&typeof cacheRaw==='object'&&!Array.isArray(cacheRaw)?cacheRaw:{};
+    let changed=false,quotaLimited=false,cacheHits=0,translatedCount=0,untranslatedCount=0;
+    const translateSegment=async(segment,sourceLang)=>{
+      const endpoint=new URL('https://api.mymemory.translated.net/get');endpoint.searchParams.set('q',segment);endpoint.searchParams.set('langpair',sourceLang+'|'+target);endpoint.searchParams.set('mt','1');
+      const contact=String(process.env.SADA_TRANSLATION_CONTACT_EMAIL||'').trim();if(contact&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact))endpoint.searchParams.set('de',contact);
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8500);
+      try{const response=await fetch(endpoint.href,{method:'GET',headers:{accept:'application/json'},signal:controller.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error('translation_http_'+response.status);const translated=String(data?.responseData?.translatedText||'').trim();const detail=String(data?.responseDetails||'');if(data?.quotaFinished===true||/MYMEMORY WARNING|QUOTA|LIMIT EXCEEDED/i.test(detail)) {quotaLimited=true;throw new Error('translation_quota');}if(Number(data?.responseStatus||0)!==200||!translated||translated.length>Math.max(6000,segment.length*8))throw new Error('translation_unavailable');return translated;}finally{clearTimeout(timer);}
+    };
+    const output=new Array(items.length);const pending=[];
+    for(let index=0;index<items.length;index++){
+      const item=items[index],key=crypto.createHash('sha256').update(target+'\n'+item.text.normalize('NFKC')).digest('hex');
+      const cached=cache[key];if(cached&&cached.source===item.text&&cached.target===target&&String(cached.translated||'').trim()){output[index]={id:item.id,text:item.text,translated:String(cached.translated),status:'cached',cacheHit:true};cacheHits++;continue;}
+      const detected=languageOf(item.text),hasMixedScripts=/[\u0600-\u06FF]/.test(item.text)&&/[A-Za-z]/.test(item.text);if(detected===target&&!hasMixedScripts){output[index]={id:item.id,text:item.text,translated:item.text,status:'already-target',cacheHit:false};continue;}
+      pending.push({index,item,key,sourceLang:hasMixedScripts?(target==='ar'?'en':'ar'):(detected&&detected!==target?detected:(target==='ar'?'en':'ar'))});
+    }
+    let nextPending=0;
+    const worker=async()=>{while(true){const slot=nextPending++;if(slot>=pending.length)return;const task=pending[slot],{index,item,key,sourceLang}=task;if(quotaLimited){output[index]={id:item.id,text:item.text,translated:item.text,status:'quota-limited',cacheHit:false};untranslatedCount++;continue;}
+      try{const paragraphs=String(item.text).split(/\r?\n(?:\s*\r?\n)*/).map(value=>value.trim()).filter(Boolean),translatedParagraphs=[];for(const paragraph of paragraphs){const chunks=splitChunks(paragraph),translatedParts=[];for(const chunk of chunks){if(quotaLimited)throw new Error('translation_quota');translatedParts.push(await translateSegment(chunk,sourceLang));}translatedParagraphs.push(translatedParts.join(' ').replace(/\s+([،؛,.!?؟])/g,'$1').trim());}const translated=translatedParagraphs.join('\n\n').trim();if(!translated)throw new Error('translation_empty');cache[key]={source:item.text,target,translated,provider:'mymemory',updatedAt:nowISO()};changed=true;translatedCount++;output[index]={id:item.id,text:item.text,translated,status:'translated',cacheHit:false};
+      }catch(error){untranslatedCount++;output[index]={id:item.id,text:item.text,translated:item.text,status:quotaLimited?'quota-limited':'unavailable',cacheHit:false};}
+    }};
+    await Promise.all(Array.from({length:Math.min(4,pending.length)},()=>worker()));
+    let cachePersisted=true;
+    if(changed){const keys=Object.keys(cache);if(keys.length>12000){for(const key of keys.slice(0,keys.length-12000))delete cache[key];}try{writeJSON('translations.json',cache);cachePersisted=true;}catch(error){cachePersisted=false;console.warn('[TRANSLATION_CACHE_WRITE_FAILED]',String(error.message||error).slice(0,140));}}
+    const safeResults=output.map((row,index)=>row||({id:items[index].id,text:items[index].text,translated:items[index].text,status:'unavailable',cacheHit:false}));
+    const finalTranslatedCount=safeResults.filter(row=>row.status==='translated').length,finalCacheHits=safeResults.filter(row=>row.status==='cached').length,finalUntranslatedCount=safeResults.filter(row=>['unavailable','quota-limited'].includes(row.status)).length;
+    return json(res,200,{ok:true,targetLanguage:target,provider:'MyMemory',results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,cachePersisted,notice:untranslatedCount?'بعض النصوص بقيت بلغتها الأصلية بسبب عدم توفر الترجمة أو بلوغ الحد المجاني.':''});
+  }
   if(p==='/api/admin/catalog/provider-import-language'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const settings=readJSON('settings.json',{});
@@ -8448,7 +8492,7 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const bot=databaseBackupBotConfig();
-    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,tokenMask:maskTelegramBotToken(bot.token),chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,chatLinked:bot.chatConfigured,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt,polling:DATABASE_BOT_POLLER?.status?.()||{active:false}});
+    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:bot.tokenConfigured,tokenMask:maskTelegramBotToken(bot.token),chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,chatLinked:bot.chatConfigured,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt,polling:DATABASE_BOT_POLLER?.status?.()||{active:false}});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8456,9 +8500,9 @@ async function routeAPI(req,res,urlObj){
     // A Railway Volume is required for durability across redeploys, but must not block
     // initial verification/pairing. A local random encryption key permits setup when
     // no Volume exists; the response explicitly marks that save as temporary.
-    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح التشفير الثابت غير جاهز. أضف SADA_ENCRYPTION_KEY بقيمة عشوائية لا تقل عن 32 حرفاً، أو اربط Railway Volume على /data حتى ينشأ المفتاح تلقائياً.'});
+    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح حماية توكن البوت داخل الخادم غير جاهز (وهذا منفصل عن ملف ZIP غير المشفّر). اربط Railway Volume على /data أو اضبط SADA_ENCRYPTION_KEY بقيمة سرية لا تقل عن 32 حرفاً.'});
     const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};
-    let token=String(b.token||'').trim(),backupKeyGenerated=false,tokenChanged=false;
+    let token=String(b.token||'').trim(),tokenChanged=false;
     const envToken=String(process.env.SADA_DATABASE_BOT_TOKEN||'').trim();
     if(token&&envToken&&token!==envToken)return json(res,409,{ok:false,tokenSource:'railway-variable',error:'توكن البوت مُدار حالياً من متغير SADA_DATABASE_BOT_TOKEN في Railway. حدّث المتغير أو احذفه أولاً، ثم احفظ التوكن من هنا.'});
     if(token){
@@ -8474,15 +8518,13 @@ async function routeAPI(req,res,urlObj){
     }
     // Ignore/reject client-provided chat IDs: destination can only come from private pairing.
     if(Object.prototype.hasOwnProperty.call(b,'chatId'))return json(res,422,{ok:false,error:'لا تدخل Chat ID يدوياً. استخدم ربط المحادثة الخاصة مع البوت.'});
-    let stableBackupKey=String(process.env.SADA_DATABASE_BACKUP_KEY||'').trim();
-    if(!stableBackupKey&&saved.backupKeyEncrypted)stableBackupKey=decryptSecret(saved.backupKeyEncrypted);
-    if(!stableBackupKey){stableBackupKey=crypto.randomBytes(32).toString('base64url');saved.backupKeyEncrypted=encryptSecret(stableBackupKey);backupKeyGenerated=true;}
-    try{fs.mkdirSync(DATA,{recursive:true,mode:0o700});fs.writeFileSync(path.join(DATA,'.sada-database-backup-key'),stableBackupKey,{encoding:'utf8',mode:0o600});}catch(keyFileError){if(DATA_IS_PERSISTENT)return json(res,503,{ok:false,error:'تعذر حفظ مفتاح استعادة النسخ في Railway Volume: '+String(keyFileError.message||keyFileError).slice(0,120)});}
+    // New Telegram snapshots are plain ZIP files. Do not generate or require a backup-encryption key.
+    // A previously configured SADA_DATABASE_BACKUP_KEY remains available only for legacy ZIP.ENC restore.
     saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
-    try{writeJSON('settings.json',settings);if(tokenChanged)DATABASE_BOT_POLLER?.reset?.();const reread=databaseBackupBotConfig();if(!reread.encryptionKeyConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من مفتاح التشفير بعد الحفظ.'});}
+    try{writeJSON('settings.json',settings);if(tokenChanged)DATABASE_BOT_POLLER?.reset?.();const reread=databaseBackupBotConfig();if(!reread.tokenConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من حفظ توكن البوت.'});}
     catch(e){return json(res,503,{ok:false,persistent:false,error:'تعذر حفظ إعدادات البوت على التخزين الدائم: '+String(e.message||e).slice(0,140)});}
     const result=databaseBackupBotConfig();startDatabaseBotPolling();
-    return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,backupKeyGenerated,message:'تم التحقق من التوكن وحفظه مشفّراً. البوت بدأ استقبال رسائل /start تلقائياً؛ أكمل رمز الربط الظاهر أدناه.',warning:!DATA_IS_PERSISTENT?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
+    return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,backupKeyGenerated:false,backupFormat:'plain-zip',message:'تم التحقق من التوكن وحفظه مشفّراً داخل الخادم فقط. ملفات النسخ المرسلة ZIP عادي غير مشفّر ولا تحتاج مفتاحاً؛ أكمل ربط المحادثة الخاصة.',warning:!DATA_IS_PERSISTENT?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
   }
   if(p==='/api/admin/database/bot-pair-start'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8512,7 +8554,7 @@ async function routeAPI(req,res,urlObj){
     if(!saved.chatId)return json(res,404,{ok:false,chatLinked:false,error:'لم تصل رسالة الربط بعد. افتح رابط البوت واضغط Start ليصلك الرد، ثم أرسل الأمر /start مع الرمز الظاهر في لوحة الإدارة.'});
     let confirmationSent=saved.confirmationSent===true,confirmationError='';
     if(!confirmationSent){
-      const confirmation=await telegramApiRequest(bot.token,'sendMessage',{chat_id:String(saved.chatId),text:'✅ تم ربط بوت النسخ الاحتياطي الخاص بصدى العراق بنجاح. ستصل النسخ الاحتياطية المشفّرة إلى هذه المحادثة فقط.'},7000);
+      const confirmation=await telegramApiRequest(bot.token,'sendMessage',{chat_id:String(saved.chatId),text:'✅ تم ربط بوت النسخ الاحتياطي الخاص بصدى العراق بنجاح. ستصل ملفات النسخ الاحتياطية بصيغة ZIP غير مشفّرة خارجياً إلى هذه المحادثة الخاصة فقط. لا تشاركها لأنها تحتوي بيانات حساسة.'},7000);
       confirmationSent=!!confirmation.ok;confirmationError=confirmationSent?'':String(confirmation.description||confirmation.error||'تعذر إرسال رسالة التأكيد').slice(0,140);
       if(confirmationSent){saved.confirmationSent=true;saved.confirmationMessageId=confirmation.messageId||null;saved.confirmationAt=nowISO();settings.databaseBackupBot=saved;writeJSON('settings.json',settings);}
     }
@@ -8562,7 +8604,7 @@ async function routeAPI(req,res,urlObj){
       catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,507,{ok:false,error:'تعذر حفظ ملف الرفع المؤقت: '+String(e.message||e).slice(0,120)});}
     }
     const validationDir=path.join(tmpDir,'validate-'+crypto.randomBytes(8).toString('hex'));
-    let validation=null,preRestorePath='';
+    let validation=null,preRestorePath='',appliedRestore=null;
     const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,backupKey:bot.backupKey,botUsername:bot.botUsername};
     const previousRecoveryMode=LOCAL_DATABASE_RECOVERY_MODE;
     try{
@@ -8588,6 +8630,7 @@ async function routeAPI(req,res,urlObj){
       LOCAL_DB.close();LOCAL_DB=null;
       try{
         const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,backupKey:isPlainZip?'':bot.backupKey,replace:true});
+        appliedRestore=restored;
         LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
         migrateLegacyCatalogJsonMirrorsToSQLite();
         migrateLegacyApplicationJsonStoresToSQLite();
@@ -8609,13 +8652,29 @@ async function routeAPI(req,res,urlObj){
         LOCAL_DATABASE_RECOVERY_MODE=false;
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
         writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
         return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
-        if(preRestorePath&&fs.existsSync(preRestorePath)){
+        let fullRollbackSucceeded=false;
+        const pendingRollbackToken=String(appliedRestore?.rollbackToken||applyError.rollbackToken||'');
+        if(pendingRollbackToken){
+          try{rollbackDatabaseRestore({dataDir:DATA,rollbackToken:pendingRollbackToken});appliedRestore=null;fullRollbackSucceeded=true;LOCAL_DATABASE_RECOVERY_MODE=previousRecoveryMode;}
+          catch(rollbackError){console.error('[DATABASE_RESTORE_FULL_ROLLBACK_FAILED]',String(rollbackError.message||rollbackError).slice(0,200));}
+        }
+        if(fullRollbackSucceeded){
+          try{DATABASE_BOT_POLLER?.reset?.();const previousBot=databaseBackupBotConfig();if(previousBot.token)startDatabaseBotPolling();}catch(botRollbackError){console.warn('[DATABASE_RESTORE_BOT_ROLLBACK]',String(botRollbackError.message||botRollbackError).slice(0,140));}
+        }else if(pendingRollbackToken){
+          // Never serve a possibly mixed SQLite/side-file state. Keep the restore journal
+          // for startup recovery and fail database-backed operations closed.
+          LOCAL_DATABASE_RECOVERY_MODE=true;LOCAL_DB=null;
+          console.error('[DATABASE_RESTORE_RECOVERY_REQUIRED] Rollback journal retained; restart is required for recovery.',pendingRollbackToken);
+        }else if(preRestorePath&&fs.existsSync(preRestorePath)){
+          // The transactional restore did not mutate live side files (no rollback token was
+          // created). Restoring the standalone SQLite snapshot is therefore safe here.
           try{const rollbackTmp=LOCAL_DATABASE_FILE+'.rollback-'+crypto.randomBytes(5).toString('hex');fs.copyFileSync(preRestorePath,rollbackTmp);fs.renameSync(rollbackTmp,LOCAL_DATABASE_FILE);for(const suffix of ['-wal','-shm']){try{fs.rmSync(LOCAL_DATABASE_FILE+suffix,{force:true})}catch(_){}}LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});LOCAL_DATABASE_RECOVERY_MODE=previousRecoveryMode;}
-          catch(rollbackError){console.error('[DATABASE_RESTORE_ROLLBACK_FAILED]',String(rollbackError.message||rollbackError).slice(0,160));try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE})}catch(reopenError){console.error('[DATABASE_RESTORE_REOPEN_FAILED]',String(reopenError.message||reopenError).slice(0,140));}}
-        }else{try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE})}catch(reopenError){console.error('[DATABASE_RESTORE_REOPEN_FAILED]',String(reopenError.message||reopenError).slice(0,140));}}
+          catch(rollbackError){console.error('[DATABASE_RESTORE_ROLLBACK_FAILED]',String(rollbackError.message||rollbackError).slice(0,160));LOCAL_DATABASE_RECOVERY_MODE=true;LOCAL_DB=null;}
+        }else if(!LOCAL_DB){try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE})}catch(reopenError){console.error('[DATABASE_RESTORE_REOPEN_FAILED]',String(reopenError.message||reopenError).slice(0,140));LOCAL_DATABASE_RECOVERY_MODE=true;LOCAL_DB=null;}}
         throw applyError;
       }
     }catch(e){return json(res,422,{ok:false,verified:false,error:'لم تكتمل الاستعادة ولم نعلن نجاحها: '+String(e.message||e).slice(0,200),rollbackSnapshot:preRestorePath?path.basename(preRestorePath):null});}
@@ -8638,7 +8697,7 @@ async function routeAPI(req,res,urlObj){
       const countRows=value=>value&&typeof value==='object'?Object.keys(value).length:0;
       const rootCounts={users:countRows(root.users),orders:countRows(root.orders),services:countRows(root.services),categories:countRows(root.categoryMeta)};
       const report={ok:true,importedAt:nowISO(),source:'firebase-realtime-database',counts:rootCounts,database:imported,mirrorWarning};writeJSON('firebase-to-sqlite-import-report.json',report);
-      return json(res,200,{...report,nextStep:'تم إيقاف الاستيراد الخارجي في هذا الإصدار؛ استخدم نسخة SQLite مشفرة من بوت قاعدة البيانات.'});
+      return json(res,200,{...report,nextStep:'تم إيقاف الاستيراد الخارجي في هذا الإصدار؛ استخدم ملف ZIP العادي الذي يرسله بوت قاعدة البيانات.'});
     }catch(error){return json(res,502,{ok:false,error:'فشل استيراد SQLite إلى SQLite ولم نفعّل القاعدة المحلية: '+String(error.message||error).slice(0,220),database:LOCAL_DB.status()});}
   }
   if(p==='/api/admin/database/provider-sync'&&req.method==='POST'){
@@ -10095,7 +10154,7 @@ async function routeAPI(req,res,urlObj){
   // Obsolete remote-tree JSON backup format is retired. SQLite ZIP archives are the supported format.
   if(p==='/api/admin/database/backup'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    return json(res,410,{ok:false,disabled:true,error:'صيغة النسخ القديمة لم تعد مدعومة. استخدم النسخة المشفّرة من قسم قاعدة البيانات أو بوت تيليجرام.'});
+    return json(res,410,{ok:false,disabled:true,error:'صيغة النسخ القديمة لم تعد مدعومة. استخدم ملف ZIP العادي من بوت تيليجرام أو قسم قاعدة البيانات؛ النسخ القديمة ZIP.ENC فقط قد تحتاج مفتاحها الأصلي.'});
   }
   if(false&&p==='/api/admin/database/backup'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -12081,12 +12140,13 @@ async function routeAPI(req,res,urlObj){
     const requestedProviderServiceId=String(b.providerServiceId||b.smmpartyId||(!requestedSiteServiceId?legacyServiceId:'')).trim();
     const firebaseServiceKey=String(b.firebaseServiceKey||requestedSiteServiceId||'').trim();
     const serviceLookupId=String(requestedProviderServiceId||legacyServiceId||requestedSiteServiceId).trim();
-    const link=String(b.link||'').trim(); const quantity=Number(b.quantity); const localId=String(b.localId||'').trim();
+    const link=String(b.link||'').trim(); const quantity=Number(b.quantity); const localId=String(b.localId||b.idempotency_key||'').trim();
     if((!requestedSiteServiceId&&!providerId)||(!serviceLookupId&&!requestedSiteServiceId)||!link||!Number.isInteger(quantity)||quantity<=0)return json(res,422,{ok:false,error:'بيانات الطلب غير مكتملة',stage:'validate'});
-    if(!isAdminSession&&(!localId||localId.length>100||!/^[A-Za-z0-9_-]+$/.test(localId)))return json(res,422,{ok:false,error:'تعذر إنشاء معرّف آمن للطلب. حدّث الصفحة ثم حاول مرة أخرى.',stage:'idempotency_key'});
+    // Every provider ADD, including admin-originated orders, must carry a durable idempotency key.
+    if(!localId||localId.length>100||!/^[A-Za-z0-9_-]+$/.test(localId))return json(res,422,{ok:false,error:'تعذر إنشاء معرّف آمن وفريد للطلب. حدّث الصفحة ثم حاول مرة أخرى.',stage:'idempotency_key'});
     if(!/^https?:\/\//i.test(link))return json(res,422,{ok:false,error:'الرابط غير صالح',stage:'validate'});
     await ensureLocalServiceCatalogSeeded();ensureNumericSiteServiceIds();
-    let existing=readJSON('orders.json',[]).find(x=>String(x.user||'')===username&&String(x.localId||'')===localId&&localId&&String(x.providerOrderId||''));
+    let existing=[...readJSON('orders.json',[])].reverse().find(x=>String(x.user||x.username||'')===username&&String(x.localId||x.id||'')===localId);
     // Cross-instance idempotency: order records use the stable localId as their SQLite key.
     // Check SQLite before provider ADD so a retry routed to another Railway instance recovers the same order.
     if(!existing&&localId){
@@ -12094,9 +12154,16 @@ async function routeAPI(req,res,urlObj){
       let remoteExisting;
       try{remoteExisting=await firebaseGetJson('orders/'+stableOrderKey,8000);}
       catch(e){return json(res,503,{ok:false,uncertain:true,error:'تعذر التأكد من وجود محاولة الطلب السابقة في SQLite. لم نرسل طلباً جديداً؛ أعد التحقق من «طلباتي» قبل إعادة المحاولة.'});}
-      if(remoteExisting&&typeof remoteExisting==='object'&&!Array.isArray(remoteExisting)&&String(remoteExisting.user||remoteExisting.username||'')===username&&String(remoteExisting.localId||remoteExisting.id||'')===localId&&String(remoteExisting.providerOrderId||remoteExisting.smmpartyOrderId||''))existing={...remoteExisting,_firebaseKey:stableOrderKey};
+      if(remoteExisting&&typeof remoteExisting==='object'&&!Array.isArray(remoteExisting)&&String(remoteExisting.user||remoteExisting.username||'')===username&&String(remoteExisting.localId||remoteExisting.id||'')===localId)existing={...remoteExisting,_firebaseKey:stableOrderKey};
     }
     if(existing){
+      const existingProviderOrderId=String(existing.providerOrderId||existing.smmpartyOrderId||'').trim();
+      if(!existingProviderOrderId){
+        const priorState=String(existing.providerAttemptState||'in_flight');
+        const payloadMismatch=(String(existing.siteServiceId||existing.serviceId||'')&&String(existing.siteServiceId||existing.serviceId||'')!==String(requestedSiteServiceId||firebaseServiceKey||''))||(String(existing.link||'')&&String(existing.link)!==link)||(Number(existing.quantity)>0&&Number(existing.quantity)!==quantity);
+        if(payloadMismatch)return json(res,409,{ok:false,uncertain:priorState!=='rejected',error:'معرّف الطلب مستخدم لمحاولة أخرى. لم يُرسل طلب إضافي.',stage:'idempotency_conflict',requestId:localId,traceId:localId});
+        return json(res,409,{ok:false,uncertain:priorState!=='rejected',error:priorState==='rejected'?'المزود رفض المحاولة السابقة بشكل مؤكد. يمكنك إنشاء محاولة جديدة بعد مراجعة سجل الطلب.':'توجد محاولة سابقة لهذا الطلب دون تأكيد رقم المزود. أوقفنا الإرسال المكرر؛ افحص «طلباتي» أو راجع الدعم قبل إنشاء طلب جديد.',stage:'idempotency_attempt_pending',attemptState:priorState,requestId:localId,traceId:localId,siteServiceId:String(existing.siteServiceId||''),createdAt:existing.createdAt||null});
+      }
       const requestSiteId=String(requestedSiteServiceId||firebaseServiceKey||'').trim();
       const priorSiteId=String(existing.siteServiceId||existing.serviceId||'').trim();
       const requestProviderServiceId=String(requestedProviderServiceId||(!requestedSiteServiceId?legacyServiceId:'')).trim();
@@ -12129,7 +12196,7 @@ async function routeAPI(req,res,urlObj){
     if(svc.providerAvailable===false||String(svc.availabilityStatus||'').toLowerCase()==='unavailable')return json(res,409,{ok:false,error:'هذه الخدمة غير متاحة حالياً أو لم نتمكن من التحقق من سعرها. لم يُخصم أي رصيد.',stage:'provider_service_unavailable',siteServiceId:String(svc.siteServiceId||'')});
     const siteServiceId=String(svc.siteServiceId||requestedSiteServiceId||svc.fbKey||firebaseServiceKey||(!requestedProviderServiceId?legacyServiceId:'')).trim();
     const providerServiceId=String(svc.providerServiceId||requestedProviderServiceId||legacyServiceId||'').trim();
-    if(!siteServiceId)return json(res,409,{ok:false,error:'الخدمة لا تملك معرّفاً داخلياً ثابتاً في كتالوج صدى العراق؛ لم يُخصم أي رصيد ولم يُرسل طلب.',stage:'site_service_id'});
+    if(!/^\d{4}$/.test(siteServiceId))return json(res,409,{ok:false,error:'معرّف الخدمة الداخلي في صدى العراق غير صالح. يجب أن يكون أربعة أرقام؛ لم يُخصم أي رصيد ولم يُرسل طلب.',stage:'site_service_id'});
     if(!providerServiceId)return json(res,409,{ok:false,error:'تعذر ربط الخدمة بمصدر التنفيذ. لم يُخصم أي رصيد؛ تواصل مع الدعم.',stage:'provider_service_id',siteServiceId});
     const mn=Math.max(1,Number(svc.min||100)),mx=Math.max(mn,Number(svc.max||10000)); if(quantity<mn||quantity>mx)return json(res,422,{ok:false,error:'الكمية خارج حدود الخدمة',stage:'validate',siteServiceId,min:mn,max:mx});
     const rawServiceRate=svc.sellingUsd??svc.rateUsd??svc.rate;
@@ -12173,7 +12240,7 @@ async function routeAPI(req,res,urlObj){
       let reserved=false,before=0,after=0;
       async function markReservation(state){
         if(isAdminSession||chargeIqd<=0)return;
-        try{await firebaseTransaction(walletUserPath||('users/'+firebaseSafeKey(username)),current=>{
+        try{const reservationTx=await firebaseTransaction(walletUserPath||('users/'+firebaseSafeKey(username)),current=>{
           if(!current||typeof current!=='object'||Array.isArray(current))return {write:false,result:{error:'user-record-not-found'}};
           const map=current.sadaOrderReservations&&typeof current.sadaOrderReservations==='object'?{...current.sadaOrderReservations}:{};
           if(!map[reservationId])return {write:false,result:{missing:true}};
@@ -12186,7 +12253,7 @@ async function routeAPI(req,res,urlObj){
           }
           map[reservationId]={...map[reservationId],state,updatedAt:nowISO()};current.sadaOrderReservations=map;current.updatedAt=nowISO();
           return {write:true,value:current,result:{marked:true}};
-        },10000,8)}catch(e){console.warn('order reservation reconciliation:',String(e.message||e).slice(0,140))}
+        },10000,8);return reservationTx?.result||null}catch(e){console.warn('order reservation reconciliation:',String(e.message||e).slice(0,140));return null}
       }
       if(chargeIqd>0 && !isAdminSession){
         if(!localId||localId.length>100)return {walletUnavailable:true,error:'رقم تتبع الطلب مطلوب لإجراء حجز آمن'};
@@ -12206,10 +12273,38 @@ async function routeAPI(req,res,urlObj){
         if(!reserved)return {walletUnavailable:true,error:'تعذر تأكيد حجز الرصيد؛ لم يتم إرسال الطلب إلى المزود'};
         appendJsonLedger('balance_ledger.json',{user:username,type:'order_reservation',amountUSD:Number((chargeIqd/FIXED_RATE).toFixed(6)),amountIQD:chargeIqd,beforeIQD:before,afterIQD:after,reason:'حجز رصيد قبل إرسال الطلب إلى المزود',admin:'system',reference:localId,createdAt:nowISO()});
       }
+      const attemptRecord={id:localId,localId,user:username,username,orderSource:'provider-attempt',providerAttemptState:'in_flight',pendingProviderAttempt:true,status:'processing',providerId,providerName:String(prov.name||providerId),siteServiceId,serviceId:siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),link,quantity,total:chargeIqd,totalIQD:chargeIqd,chargeUsd,billingMode:isAdminSession?'admin-test':'user',createdAt:nowISO(),updatedAt:nowISO()};
+      try{
+        const attemptKey='orders/'+firebaseSafeKey(localId);
+        const attemptTx=await firebaseTransaction(attemptKey,current=>current?{write:false,result:{created:false,existing:current}}:{write:true,value:attemptRecord,result:{created:true,order:attemptRecord}},10000,8);
+        if(!attemptTx?.result?.created){
+          if(reserved)await markReservation('release');
+          if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'rejected',walletUserPath);
+          return {duplicateAttempt:true,state:String(attemptTx?.result?.existing?.providerAttemptState||'in_flight')};
+        }
+        persistOrdersInCache([attemptRecord],'provider-order-attempt',{mirrorLedger:true});
+      }catch(attemptSaveError){
+        const released=reserved?await markReservation('release'):null;
+        if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'rejected',walletUserPath);
+        appendJsonLedger('provider_failures.json',{stage:'provider_attempt_preflight',uncertain:false,user:username,providerId,siteServiceId,providerServiceId,localId,error:String(attemptSaveError.message||attemptSaveError).slice(0,180),walletReservationReleased:released?.released===true||!reserved,createdAt:nowISO()});
+        return {attemptPersistenceFailed:true,refundPending:reserved&&released?.released!==true,error:'تعذر حفظ قيد المحاولة في قاعدة البيانات. لم نرسل الطلب إلى المزود.'};
+      }
+      async function updateAttemptState(state,extra={}){
+        try{
+          const attemptPath='orders/'+firebaseSafeKey(localId);
+          const updateTx=await firebaseTransaction(attemptPath,current=>{
+            if(!current||String(current.localId||current.id||'')!==localId||String(current.user||current.username||'')!==username||String(current.providerOrderId||''))return {write:false,result:{updated:false}};
+            const updated={...current,...extra,providerAttemptState:state,pendingProviderAttempt:state!=='accepted',updatedAt:nowISO(),status:state==='rejected'?'failed':'processing'};
+            return {write:true,value:updated,result:{updated:true,order:updated}};
+          },10000,8);
+          if(updateTx?.result?.updated)persistOrdersInCache([updateTx.result.order],'provider-order-attempt-state',{updateExistingLedger:true});
+          return !!updateTx?.result?.updated;
+        }catch(updateError){console.warn('[PROVIDER_ATTEMPT_STATE_UPDATE_FAILED]',String(updateError.message||updateError).slice(0,160));return false;}
+      }
       try{
         const d=await providerRequest(prov,{action:'add',service:providerServiceId,link,quantity});
         const providerOrderId=normalizeProviderOrderId(d);
-        if(!providerOrderId){if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'uncertain',walletUserPath);await markReservation('uncertain');appendJsonLedger('provider_failures.json',{stage:'provider_response',uncertain:true,user:username,providerId,siteServiceId,providerServiceId,localId,link,quantity,error:'المزود لم يرجع رقم طلب واضح',providerResponse:safeProviderResponse(d),createdAt:nowISO()});return {error:'المزود لم يرجع رقم طلب واضح بعد عملية الإرسال؛ تم تعليق الحجز لحين المراجعة لتجنب تكرار الطلب',uncertain:true};}
+        if(!providerOrderId){if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'uncertain',walletUserPath);await markReservation('uncertain');await updateAttemptState('uncertain',{providerDiagnostic:'المزود لم يرجع رقم طلب واضح'});appendJsonLedger('provider_failures.json',{stage:'provider_response',uncertain:true,user:username,providerId,siteServiceId,providerServiceId,localId,link,quantity,error:'المزود لم يرجع رقم طلب واضح',providerResponse:safeProviderResponse(d),createdAt:nowISO()});return {error:'المزود لم يرجع رقم طلب واضح بعد عملية الإرسال؛ تم تعليق المحاولة لمنع التكرار',uncertain:true};}
         const createdAt=nowISO(); const siteOrderId=String(localId||('EXT_'+Date.now()));const publicOrderNo=await nextPublicOrderNumber(siteOrderId);
         const providerTrackingToken=issueProviderOrderTrackingToken({username,providerId,providerOrderId,siteOrderId});
         const platformFields=canonicalServicePlatform(svc);
@@ -12223,7 +12318,7 @@ async function routeAPI(req,res,urlObj){
         const memberProfile=verifiedUser?.user||localUser||{};
         const receiptBalanceBeforeIQD=isAdminSession?null:(chargeIqd>0?Number(before):Number(verifiedUser?.user?.balance??localUser.balance??0));
         const receiptBalanceAfterIQD=isAdminSession?null:(chargeIqd>0?Number(after):Number(verifiedUser?.user?.balance??localUser.balance??0));
-        let ord={id:siteOrderId,localId:siteOrderId,publicOrderNo,providerTrackingToken,user:username,userName:String(memberProfile.fullName||memberProfile.displayName||memberProfile.name||memberProfile.userName||memberProfile.username||username),memberId:String(memberProfile.id||memberProfile.userId||memberProfile.user_id||memberProfile.uid||memberProfile.firebaseUid||memberProfile.authUid||username),orderSource:'app',origin:'app',providerId,providerName:prov.name||providerId,providerOrderId,serviceId:siteServiceId,siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),serviceApp:platformFields.serviceApp,image:orderImage,serviceImage:orderServiceImage||orderImage,categoryImage:orderCategoryImage||'',platformIcon:platformFields.platformIcon,category:String(groups[0]||svc.category||''),link,quantity,unitSellingUsd:serviceRate,discountPct:userDiscount,chargeUsd,sellingPriceUsd:chargeUsd,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:Number.isFinite(Number(svc.markupPct))?Number(svc.markupPct):100,actualMarkupPct,profitMarginPct,total:chargeIqd,totalIQD:chargeIqd,balanceBeforeIQD:receiptBalanceBeforeIQD,balanceAfterIQD:receiptBalanceAfterIQD,status:'pending',billingMode:isAdminSession?'admin-test':'user',free:!!svc.free||chargeUsd<=0,serviceKind:isAdminFreeService?'admin_funded_free':'provider_catalog',adminFreeService:!!isAdminFreeService,adminFreeServiceKey:isAdminFreeService?String(svc.adminFreeServiceKey||svc.fbKey||''):'',providerRaw:safeProviderResponse(d),createdAt}; appendJsonLedger('orders.json',ord);
+        let ord={id:siteOrderId,localId:siteOrderId,providerAttemptState:'accepted',pendingProviderAttempt:false,publicOrderNo,providerTrackingToken,user:username,userName:String(memberProfile.fullName||memberProfile.displayName||memberProfile.name||memberProfile.userName||memberProfile.username||username),memberId:String(memberProfile.id||memberProfile.userId||memberProfile.user_id||memberProfile.uid||memberProfile.firebaseUid||memberProfile.authUid||username),orderSource:'app',origin:'app',providerId,providerName:prov.name||providerId,providerOrderId,serviceId:siteServiceId,siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),serviceApp:platformFields.serviceApp,image:orderImage,serviceImage:orderServiceImage||orderImage,categoryImage:orderCategoryImage||'',platformIcon:platformFields.platformIcon,category:String(groups[0]||svc.category||''),link,quantity,unitSellingUsd:serviceRate,discountPct:userDiscount,chargeUsd,sellingPriceUsd:chargeUsd,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:Number.isFinite(Number(svc.markupPct))?Number(svc.markupPct):100,actualMarkupPct,profitMarginPct,total:chargeIqd,totalIQD:chargeIqd,balanceBeforeIQD:receiptBalanceBeforeIQD,balanceAfterIQD:receiptBalanceAfterIQD,status:'pending',billingMode:isAdminSession?'admin-test':'user',free:!!svc.free||chargeUsd<=0,serviceKind:isAdminFreeService?'admin_funded_free':'provider_catalog',adminFreeService:!!isAdminFreeService,adminFreeServiceKey:isAdminFreeService?String(svc.adminFreeServiceKey||svc.fbKey||''):'',providerRaw:safeProviderResponse(d),createdAt}; appendJsonLedger('orders.json',ord);
         let orderPersist;
         try{orderPersist=await persistOrderToSQLite(ord);}catch(saveError){if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'uncertain',walletUserPath);await markReservation('uncertain');appendJsonLedger('provider_failures.json',{stage:'firebase_order_persist',uncertain:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId,error:String(saveError.message||saveError).slice(0,180),createdAt:nowISO()});return {error:'أنشأ المزود الطلب، لكن تعذر تأكيد حفظه في SQLite. لا تعِد إرسال طلب جديد؛ رقم طلب المزود: '+providerOrderId,uncertain:true};}
         await markReservation('complete');
@@ -12257,6 +12352,7 @@ async function routeAPI(req,res,urlObj){
           }catch(refundError){refundPending=true;console.error('Failed to release rejected provider reservation:',String(refundError.message||refundError).slice(0,160));}
           if(refundPending){await markReservation('refund_pending').catch(()=>{});appendJsonLedger('provider_failures.json',{stage:'website_rejection_refund_pending',refundPending:true,uncertain:false,user:username,providerId,siteServiceId,providerServiceId,localId,reservationId,amountIQD:chargeIqd,error:'Provider rejection confirmed but wallet release not confirmed',createdAt:nowISO()});}
         }else if(reserved){await markReservation('uncertain')}
+        await updateAttemptState(rejected?'rejected':'uncertain',{providerErrorCode:String(e.providerErrorCode||'').slice(0,60),providerDiagnostic:String(e.providerDiagnostic||e.message||'').slice(0,180),refundPending:!!refundPending,refundCredited:!!refundCredited});
         appendJsonLedger('provider_failures.json',{stage:'website_provider_add',uncertain:!rejected,authFailure:authFail,user:username,providerId,siteServiceId,providerServiceId,localId,link,quantity,providerHttpStatus:Number(e.httpStatus||0)||null,providerErrorCode:String(e.providerErrorCode||'').slice(0,60),providerDiagnostic:String(e.providerDiagnostic||'').slice(0,180),error:String(e.message||e).slice(0,240),createdAt:nowISO()}); return {error:refundPending?'رفض المزود الطلب لكن تعذر تأكيد إعادة الرصيد تلقائياً. تم تسجيل العملية للمراجعة؛ لا تعِد الطلب.':(authFail?'مفتاح API للمزود مرفوض أو منتهي':String(e.message||e)),uncertain:!rejected,refundPending,refundCredited,authFailure:authFail,stage:'provider_add',providerHttpStatus:Number(e.httpStatus||0)||null,providerErrorCode:String(e.providerErrorCode||'').slice(0,60),providerDiagnostic:String(e.providerDiagnostic||'').slice(0,180)};
       }
     });
@@ -12265,8 +12361,10 @@ async function routeAPI(req,res,urlObj){
     if(result?.freeRequestDuplicate)return json(res,409,{ok:false,error:result.error||'يوجد طلب مجاني سابق قيد التحقق؛ لم يتم إرسال طلب مكرر.',stage:'free_service_duplicate',uncertain:true});
     if(result?.insufficient)return json(res,402,{ok:false,error:'رصيد المستخدم غير كافٍ',balanceUsd:result.balanceUsd});
     if(result?.walletUnavailable)return json(res,503,{ok:false,error:result.error||'تعذر حجز الرصيد بأمان؛ لم يتم إرسال الطلب'});
-    if(result?.duplicateReservation)return json(res,409,{ok:false,error:'يوجد حجز سابق لهذا الطلب قيد التحقق؛ لم نرسل طلباً مكرراً.',uncertain:true,state:result.state});
-    if(result?.error)return json(res,502,{ok:false,error:result.refundPending?'لم يتم تأكيد الاسترداد بعد. تم تسجيل الحالة للمراجعة؛ لا تعِد الطلب.':result.uncertain?'تعذر تأكيد نتيجة الطلب لدى المزود. لا تعِد الإرسال قبل مراجعة «طلباتي» أو التواصل مع الدعم.':result.authFailure?'تعذر الاتصال بمصدر الخدمة. لم يتم تأكيد إرسال الطلب.':'تعذر تنفيذ الطلب حالياً. لم يتم تأكيد إرساله؛ راجع «طلباتي» قبل المحاولة مجدداً.',stage:result.stage||'provider_add',uncertain:!!result.uncertain,refundPending:!!result.refundPending,refundCredited:!!result.refundCredited,authFailure:!!result.authFailure,siteServiceId});
+    if(result?.attemptPersistenceFailed)return json(res,503,{ok:false,error:result.error||'تعذر حفظ قيد المحاولة؛ لم نرسل الطلب.',stage:'idempotency_persist',uncertain:false,refundPending:!!result.refundPending,traceId:localId,requestId:localId});
+    if(result?.duplicateAttempt)return json(res,409,{ok:false,error:'توجد محاولة سابقة بهذا الرقم؛ أوقفنا الإرسال المكرر.',stage:'idempotency_attempt_pending',uncertain:true,state:result.state,traceId:localId,requestId:localId});
+    if(result?.duplicateReservation)return json(res,409,{ok:false,error:'يوجد حجز سابق لهذا الطلب قيد التحقق؛ لم نرسل طلباً مكرراً.',uncertain:true,state:result.state,traceId:localId,requestId:localId});
+    if(result?.error){const traceId=String(localId||'').slice(0,100);return json(res,502,{ok:false,error:result.refundPending?'لم يتم تأكيد الاسترداد بعد. تم تسجيل الحالة للمراجعة؛ لا تعِد الطلب.':result.uncertain?'تعذر تأكيد نتيجة الطلب لدى المزود. لا تعِد الإرسال قبل مراجعة «طلباتي» أو التواصل مع الدعم.':result.authFailure?'تعذر الاتصال بمصدر الخدمة. لم يتم تأكيد إرسال الطلب.':'تعذر تنفيذ الطلب حالياً. لم يتم تأكيد إرساله؛ راجع «طلباتي» قبل المحاولة مجدداً.',stage:result.stage||'provider_add',uncertain:!!result.uncertain,refundPending:!!result.refundPending,refundCredited:!!result.refundCredited,authFailure:!!result.authFailure,siteServiceId,traceId,requestId:traceId,providerHttpStatus:Number(result.providerHttpStatus||0)||null,providerErrorCode:String(result.providerErrorCode||'').slice(0,60),providerDiagnostic:String(result.providerDiagnostic||'').slice(0,180)});}
     if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=String(result.order.publicOrderNo||result.order.publicOrderNumber||'').trim();const visibleNo=/^\d{4,9}$/.test(publicNo)?publicNo:'قيد الترقيم';const visibleStatus=String(result.order.status||'pending');createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:'تم استلام طلبك #'+visibleNo,message:'رقم طلبك في صدى العراق: #'+visibleNo+' · رقم طلب المزود: '+String(result.order.providerOrderId||'غير متوفر')+' · تُحدّث الحالة من المزود حصراً.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),providerName:String(result.order.providerName||''),publicOrderNo:visibleNo,siteOrderId:siteId,providerOrderId:String(result.order.providerOrderId||'')}});notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,siteOrderId:siteId,publicOrderNo:String(result.order.publicOrderNo||''),siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:Number.isFinite(Number(result.order.balanceBeforeIQD))?Number(result.order.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(result.order.balanceAfterIQD))?Number(result.order.balanceAfterIQD):null,discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt});}
     return json(res,500,{ok:false,error:'تعذر إنشاء الطلب'});
   }
@@ -12808,13 +12906,11 @@ function serveStatic(req,res,urlObj){
     staticRecord(file,st,ext,(readErr,record)=>{
       if(readErr)return json(res,404,{error:'Not found'});
       res.setHeader('Content-Type',MIME[ext]||'application/octet-stream');res.setHeader('Last-Modified',record.lastModified);res.setHeader('Vary','Accept-Encoding');
-      // HTML is revalidated with ETag on repeat visits: fresh releases are always checked,
-      // while unchanged large HTML documents can return a tiny 304. Scripts/styles/data remain no-store.
-      const forceFresh=['.js','.css','.json','.webmanifest'].includes(ext);
-      const htmlRevalidate=ext==='.html';
-      res.setHeader('Cache-Control',forceFresh?'no-store, no-cache, must-revalidate, max-age=0':(htmlRevalidate?'public, max-age=0, must-revalidate':'public, max-age=300, must-revalidate'));
-      if(forceFresh||htmlRevalidate){res.setHeader('CDN-Cache-Control','no-store');res.setHeader('Surrogate-Control','no-store');}
-      if(forceFresh){res.setHeader('Pragma','no-cache');res.setHeader('Expires','0');}
+      // The application shell and executable assets are never served from a stale browser/CDN cache.
+      // This avoids old login shells being reused after release deployment; immutable media stays cacheable.
+      const forceFresh=['.html','.js','.css','.json','.webmanifest'].includes(ext);
+      res.setHeader('Cache-Control',forceFresh?'no-store, no-cache, must-revalidate, max-age=0':'public, max-age=300, must-revalidate');
+      if(forceFresh){res.setHeader('CDN-Cache-Control','no-store');res.setHeader('Surrogate-Control','no-store');res.setHeader('Pragma','no-cache');res.setHeader('Expires','0');}
       let body=record.raw,encoding='';const ae=String(req.headers['accept-encoding']||'');
       if(record.br&&/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.br;encoding='br';}
       else if(record.gzip&&/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.gzip;encoding='gzip';}

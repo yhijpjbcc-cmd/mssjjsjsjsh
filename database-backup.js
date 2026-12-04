@@ -71,7 +71,9 @@ function encryptBackup(zip, secret) {
 function collectDataFiles(dataDir, options = {}) {
   const excludeNames = new Set([
     'sadairaq.sqlite', 'sadairaq.sqlite-wal', 'sadairaq.sqlite-shm',
-    'firebase-service-account.json', 'firebase-connection.json'
+    'firebase-service-account.json', 'firebase-connection.json',
+    '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env', '.env.local', '.env.production',
+    'id_rsa', 'id_ed25519', 'private-key.pem'
   ]);
   // When SQLite is the declared source of truth, catalog roots are already inside
   // sadairaq.sqlite and must not be duplicated as separate JSON files in the archive.
@@ -88,7 +90,7 @@ function collectDataFiles(dataDir, options = {}) {
       const stat = fs.lstatSync(full);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) walk(full, rel);
-      else if (stat.isFile() && !excludeNames.has(name) && !/\.(?:tmp|lock|zip|enc)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
+      else if (stat.isFile() && !excludeNames.has(name.toLowerCase()) && !/^\.env(?:\.|$)/i.test(name) && !/\.(?:tmp|lock|zip|enc|pem|p12|pfx)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
         files.push({ name: 'data/' + rel, data: fs.readFileSync(full) });
       }
     }
@@ -110,7 +112,7 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
     database: databaseStatus || {},
     summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
     contents: ['database/sadairaq.sqlite', 'data/*'],
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
   };
@@ -134,7 +136,7 @@ function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseSt
     database: databaseStatus || {},
     summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
     contents: ['database/sadairaq.sqlite', 'data/*'],
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'فك تشفير الأرشيف أولاً، ثم استخرج database/sadairaq.sqlite وضعه داخل مجلد database في Railway Volume. انسخ ملفات مجلد data/ إلى مسار البيانات نفسه بعد أخذ نسخة من الملفات الحالية.'
   };
