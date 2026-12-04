@@ -73,6 +73,12 @@ function collectDataFiles(dataDir, options = {}) {
     'sadairaq.sqlite', 'sadairaq.sqlite-wal', 'sadairaq.sqlite-shm',
     'firebase-service-account.json', 'firebase-connection.json'
   ]);
+  // When SQLite is the declared source of truth, catalog roots are already inside
+  // sadairaq.sqlite and must not be duplicated as separate JSON files in the archive.
+  // Firebase-primary deployments keep the legacy JSON export in backups until migration.
+  if (options.singleSourceCatalog === true) {
+    for (const name of ['services.json', 'category_meta.json', 'provider_services.json', 'free_services.json', 'manual_services.json', 'free_service_groups.json', 'catalog_settings.json']) excludeNames.add(name);
+  }
   const excludedDirs = new Set(['database-backups', 'catalog-backups', 'tmp', 'temp']);
   const files = [];
   function walk(current, relative) {
@@ -90,7 +96,7 @@ function collectDataFiles(dataDir, options = {}) {
   if (fs.existsSync(dataDir)) walk(dataDir, '');
   return files;
 }
-function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, backupKey }) {
+function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, backupKey, singleSourceCatalog = false }) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   const manifest = {
@@ -100,13 +106,14 @@ function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseSt
     buildId: String(buildId || ''),
     database: databaseStatus || {},
     contents: ['sadairaq.sqlite', 'data/*'],
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files'],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'فك تشفير الأرشيف أولاً، ثم استخرج sadairaq.sqlite وضعه في Railway Volume داخل SADA_DATA_DIR. انسخ ملفات مجلد data/ إلى مسار البيانات نفسه بعد أخذ نسخة من الملفات الحالية.'
   };
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
     { name: 'sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
-    ...collectDataFiles(dataDir)
+    ...collectDataFiles(dataDir, { singleSourceCatalog })
   ];
   const zip = zipBuffer(entries);
   const encrypted = encryptBackup(zip, backupKey);

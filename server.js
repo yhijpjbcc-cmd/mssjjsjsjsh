@@ -2,6 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const zlib = require('zlib');
 const { isPrivateAddress, validateProviderUrl, fetchProviderWithSafeRedirects } = require('./provider-network-security');
 const { mergeBackupPreservingExisting, buildCatalogSnapshotRestoreState, mergeDeletionLedgers, filterCatalogByDeletionLedger } = require('./catalog-backup');
@@ -224,27 +225,31 @@ const DATA = path.resolve(process.env.SADA_DATA_DIR || process.env.DATA_DIR || (
 const DATA_IS_EXTERNAL = path.resolve(DATA) !== path.resolve(LEGACY_DATA);
 const ORDER_CACHE = createOrderCache({dataDir:DATA,maxOrdersPerUser:5000});
 const ORDER_PERSISTENCE_CONFIGURED = !!(process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.SADA_DATA_DIR || process.env.DATA_DIR);
+// Names of the retired per-catalog JSON mirrors. In local-primary mode, ensureData
+// must not recreate these files after the one-time migration removes them.
+const LEGACY_CATALOG_JSON_MIRROR_FILENAMES = new Set(['services.json','category_meta.json','provider_services.json','free_services.json','manual_services.json','free_service_groups.json','catalog_settings.json']);
+let LOCAL_PRIMARY_CATALOG_STORAGE = false;
 let SITE_SNOW_CONFIG_CACHE={at:0,value:null};
 // This release intentionally retains no service/section catalog snapshots. Purge those
 // legacy files on startup and after verified deletes so stale catalog rows cannot be restored.
 function purgeCatalogServiceSnapshots(){
-  const dir=path.join(DATA,'catalog-backups');
-  const ownedNames=/^(?:catalog-delete-all|catalog-service-delete|section-delete|firebase-services)-.*\.json$/i;
+  // The catalog is now stored in the single SQLite database. Retire legacy snapshot
+  // directories from both the persistent data volume and the release-local project data.
+  const dirs=[...new Set([path.join(DATA,'catalog-backups'),path.join(LEGACY_DATA,'catalog-backups')])];
   let removed=0;
-  try{
-    if(!fs.existsSync(dir))return 0;
-    for(const name of fs.readdirSync(dir)){
-      if(!ownedNames.test(name))continue;
-      try{fs.rmSync(path.join(dir,name),{force:true});removed++;}catch(e){console.error('Catalog snapshot cleanup failed:',name,String(e.message||e));}
-    }
-    if(!fs.readdirSync(dir).length){try{fs.rmdirSync(dir)}catch(_){}}
-  }catch(e){console.error('Catalog snapshot cleanup unavailable:',String(e.message||e));}
+  for(const dir of dirs){
+    try{
+      if(!fs.existsSync(dir))continue;
+      const walk=current=>{for(const name of fs.readdirSync(current)){const full=path.join(current,name);let stat;try{stat=fs.lstatSync(full)}catch(_){continue;}if(stat.isSymbolicLink())continue;if(stat.isDirectory())walk(full);else if(stat.isFile())removed++;}};
+      walk(dir);fs.rmSync(dir,{recursive:true,force:true});
+    }catch(e){console.error('Legacy catalog snapshot cleanup unavailable:',String(e.message||e).slice(0,140));}
+  }
   return removed;
 }
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -499,6 +504,7 @@ function ensureData() {
     'email_challenges.json':{}
   };
   for(const [file,def] of Object.entries(defaults)){
+    if(LOCAL_PRIMARY_CATALOG_STORAGE&&LEGACY_CATALOG_JSON_MIRROR_FILENAMES.has(file))continue;
     const full=path.join(DATA,file);
     let cur=null, ok=true;
     try{cur=JSON.parse(fs.readFileSync(full,'utf8'));}catch(_){ok=false;}
@@ -590,15 +596,21 @@ function writeJSON(file, value) {
 // Unlike writeJSON, this preserves the current service-ID allocation dirty flag.
 function writeCatalogNonStructuralJSON(file, value) {
   if(!SITE_SERVICE_ID_FILES.has(String(file)))throw new Error('writeCatalogNonStructuralJSON only supports service-ID catalog files');
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const map={'services.json':'services','free_services.json':'adminFreeServices','manual_services.json':'manualServices'};
+    const rootPath=map[String(file)];if(!rootPath)throw new Error('Unknown SQLite catalog root: '+String(file));
+    LOCAL_DB.set(rootPath,value);
+    return value;
+  }
   ensureData();
   const target=path.join(DATA,file),tmp=target+'.tmp';
   fs.writeFileSync(tmp,JSON.stringify(value,null,2),'utf8');
   fs.renameSync(tmp,target);
-  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){const map={'services.json':'services','free_services.json':'adminFreeServices','manual_services.json':'manualServices'};const rootPath=map[String(file)];if(rootPath)LOCAL_DB.set(rootPath,value);}
+  return value;
 }
 
-// The service catalog and its display metadata live in small host JSON files.
-// Users, balances/recharges, chats and real orders continue to use their existing server/Firebase paths.
+// Firebase-primary deployments retain their established catalog flow. In local-primary mode,
+// service/catalog roots are durable SQLite nodes; legacy JSON names are one-time migration adapters.
 const LOCAL_CATALOG_BUCKETS = Object.freeze({services:'services.json',categoryMeta:'category_meta.json',providerServices:'provider_services.json'});
 const CATALOG_FORBIDDEN_KEYS = new Set(['__proto__','prototype','constructor']);
 let CATALOG_SEED_IN_FLIGHT = null, CATALOG_SEED_LAST_AT = 0;
@@ -3680,9 +3692,10 @@ const CONFIGURED_FIREBASE_DATABASE_URL=String(process.env.FIREBASE_DATABASE_URL|
 const FIREBASE_DATABASE_URL_SOURCE=SAVED_FIREBASE_CONNECTION_CONFIG?'admin-panel':(CONFIGURED_FIREBASE_DATABASE_URL?'environment':'bundled-default');
 const FIREBASE_DATABASE_URL=String(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL||BUNDLED_FIREBASE_DATABASE_URL).trim().replace(/\/+$/,'');
 // SQLite is initialized as a migration target in every deployment. It becomes authoritative
-// only after the owner imports Firebase successfully and explicitly enables local-primary mode.
+// only after the owner imports/restores the database and explicitly enables local-primary mode.
 const SADA_DATABASE_MODE=String(process.env.SADA_DATABASE_MODE||'firebase').trim().toLowerCase();
 const LOCAL_DATABASE_PRIMARY=['local','sqlite','local-primary'].includes(SADA_DATABASE_MODE);
+LOCAL_PRIMARY_CATALOG_STORAGE=LOCAL_DATABASE_PRIMARY;
 const LOCAL_DATABASE_FILE=path.join(DATA,'sadairaq.sqlite');
 const DATABASE_RESTORE_FILE=String(process.env.SADA_DATABASE_RESTORE_FILE||'').trim();
 if(LOCAL_DATABASE_PRIMARY&&DATABASE_RESTORE_FILE&&!fs.existsSync(LOCAL_DATABASE_FILE)){
@@ -3706,9 +3719,8 @@ catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعد
 let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
 if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Firebase is disabled; owner admin can sign in and restore an encrypted Telegram backup from the Database admin section.');
 const FIREBASE_ENABLED=!LOCAL_DATABASE_PRIMARY&&!!FIREBASE_DATABASE_URL;
-// Keep older server modules that still call readJSON/writeJSON consistent with the
-// SQLite source of truth. JSON files remain compatibility mirrors, never the authority
-// for these database-backed roots while local-primary is active.
+// Keep older server modules that still call readJSON/writeJSON compatible with SQLite.
+// In local-primary mode, catalog JSON names are migration adapters only; no mirrors are written.
 const LOCAL_JSON_ROOT_MAP=Object.freeze({
   'users.json':{path:'users',shape:'users'},
   'orders.json':{path:'orders',shape:'array'},
@@ -3732,8 +3744,11 @@ const LOCAL_JSON_ROOT_MAP=Object.freeze({
   'telegram_order_state.json':{path:'telegramOrderState',shape:'object'},
   'telegram_notifications.json':{path:'telegramNotifications',shape:'array'},
   'provider_failures.json':{path:'providerFailures',shape:'array'},
-  'providers.json':{path:'providers',shape:'object'}
+  'providers.json':{path:'providers',shape:'object'},
+  'catalog_settings.json':{path:'catalogSettings',shape:'object'}
 });
+const LOCAL_CATALOG_SINGLE_SOURCE_FILES=LEGACY_CATALOG_JSON_MIRROR_FILENAMES;
+const LOCAL_CATALOG_JSON_MIGRATION_MARKER='system/migrations/catalogJsonToSqliteV1';
 function localRootToLegacyShape(file,value,fallback){
   if(value===null||value===undefined)return fallback;
   const spec=LOCAL_JSON_ROOT_MAP[file];
@@ -3754,40 +3769,110 @@ readJSON=function(file,fallback){
   if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
     const name=String(file||'');
     const spec=LOCAL_JSON_ROOT_MAP[name];
-    if(spec){const value=LOCAL_DB.get(spec.path);if(value!==null&&value!==undefined)return localRootToLegacyShape(name,value,fallback);}
+    if(spec){
+      const value=LOCAL_DB.get(spec.path);
+      if(value!==null&&value!==undefined){
+        const shaped=localRootToLegacyShape(name,value,fallback);
+        if(name==='catalog_settings.json'){
+          const settings=LOCAL_DB.get('settings')||{};
+          // Older SQLite releases kept selected catalog metadata under settings.
+          // Fill only missing fields; catalogSettings remains the authority.
+          if(shaped&&typeof shaped==='object'&&!Array.isArray(shaped)){
+            if(shaped.catalogOrder===undefined&&settings.catalogOrder!==undefined)shaped.catalogOrder=settings.catalogOrder;
+            if(shaped.catalogDeletedSections===undefined&&settings.catalogDeletedSections!==undefined)shaped.catalogDeletedSections=settings.catalogDeletedSections;
+            if(shaped.catalogDeletedFreeServices===undefined&&settings.catalogDeletedFreeServices!==undefined)shaped.catalogDeletedFreeServices=settings.catalogDeletedFreeServices;
+            if(shaped.firebaseSvcsVersion===undefined&&settings.svcsVersion!==undefined)shaped.firebaseSvcsVersion=settings.svcsVersion;
+          }
+        }
+        return shaped;
+      }
+    }
     if(name==='settings.json'){
       const fromFile=readJSONFromFiles(file,fallback),remote=LOCAL_DB.get('settings');
       if(remote&&typeof remote==='object'&&!Array.isArray(remote))return {...(fromFile&&typeof fromFile==='object'?fromFile:{}),...remote};
-    }
-    if(name==='catalog_settings.json'){
-      const fromFile=readJSONFromFiles(file,fallback),settings=LOCAL_DB.get('settings')||{};
-      return {...(fromFile&&typeof fromFile==='object'?fromFile:{}),...(settings.catalogOrder!==undefined?{catalogOrder:settings.catalogOrder}:{}),...(settings.catalogDeletedSections!==undefined?{catalogDeletedSections:settings.catalogDeletedSections}:{}),...(settings.catalogDeletedFreeServices!==undefined?{catalogDeletedFreeServices:settings.catalogDeletedFreeServices}:{}),...(settings.svcsVersion!==undefined?{firebaseSvcsVersion:settings.svcsVersion}:{})};
     }
   }
   return readJSONFromFiles(file,fallback);
 };
 const writeJSONToFiles=writeJSON;
 writeJSON=function(file,value){
-  const result=writeJSONToFiles(file,value);
+  const name=String(file||''),spec=LOCAL_JSON_ROOT_MAP[name];
+  // In local-primary mode these catalog files are not written to disk. SQLite
+  // is the only durable catalog store; the old JSON files are imported once below.
+  const sqliteCatalogOnly=!!(LOCAL_DATABASE_PRIMARY&&LOCAL_DB&&LOCAL_CATALOG_SINGLE_SOURCE_FILES.has(name));
+  const result=sqliteCatalogOnly?value:writeJSONToFiles(file,value);
   if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
-    const name=String(file||''),spec=LOCAL_JSON_ROOT_MAP[name];
     try{
       if(spec){
         if(name==='orders.json'&&Array.isArray(value)){
-          // Orders are append/update history: merge by stable ID and never drop older rows
-          // merely because a legacy page writes a bounded recent-orders JSON mirror.
           const current=LOCAL_DB.get(spec.path)||{},next=legacyArrayToDatabaseObject(value);
           LOCAL_DB.set(spec.path,{...current,...next});
         }else LOCAL_DB.set(spec.path,spec.shape==='users'?(value?.users||{}):(spec.shape==='array'?legacyArrayToDatabaseObject(value):value));
+        if(name==='catalog_settings.json'){
+          const patch={};if(value?.catalogOrder!==undefined)patch.catalogOrder=value.catalogOrder;if(value?.catalogDeletedSections!==undefined)patch.catalogDeletedSections=value.catalogDeletedSections;if(value?.catalogDeletedFreeServices!==undefined)patch.catalogDeletedFreeServices=value.catalogDeletedFreeServices;if(value?.firebaseSvcsVersion!==undefined)patch.svcsVersion=value.firebaseSvcsVersion;
+          if(Object.keys(patch).length)LOCAL_DB.patch('settings',patch);
+        }
       }else if(name==='settings.json'&&value&&typeof value==='object'&&!Array.isArray(value))LOCAL_DB.set('settings',value);
-      else if(name==='catalog_settings.json'&&value&&typeof value==='object'&&!Array.isArray(value)){
-        const patch={};if(value.catalogOrder!==undefined)patch.catalogOrder=value.catalogOrder;if(value.catalogDeletedSections!==undefined)patch.catalogDeletedSections=value.catalogDeletedSections;if(value.catalogDeletedFreeServices!==undefined)patch.catalogDeletedFreeServices=value.catalogDeletedFreeServices;if(value.firebaseSvcsVersion!==undefined)patch.svcsVersion=value.firebaseSvcsVersion;
-        if(Object.keys(patch).length)LOCAL_DB.patch('settings',patch);
-      }
-    }catch(error){console.error('[SQLITE_JSON_MIRROR_WRITE_FAILED]',name,String(error.message||error).slice(0,160));throw error;}
+    }catch(error){console.error('[SQLITE_PRIMARY_WRITE_FAILED]',name,String(error.message||error).slice(0,160));throw error;}
   }
   return result;
 };
+function hasLegacyCatalogContent(value){return Array.isArray(value)?value.length>0:!!(value&&typeof value==='object'&&Object.keys(value).length);}
+function cleanupLegacyCatalogJsonMirrors(){
+  let removed=0;
+  const roots=[...new Set([DATA,LEGACY_DATA].map(value=>path.resolve(value)))];
+  for(const root of roots)for(const name of LOCAL_CATALOG_SINGLE_SOURCE_FILES){
+    const target=path.join(root,name);
+    try{const stat=fs.lstatSync(target);if(stat.isFile()&&!stat.isSymbolicLink()){fs.rmSync(target,{force:true});removed++;}}
+    catch(error){if(error?.code!=='ENOENT')console.warn('[LEGACY_CATALOG_FILE_CLEANUP]',root,name,String(error.message||error).slice(0,100));}
+  }
+  return removed;
+}
+function migrateLegacyCatalogJsonMirrorsToSQLite(){
+  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {skipped:true,migrated:[],removed:0};
+  const previous=LOCAL_DB.get(LOCAL_CATALOG_JSON_MIGRATION_MARKER);
+  if(previous){return {skipped:true,migrated:[],removed:cleanupLegacyCatalogJsonMirrors()};}
+  const rows=[
+    ['services.json','services',{}],
+    ['category_meta.json','categoryMeta',{}],
+    ['provider_services.json','providerServices',{}],
+    ['free_services.json','adminFreeServices',{}],
+    ['manual_services.json','manualServices',{}],
+    ['free_service_groups.json','adminFreeServiceGroups',{}]
+  ];
+  const migrated=[];
+  for(const [file,root,fallback] of rows){
+    const current=LOCAL_DB.get(root);
+    const legacy=readJSONFromFiles(file,fallback);
+    // Only import when the database root has never been created. A deliberately
+    // empty SQLite root is authoritative and must never be repopulated from stale files.
+    if(current===null||current===undefined){
+      const next=hasLegacyCatalogContent(legacy)?legacy:{};
+      LOCAL_DB.set(root,next);
+      const verify=LOCAL_DB.get(root);
+      if(!isDeepStrictEqual(verify,next))throw new Error('تعذر التحقق من ترحيل '+file+' إلى SQLite.');
+      if(hasLegacyCatalogContent(legacy))migrated.push(file);
+    }
+  }
+  const settingsRoot=LOCAL_DB.get('settings')||{};
+  const oldConfig=readJSONFromFiles('catalog_settings.json',{});
+  const existingConfig=LOCAL_DB.get('catalogSettings');
+  const mergedConfig={...(oldConfig&&typeof oldConfig==='object'&&!Array.isArray(oldConfig)?oldConfig:{}),...(existingConfig&&typeof existingConfig==='object'&&!Array.isArray(existingConfig)?existingConfig:{})};
+  for(const [target,source] of [['catalogOrder','catalogOrder'],['catalogDeletedSections','catalogDeletedSections'],['catalogDeletedFreeServices','catalogDeletedFreeServices'],['firebaseSvcsVersion','svcsVersion']]){
+    if(mergedConfig[target]===undefined&&settingsRoot[source]!==undefined)mergedConfig[target]=settingsRoot[source];
+  }
+  if(existingConfig===null||existingConfig===undefined){LOCAL_DB.set('catalogSettings',mergedConfig);if(hasLegacyCatalogContent(mergedConfig))migrated.push('catalog_settings.json');}
+  else if(JSON.stringify(existingConfig)!==JSON.stringify(mergedConfig))LOCAL_DB.set('catalogSettings',mergedConfig);
+  // Verify the durable SQLite roots before deleting any old JSON catalog copy.
+  for(const [,root] of rows){const value=LOCAL_DB.get(root);if(value===null||value===undefined)throw new Error('جذر الكتالوج '+root+' غير موجود في SQLite؛ احتفظنا بملفات JSON القديمة.');}
+  const configCheck=LOCAL_DB.get('catalogSettings');if(configCheck===null||configCheck===undefined)throw new Error('إعدادات الأقسام لم تُحفظ في SQLite؛ احتفظنا بالملف القديم.');
+  LOCAL_DB.set(LOCAL_CATALOG_JSON_MIGRATION_MARKER,{at:nowISO(),migratedFiles:migrated,source:'legacy-json-once',authority:'sqlite'});
+  const removed=cleanupLegacyCatalogJsonMirrors();
+  const snapshotsRemoved=purgeCatalogServiceSnapshots();
+  console.info('[SQLITE_CATALOG_SINGLE_SOURCE]',JSON.stringify({migrated,removedLegacyFiles:removed,removedLegacySnapshots:snapshotsRemoved}));
+  return {skipped:false,migrated,removed,snapshotsRemoved};
+}
+let LEGACY_CATALOG_MIGRATION_RESULT={skipped:true,migrated:[],removed:0};
 function firebaseDatabaseDiagnosticInfo(){
   let host='',databaseProjectHint='';
   try{
@@ -7682,7 +7767,7 @@ async function createDatabaseBackupAndSend(meta={}){
   let archive=null;
   try{
     LOCAL_DB.backupTo(snapshot);
-    archive=makeEncryptedArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),backupKey});
+    archive=makeEncryptedArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),backupKey,singleSourceCatalog:LOCAL_DATABASE_PRIMARY});
     if(archive.buffer.length>45*1024*1024)throw new Error('حجم النسخة المشفرة تجاوز 45 ميغابايت؛ يلزم تقليل ملفات الوسائط أو استخدام قناة نقل مخصصة قبل الإرسال.');
     const apiBase=String(process.env.TELEGRAM_API_BASE||'https://api.telegram.org').replace(/\/+$/,'');
     const fd=new FormData();fd.append('chat_id',chatId);fd.append('document',new Blob([archive.buffer],{type:'application/octet-stream'}),archive.filename);
@@ -7837,6 +7922,7 @@ async function routeAPI(req,res,urlObj){
       try{
         const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,backupKey:isPlainZip?'':bot.backupKey,replace:true});
         LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
+        migrateLegacyCatalogJsonMirrorsToSQLite();
         const dbAfter=LOCAL_DB.status();if(!dbAfter.nodeCount)throw new Error('تم فك النسخة لكن قاعدة SQLite الجديدة فارغة.');
         // Keep the currently verified backup-bot connection even when restoring an older archive.
         const restoredSettings=readJSON('settings.json',{});if(currentDatabaseBotConfig.token&&currentDatabaseBotConfig.backupKey.length>=24){restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),tokenEncrypted:encryptSecret(currentDatabaseBotConfig.token),backupKeyEncrypted:encryptSecret(currentDatabaseBotConfig.backupKey),chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};writeJSON('settings.json',restoredSettings);}
@@ -8663,6 +8749,14 @@ async function routeAPI(req,res,urlObj){
   // Server-backed host-file catalog API. Only these catalog nodes leave Firebase.
   if(p==='/api/admin/catalog/diagnostics'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(LOCAL_DATABASE_PRIMARY){
+      const dbStatus=LOCAL_DB?.status?.()||{ready:false};
+      const localServices=catalogObject(readJSON('services.json',{})),localMeta=catalogObject(readJSON('category_meta.json',{})),localProviders=catalogObject(readJSON('provider_services.json',{})),localCatalogSettings=catalogObject(readJSON('catalog_settings.json',{})),freeRows=catalogObject(readJSON('free_services.json',{}));
+      const enabledCount=Object.values(localServices).filter(row=>row&&typeof row==='object'&&row.enabled!==false&&row.active!==false&&row.deleted!==true&&row.unapprovedAutoImport!==true).length;
+      const legacyFiles=Object.fromEntries([...LOCAL_CATALOG_SINGLE_SOURCE_FILES].map(name=>[name,fs.existsSync(path.join(DATA,name))]));
+      const orderCategories=Array.isArray(localCatalogSettings.catalogOrder?.categories)?localCatalogSettings.catalogOrder.categories.length:0;
+      return json(res,200,{ok:true,buildId:BUILD_ID,storage:{persistentVolumeConfigured:DATA_IS_EXTERNAL,volumeMountConfigured:!!process.env.RAILWAY_VOLUME_MOUNT_PATH,sourceOfTruth:'sqlite',legacyJsonMirrorsPresent:Object.values(legacyFiles).some(Boolean),legacyJsonFiles:legacyFiles},firebase:{services:{ok:!!dbStatus.ready,count:Object.keys(localServices).length,enabledCount,disabledCount:Object.values(localServices).filter(row=>row&&typeof row==='object'&&hasExplicitSiteServiceDisable(row)).length,publicVisibleCount:Object.values(localServices).filter(row=>row&&typeof row==='object'&&!hasExplicitSiteServiceDisable(row)&&row.unapprovedAutoImport!==true).length},categoryMeta:{ok:!!dbStatus.ready,count:Object.keys(localMeta).length},providerServices:{ok:!!dbStatus.ready,count:Object.keys(localProviders).length},catalogOrder:{ok:!!dbStatus.ready,categories:orderCategories},svcsVersion:{ok:!!dbStatus.ready,present:localCatalogSettings.firebaseSvcsVersion!==undefined},adminFreeServices:{ok:!!dbStatus.ready,count:Object.keys(freeRows).length,markerRead:!!dbStatus.ready}},serverCache:{services:Object.keys(localServices).length,categoryMeta:Object.keys(localMeta).length,providerServices:Object.keys(localProviders).length,catalogOrderCategories:orderCategories,filesPresent:legacyFiles,sourceOfTruth:'sqlite',hydrated:!!dbStatus.ready,lastHydration:CATALOG_HYDRATION_DIAGNOSTICS},readWarnings:[]});
+    }
     const [servicesRead,metaRead,providersRead,orderRead,versionRead,freeRead,freeMarkerRead]=await Promise.all([
       catalogOptionalFirebaseRead('services',12000,null),catalogOptionalFirebaseRead('categoryMeta',9000,null),catalogOptionalFirebaseRead('providerServices',9000,null),catalogOptionalFirebaseRead('settings/catalogOrder',9000,null),catalogOptionalFirebaseRead('settings/svcsVersion',7000,null),catalogOptionalFirebaseRead('adminFreeServices',9000,null),catalogOptionalFirebaseRead('settings/adminFreeServicesInitializedAt',7000,null)
     ]);
@@ -8682,7 +8776,7 @@ async function routeAPI(req,res,urlObj){
     const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
     res.setHeader('Cache-Control','no-store, max-age=0');
     res.setHeader('Pragma','no-cache');
-    return json(res,200,{ok:true,catalogVersion:String(catalogSettings.firebaseSvcsVersion??''),verifiedAt:catalogSettings.firebaseCatalogLastVerifiedAt||null,source:catalogSettings.firebaseSvcsVersion!==undefined?'firebase-verified-server-mirror':'uninitialized'});
+    return json(res,200,{ok:true,catalogVersion:String(catalogSettings.firebaseSvcsVersion??''),verifiedAt:catalogSettings.firebaseCatalogLastVerifiedAt||null,source:LOCAL_DATABASE_PRIMARY?'sqlite-local-primary':(catalogSettings.firebaseSvcsVersion!==undefined?'firebase-verified-server-mirror':'uninitialized')});
   }
 
   if(p==='/api/catalog/snapshot'&&req.method==='GET'){
@@ -8746,7 +8840,7 @@ async function routeAPI(req,res,urlObj){
           const displayServices=Object.fromEntries(Object.entries(projectedServices).map(([key,row])=>[key,role==='admin'?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row));
           const displayCategoryMeta=Object.fromEntries(Object.entries(categoryMeta).map(([key,meta])=>[key,role==='admin'?{...meta,name:decodeCatalogDisplayLabel(meta?.name,key)}:publicCategoryMetaRow(meta,key)]).filter(([,row])=>!!row));
           normalizedOrder.categories=Array.isArray(normalizedOrder.categories)?[...new Map(normalizedOrder.categories.map(name=>decodeCatalogDisplayLabel(name)).filter(Boolean).map(name=>[normalizeCatalogLabel(name),name]).filter(([key])=>key)).values()]:[];
-          return {ok:true,value:{services:displayServices,categoryMeta:displayCategoryMeta,catalogOrder:normalizedOrder,catalogVersion:String(catalogObject(readJSON('catalog_settings.json',{})).firebaseSvcsVersion??''),servicesCount:Object.keys(services).length,databaseServicesCount,publicVisibleCount,catalogHydrated:(CATALOG_FIREBASE_READY===true&&CATALOG_HYDRATION_DIAGNOSTICS.servicesRead===true)||catalogSeed?.fastCache===true,catalogEmptyUninitialized:catalogSeed?.emptyUninitialized===true,catalogRetryAfterMs:Number(catalogSeed?.retryAfterMs||0),freeServicesPending},source:'firebase',storage:'firebase+verified-server-cache',storageMode:'firebase',counts:{services:Object.keys(services).length,databaseServices:databaseServicesCount,publicVisible:publicVisibleCount,categories:Object.keys(categoryMeta).length},verifiedAt:nowISO(),warning:''};
+          return {ok:true,value:{services:displayServices,categoryMeta:displayCategoryMeta,catalogOrder:normalizedOrder,catalogVersion:String(catalogObject(readJSON('catalog_settings.json',{})).firebaseSvcsVersion??''),servicesCount:Object.keys(services).length,databaseServicesCount,publicVisibleCount,catalogHydrated:(CATALOG_FIREBASE_READY===true&&CATALOG_HYDRATION_DIAGNOSTICS.servicesRead===true)||catalogSeed?.fastCache===true,catalogEmptyUninitialized:catalogSeed?.emptyUninitialized===true,catalogRetryAfterMs:Number(catalogSeed?.retryAfterMs||0),freeServicesPending},source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',counts:{services:Object.keys(services).length,databaseServices:databaseServicesCount,publicVisible:publicVisibleCount,categories:Object.keys(categoryMeta).length},verifiedAt:nowISO(),warning:''};
         })();
         if(!force){CATALOG_SNAPSHOT_IN_FLIGHT.set(cacheKey,pending);ownsPending=true;}
       }
@@ -8754,7 +8848,7 @@ async function routeAPI(req,res,urlObj){
       if(!force&&snapshotEpoch===CATALOG_SNAPSHOT_EPOCH&&payload?.value?.catalogEmptyUninitialized!==true)CATALOG_SNAPSHOT_CACHE.set(cacheKey,{at:Date.now(),payload});
       return json(res,200,payload);
     }catch(e){
-      return json(res,503,{ok:false,error:'تعذر تحميل لقطة الخدمات والأقسام الموثوقة من Firebase: '+String(e.message||e).slice(0,200),source:'firebase',storageMode:'firebase'});
+      return json(res,503,{ok:false,error:(LOCAL_DATABASE_PRIMARY?'تعذر تحميل لقطة الخدمات والأقسام من SQLite: ':'تعذر تحميل لقطة الخدمات والأقسام الموثوقة من Firebase: ')+String(e.message||e).slice(0,200),source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase'});
     }finally{if(ownsPending&&CATALOG_SNAPSHOT_IN_FLIGHT.get(cacheKey)===pending)CATALOG_SNAPSHOT_IN_FLIGHT.delete(cacheKey);}
   }
 
@@ -8762,8 +8856,8 @@ async function routeAPI(req,res,urlObj){
     const raw=String(urlObj.searchParams.get('path')||'services');const spec=catalogPathSpec(raw);
     if(!spec)return json(res,422,{ok:false,error:'مسار الكتالوج غير مسموح'});
     if((raw==='providerServices'||raw.startsWith('providerServices/'))&&!isAdmin(req))return json(res,403,{ok:false,error:'بيانات كتالوج المزود داخلية ولا تتاح عبر الواجهة العامة'});
-    let seed;try{const fast=getVerifiedLocalCatalogFastCache();if(fast&&!CATALOG_FIREBASE_READY){seed={count:fast.count,source:'firebase-verified-local-cache',fastCache:true};startCatalogRefreshInBackground();}else seed=await ensureLocalServiceCatalogSeeded();}catch(e){return json(res,503,{ok:false,error:'تعذر تحميل كتالوج الخدمات من Firebase؛ لم يتم استخدام نسخة Railway غير موثقة. '+String(e.message||e).slice(0,180),source:'firebase',storageMode:'firebase'});}
-    if(raw==='services'||raw.startsWith('services/')){const freeServicesVerified=ADMIN_FREE_SERVICES_READY;const freeServicesWarning='';if(!freeServicesVerified)ensureAdminFreeServicesDurable().then(()=>invalidateCatalogSnapshotCache()).catch(freeError=>console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(freeError.message||freeError).slice(0,140)));ensureNumericSiteServiceIds();const got=catalogReadPath(raw);let value=got.value;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const includeUnapproved=isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';value=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v==='object'&&(includeUnapproved||v.unapprovedAutoImport!==true)&&(isAdmin(req)||!hasExplicitSiteServiceDisable(v))));if(includeUnapproved){const archived=readJSON('quarantined_provider_services.json',{});for(const [archiveKey,archiveRow] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(archiveRow&&typeof archiveRow==='object')value[archiveKey]=archiveRow;}if(freeServicesVerified)for(const [freeKey,freeRow] of Object.entries(readAdminFreeServices())){if(!freeRow||freeRow.adminFreeService!==true||freeRow.enabled===false||freeRow.deleted===true)continue;const safeRow=isAdmin(req)?{...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey}:{...adminFreeServicePublic({...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey})};value[freeKey]=safeRow;}for(const [manualKey,manualRow] of Object.entries(readAdminManualServices())){if(!manualRow||manualRow.serviceKind!=='manual_support'||manualRow.enabled===false||manualRow.deleted===true)continue;value[manualKey]=adminManualServicePublic(manualRow,manualKey);}}else if(raw.startsWith('services/')){const serviceKey=raw.slice('services/'.length),freeRow=freeServicesVerified?readAdminFreeServices()[serviceKey]:null,manualFound=findAdminManualService(serviceKey,'');if(freeRow&&freeRow.adminFreeService===true)value=(freeRow.enabled===false||freeRow.deleted===true)?null:(isAdmin(req)?{...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey}:{...adminFreeServicePublic({...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey})});else if(manualFound&&manualFound.row?.serviceKind==='manual_support')value=(manualFound.row.enabled===false||manualFound.row.deleted===true)?null:adminManualServicePublic(manualFound.row,manualFound.key);else if(!isAdmin(req)&&value&&typeof value==='object'&&hasExplicitSiteServiceDisable(value))value=null;}if(value&&typeof value==='object'&&value.unapprovedAutoImport===true&&!(isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1'))value=null;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const membershipMeta=catalogObject(catalogReadPath('categoryMeta').value);const projected=catalogProjectServiceMemberships(value,membershipMeta);value=Object.fromEntries(Object.entries(projected).map(([key,row])=>[key,isAdmin(req)?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row))}else if(raw.startsWith('services/')&&value&&typeof value==='object')value=isAdmin(req)?catalogDisplayServiceRow(value):publicCatalogServiceRow(value,raw.slice('services/'.length));return json(res,200,{ok:true,value,source:'firebase',storage:'firebase+verified-server-cache',storageMode:'firebase',warning:freeServicesWarning});}
+    let seed;try{const fast=getVerifiedLocalCatalogFastCache();if(fast&&!CATALOG_FIREBASE_READY){seed={count:fast.count,source:'firebase-verified-local-cache',fastCache:true};startCatalogRefreshInBackground();}else seed=await ensureLocalServiceCatalogSeeded();}catch(e){return json(res,503,{ok:false,error:(LOCAL_DATABASE_PRIMARY?'تعذر تحميل كتالوج الخدمات من SQLite. ':'تعذر تحميل كتالوج الخدمات من Firebase؛ لم يتم استخدام نسخة Railway غير موثقة. ')+String(e.message||e).slice(0,180),source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase'});}
+    if(raw==='services'||raw.startsWith('services/')){const freeServicesVerified=ADMIN_FREE_SERVICES_READY;const freeServicesWarning='';if(!freeServicesVerified)ensureAdminFreeServicesDurable().then(()=>invalidateCatalogSnapshotCache()).catch(freeError=>console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(freeError.message||freeError).slice(0,140)));ensureNumericSiteServiceIds();const got=catalogReadPath(raw);let value=got.value;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const includeUnapproved=isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';value=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v==='object'&&(includeUnapproved||v.unapprovedAutoImport!==true)&&(isAdmin(req)||!hasExplicitSiteServiceDisable(v))));if(includeUnapproved){const archived=readJSON('quarantined_provider_services.json',{});for(const [archiveKey,archiveRow] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(archiveRow&&typeof archiveRow==='object')value[archiveKey]=archiveRow;}if(freeServicesVerified)for(const [freeKey,freeRow] of Object.entries(readAdminFreeServices())){if(!freeRow||freeRow.adminFreeService!==true||freeRow.enabled===false||freeRow.deleted===true)continue;const safeRow=isAdmin(req)?{...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey}:{...adminFreeServicePublic({...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey})};value[freeKey]=safeRow;}for(const [manualKey,manualRow] of Object.entries(readAdminManualServices())){if(!manualRow||manualRow.serviceKind!=='manual_support'||manualRow.enabled===false||manualRow.deleted===true)continue;value[manualKey]=adminManualServicePublic(manualRow,manualKey);}}else if(raw.startsWith('services/')){const serviceKey=raw.slice('services/'.length),freeRow=freeServicesVerified?readAdminFreeServices()[serviceKey]:null,manualFound=findAdminManualService(serviceKey,'');if(freeRow&&freeRow.adminFreeService===true)value=(freeRow.enabled===false||freeRow.deleted===true)?null:(isAdmin(req)?{...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey}:{...adminFreeServicePublic({...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey})});else if(manualFound&&manualFound.row?.serviceKind==='manual_support')value=(manualFound.row.enabled===false||manualFound.row.deleted===true)?null:adminManualServicePublic(manualFound.row,manualFound.key);else if(!isAdmin(req)&&value&&typeof value==='object'&&hasExplicitSiteServiceDisable(value))value=null;}if(value&&typeof value==='object'&&value.unapprovedAutoImport===true&&!(isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1'))value=null;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const membershipMeta=catalogObject(catalogReadPath('categoryMeta').value);const projected=catalogProjectServiceMemberships(value,membershipMeta);value=Object.fromEntries(Object.entries(projected).map(([key,row])=>[key,isAdmin(req)?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row))}else if(raw.startsWith('services/')&&value&&typeof value==='object')value=isAdmin(req)?catalogDisplayServiceRow(value):publicCatalogServiceRow(value,raw.slice('services/'.length));return json(res,200,{ok:true,value,source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',warning:freeServicesWarning});}
     const got=catalogReadPath(raw);let value=got.value;
     if(raw==='categoryMeta'&&value&&typeof value==='object'&&!Array.isArray(value)){
       value=dedupeCatalogCategoryMeta(value);
@@ -8773,7 +8867,7 @@ async function routeAPI(req,res,urlObj){
       for(const row of Object.values(services))for(const group of catalogRowGroups(row)){const norm=normalizeCatalogLabel(group);if(norm)groups.add(norm);}
       value=Object.fromEntries(Object.entries(value).filter(([key,meta])=>{const name=String(meta?.name||key),norm=normalizeCatalogLabel(name);const linked=Array.isArray(meta?.serviceKeys)&&meta.serviceKeys.some(k=>serviceKeys.has(String(k)));return (norm&&explicit.has(norm))||linked||(norm&&groups.has(norm));}).map(([key,meta])=>[key,isAdmin(req)?{...meta,name:decodeCatalogDisplayLabel(meta?.name,key)}:publicCategoryMetaRow(meta,key)]).filter(([,row])=>!!row));
     }
-    return json(res,200,{ok:true,value,source:'firebase',storage:'firebase+verified-server-cache',storageMode:'firebase',warning:''});
+    return json(res,200,{ok:true,value,source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',warning:''});
   }
 
   // Global catalog wipe is intentionally disabled. Use the filtered, provider/platform/category
@@ -12100,6 +12194,10 @@ async function runBundledLegacySeedBootstrap(){
 }
 
 ensureData();
+// Copy any release-local legacy JSON files into the persistent data directory first,
+// then import catalog roots into SQLite once and remove the old per-catalog files.
+try{LEGACY_CATALOG_MIGRATION_RESULT=migrateLegacyCatalogJsonMirrorsToSQLite();}
+catch(error){console.error('[SQLITE_CATALOG_MIGRATION_FAILED]',String(error.message||error).slice(0,220));throw error;}
 try{const migrated=ORDER_CACHE.migrateLegacy(readJSON('orders.json',[]));if(migrated.changed)console.info('[ORDER_CACHE_MIGRATION]',JSON.stringify({users:migrated.users,orders:migrated.orders}));}catch(error){console.error('[ORDER_CACHE_MIGRATION_FAILED]',String(error?.message||error).slice(0,180));}
 purgeCatalogServiceSnapshots(); // Also purge snapshots copied from legacy release-local DATA by ensureData().
 ensureTelegramDefaults();
