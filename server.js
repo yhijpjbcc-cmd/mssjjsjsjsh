@@ -6,9 +6,9 @@ const { isDeepStrictEqual } = require('node:util');
 const zlib = require('zlib');
 const { isPrivateAddress, validateProviderUrl, fetchProviderWithSafeRedirects } = require('./provider-network-security');
 const { mergeBackupPreservingExisting, buildCatalogSnapshotRestoreState, mergeDeletionLedgers, filterCatalogByDeletionLedger } = require('./catalog-backup');
-const { createLocalRtdb } = require('./database/local-rtdb');
-const { makeEncryptedArchive } = require('./database/database-backup');
-const { restore: restoreDatabaseArchive } = require('./database/restore-database-backup');
+const { createLocalRtdb } = require('./local-rtdb');
+const { makeEncryptedArchive } = require('./database-backup');
+const { restore: restoreDatabaseArchive } = require('./restore-database-backup');
 const ORDER_CACHE_API = (() => {
 const DEFAULT_MAX_ORDERS_PER_USER = 5000;
 const FORBIDDEN_FILE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -328,7 +328,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.86-SQLITE-ONLY-DATABASE-FOLDER-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -3871,7 +3871,7 @@ if(LOCAL_DATABASE_PRIMARY&&DATABASE_RESTORE_FILE&&!fs.existsSync(LOCAL_DATABASE_
   const restorePath=path.isAbsolute(DATABASE_RESTORE_FILE)?DATABASE_RESTORE_FILE:path.resolve(ROOT,DATABASE_RESTORE_FILE);
   try{
     if(!fs.existsSync(restorePath))throw new Error('لم يتم العثور على ملف SADA_DATABASE_RESTORE_FILE المحدد.');
-    const {restore}=require('./database/restore-database-backup');
+    const {restore}=require('./restore-database-backup');
     const restored=restore({archivePath:restorePath,dataDir:DATA,backupKey:process.env.SADA_DATABASE_BACKUP_KEY,replace:false});
     console.info('[SQLITE_AUTO_RESTORE_SUCCESS]',JSON.stringify({databasePath:restored.databasePath,restoredFiles:restored.restoredFiles,buildId:restored.buildId}));
   }catch(error){throw new Error('فشلت الاستعادة التلقائية للنسخة المشفرة؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}

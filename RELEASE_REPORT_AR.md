@@ -29,7 +29,7 @@
 
 ## حدود التحقق المهمة
 
-- بيئة الاختبار المحلية استخدمت Node.js 22.16.0 مع `SADA_ALLOW_OLDER_NODE_FOR_TESTS=1`. إصدار الإنتاج المطلوب ما زال `>=22.23.0 <23`، ولم يُنفذ بناء Railway فعلي بهذا الإصدار.
+- بيئة الاختبار المحلية استخدمت Node.js 22.16.0 مع `SADA_ALLOW_OLDER_NODE_FOR_TESTS=1`. إصدار الإنتاج المطلوب ما زال `22.23.0`، ولم يُنفذ بناء Railway فعلي بهذا الإصدار.
 - لم يتم الاتصال بحساب Railway أو النشر عليه من هذه الجلسة؛ لذلك لم يتم التحقق من ربط Volume أو متغير البيئة داخل مشروع Railway الفعلي.
 - ملف ZIP المصدري الذي استُخدم للتعديل لا يتضمن قاعدة بيانات المستخدمين الإنتاجية أو نسخة احتياطية فعلية منها. لا توجد قاعدة SQLite إنتاجية مرفقة في الحزمة الناتجة.
 - تبدأ النسخة عند تشغيلها دون استعادة بقاعدة SQLite جديدة. يجب استعادة ملف النسخة الاحتياطية المشفّر الذي يحتوي بيانات الإنتاج الفعلية والتحقق من المستخدمين والأرصدة والطلبات والخدمات قبل السماح باستخدامها.
@@ -37,8 +37,13 @@
 
 ## توجيه النشر
 
-اضبط `SADA_DATA_DIR=/data`، واربط Railway Volume على `/data`، واستخدم Node.js `>=22.23.0 <23` مع Replica واحدة. راجع `DEPLOY_R40_AR.md`، واستعد قاعدة الإنتاج قبل تحويل المستخدمين إلى النسخة الجديدة.
+اضبط `SADA_DATA_DIR=/data`، واربط Railway Volume على `/data`، واستخدم Node.js `22.23.0` مع Replica واحدة. راجع `DEPLOY_R40_AR.md`، واستعد قاعدة الإنتاج قبل تحويل المستخدمين إلى النسخة الجديدة.
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.86-SQLITE-ONLY-DATABASE-FOLDER-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204`
+
+
+## R21.87 — إصلاح النشر فقط
+
+أعيدت ملفات تشغيل SQLite والنسخ والاستعادة إلى جذر المشروع لتتوافق مع طريقة النشر السابقة ورفع الملفات عبر GitHub. مجلد `database/` بقي مخصصاً للبيانات والنسخ. تم تثبيت Node.js على `22.23.0` في إعدادات Railpack. لم يتم تغيير منطق التطبيق أو وظائف SQLite.
