@@ -96,6 +96,33 @@ function collectDataFiles(dataDir, options = {}) {
   if (fs.existsSync(dataDir)) walk(dataDir, '');
   return files;
 }
+
+function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false }) {
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const manifest = {
+    product: 'Sada Iraq',
+    archiveVersion: 1,
+    createdAt: now.toISOString(),
+    buildId: String(buildId || ''),
+    archiveFormat: 'zip',
+    encrypted: false,
+    database: databaseStatus || {},
+    summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
+    contents: ['database/sadairaq.sqlite', 'data/*'],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
+    restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
+  };
+  const entries = [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
+    { name: 'database/sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
+    ...collectDataFiles(dataDir, { singleSourceCatalog })
+  ];
+  const zip = zipBuffer(entries);
+  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false };
+}
+
 function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, backupKey, singleSourceCatalog = false }) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -152,7 +179,7 @@ async function runPredeployBackup(){
     return result;
   }finally{clearTimeout(timer);}
 }
-module.exports = { zipBuffer, encryptBackup, collectDataFiles, makeEncryptedArchive, runPredeployBackup };
+module.exports = { zipBuffer, encryptBackup, collectDataFiles, makeZipArchive, makeEncryptedArchive, runPredeployBackup };
 if(require.main===module&&process.argv.includes('--predeploy')){
   runPredeployBackup().catch(error=>{process.stderr.write('[PREDEPLOY_BACKUP_FAILED] '+String(error?.message||error)+'\n');process.exitCode=1;});
 }
