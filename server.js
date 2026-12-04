@@ -342,7 +342,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2831,49 +2831,68 @@ function normalizeProviderCurrency(d){
   return String(d?.currency||d?.data?.currency||d?.result?.currency||d?.account?.currency||'USD').toUpperCase();
 }
 
+function providerLocalizedText(value,locale='ar',depth=0){
+  if(depth>5||value===undefined||value===null)return '';
+  if(typeof value==='string'||typeof value==='number')return String(value).trim();
+  if(Array.isArray(value))return value.map(v=>providerLocalizedText(v,locale,depth+1)).filter(Boolean).join('\n').trim();
+  if(typeof value!=='object')return '';
+  const arKeys=['ar','ar-SA','ar_IQ','arabic','arabic_name','arabicName','name_ar','nameAr','ar_name','arName','title_ar','titleAr','label_ar','labelAr','description_ar','descriptionAr','desc_ar','descAr','service_name_ar','serviceNameAr','category_name_ar','categoryNameAr','text_ar','textAr'];
+  const enKeys=['en','en-US','en_GB','english','english_name','englishName','name_en','nameEn','en_name','enName','title_en','titleEn','label_en','labelEn','description_en','descriptionEn','desc_en','descEn','service_name_en','serviceNameEn','category_name_en','categoryNameEn','text_en','textEn'];
+  const order=locale==='en'?[...enKeys,...arKeys]:[...arKeys,...enKeys];
+  for(const key of order){const found=providerLocalizedText(value[key],locale,depth+1);if(found)return found;}
+  for(const key of ['text','description','desc','content','value','html','plain','message','summary','name','title','label']){const found=providerLocalizedText(value[key],locale,depth+1);if(found)return found;}
+  return '';
+}
+function providerFieldText(row,keys,locale='ar'){
+  if(!row||typeof row!=='object')return '';
+  const nested=['provider','service','data','result','details','metadata','meta','attributes','service_data','serviceData','category','group','section'];
+  const candidates=[row];for(const key of nested){const v=row[key];if(v&&typeof v==='object'&&!Array.isArray(v))candidates.push(v);}
+  for(const candidate of candidates)for(const key of keys){const text=providerLocalizedText(candidate?.[key],locale);if(text)return text.slice(0,4000);}
+  return '';
+}
 function providerOriginalServiceName(row={}){
-  const candidates=[row.name,row.service_name,row.serviceName,row.title,row.service_title,row.serviceTitle,row.label];
+  const arabicKeys=['name_ar','nameAr','service_name_ar','serviceNameAr','service_name_arabic','serviceNameArabic','title_ar','titleAr','service_title_ar','label_ar','arabic_name','arabicName','ar_name','arName','nameArabic'];
+  const genericKeys=['name','service_name','serviceName','title','service_title','serviceTitle','label'];
+  const candidates=[providerFieldText(row,arabicKeys,'ar'),providerFieldText(row,genericKeys,'ar')];
   const generic=/^(?:service|خدمة|service\s*#?\s*\d*|خدمة\s*#?\s*\d*|unknown service|خدمة غير مسماة)$/i;
   for(const value of candidates){const name=String(value??'').trim().replace(/\s+/g,' ');if(name&&name.length>1&&!generic.test(name))return name.slice(0,240);}
   return '';
+}
+function providerOriginalServiceNameEnglish(row={}){
+  const keys=['name_en','nameEn','service_name_en','serviceNameEn','service_title_en','title_en','label_en','english_name','englishName'];
+  const localized=providerFieldText(row,keys,'en');if(localized)return localized.slice(0,240);
+  const generic=providerFieldText(row,['name','service_name','serviceName','title','service_title','serviceTitle','label'],'en');
+  return /[^\x00-\x7F]/.test(generic)?'':generic.slice(0,240);
 }
 function providerServiceName(row={},id=''){
   return providerOriginalServiceName(row)||(id?('خدمة رقم '+String(id).slice(0,60)):'خدمة غير مسماة');
 }
 function providerServiceDescription(row={}){
-  // Suppliers do not all use the same field name. Keep the raw provider text and normalize common aliases.
-  const keys=['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','serviceDescriptionText','service_description_text','details','serviceDetails','service_details','instructions','note','requirements','info','htmlDescription','descriptionHtml','description_ar','desc_ar','description_arabic','service_description_ar','shortDescription','short_description','longDescription','long_description','publicDescription','public_description','serviceInfo','service_info','how_to_use','howToUse','شرح','وصف'];
-  const candidates=[row];
-  for(const key of ['provider','service','data','result','details','metadata','meta','attributes','service_data','serviceData']){
-    const value=row?.[key];
-    if(value&&typeof value==='object'&&!Array.isArray(value))candidates.push(value);
-  }
-  const toText=value=>{
-    if(value===undefined||value===null)return '';
-    if(typeof value==='string'||typeof value==='number')return String(value).trim();
-    if(Array.isArray(value))return value.map(toText).filter(Boolean).join('\n').trim();
-    if(typeof value==='object'){
-      for(const key of ['text','description','desc','content','value','html','plain','ar','en','message','summary']){
-        const text=toText(value[key]);if(text)return text;
-      }
-    }
-    return '';
-  };
-  for(const candidate of candidates){
-    for(const key of keys){const text=toText(candidate?.[key]);if(text)return text.slice(0,4000);}
-  }
-  return '';
+  const arabicKeys=['description_ar','descriptionAr','desc_ar','descAr','description_arabic','service_description_ar','serviceDescriptionAr','service_desc_ar','details_ar','instructions_ar','note_ar','requirements_ar','شرح','وصف','وصف_الخدمة','شرح_الخدمة'];
+  const genericKeys=['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','serviceDescriptionText','service_description_text','details','serviceDetails','service_details','instructions','note','requirements','info','htmlDescription','descriptionHtml','shortDescription','short_description','longDescription','long_description','publicDescription','public_description','serviceInfo','service_info','how_to_use','howToUse'];
+  return providerFieldText(row,[...arabicKeys,...genericKeys],'ar').slice(0,4000);
+}
+function providerServiceDescriptionEnglish(row={}){
+  const keys=['description_en','descriptionEn','desc_en','descEn','service_description_en','serviceDescriptionEn','details_en','instructions_en'];
+  const localized=providerFieldText(row,keys,'en');if(localized)return localized.slice(0,4000);
+  const generic=providerFieldText(row,['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','details','serviceDetails','service_details','instructions','note','requirements','info'],'en');
+  return generic.slice(0,4000);
 }
 function providerCategoryValueName(value){
   if(value===undefined||value===null)return '';
-  if(typeof value==='string'||typeof value==='number')return String(value).trim();
+  if(typeof value==='string'||typeof value==='number')return String(value).trim().slice(0,180);
   if(Array.isArray(value))return '';
-  if(typeof value==='object'){
-    for(const key of ['name','title','label','category','category_name','categoryName','category_label','categoryLabel','category_title','categoryTitle','display_name','displayName','name_ar','name_en','group','group_name','section','section_name','text','value']){
-      const found=providerCategoryValueName(value[key]);if(found)return found;
-    }
-  }
-  return '';
+  if(typeof value!=='object')return '';
+  const textOf=(input,depth=0)=>{
+    if(depth>4||input===undefined||input===null)return '';
+    if(typeof input==='string'||typeof input==='number')return String(input).trim();
+    if(Array.isArray(input))return '';
+    if(typeof input!=='object')return '';
+    for(const key of ['ar','ar-SA','ar_IQ','arabic','arabic_name','arabicName','name_ar','nameAr','title_ar','titleAr','label_ar','labelAr','category_name_ar','categoryNameAr']){const out=textOf(input[key],depth+1);if(out)return out;}
+    for(const key of ['name','title','label','category','category_name','categoryName','category_label','categoryLabel','category_title','categoryTitle','display_name','displayName','group','group_name','section','section_name','text','value']){const out=textOf(input[key],depth+1);if(out)return out;}
+    return '';
+  };
+  return textOf(value).slice(0,180);
 }
 function providerServiceCategories(row={},categoryIdMap=new Map()){
   const names=[],seen=new Set();
@@ -2897,9 +2916,24 @@ function providerServiceCategories(row={},categoryIdMap=new Map()){
 function providerServiceCategory(row={}){return providerServiceCategories(row)[0]||'';}
 function providerCategoryCatalog(payload,serviceRows=[]){
   const byKey=new Map(),idMap=new Map();
-  const ensure=name=>{
+  // Keep this catalogue normalizer self-contained so it can also be safely used by
+  // isolated diagnostics/tests without depending on the request-handler scope.
+  const localizedText=(value,locale='ar',depth=0)=>{if(depth>5||value===undefined||value===null)return '';if(typeof value==='string'||typeof value==='number')return String(value).trim();if(Array.isArray(value))return value.map(v=>localizedText(v,locale,depth+1)).filter(Boolean).join(' ').trim();if(typeof value!=='object')return '';const ar=['ar','ar-SA','ar_IQ','arabic','arabic_name','arabicName','name_ar','nameAr','title_ar','titleAr','label_ar','labelAr','description_ar','descriptionAr','desc_ar','descAr','category_name_ar','categoryNameAr','text_ar','textAr'];const en=['en','en-US','en_GB','english','english_name','englishName','name_en','nameEn','title_en','titleEn','label_en','labelEn','description_en','descriptionEn','desc_en','descEn','category_name_en','categoryNameEn','text_en','textEn'];for(const key of (locale==='en'?[...en,...ar]:[...ar,...en])){const out=localizedText(value[key],locale,depth+1);if(out)return out;}for(const key of ['text','description','desc','content','value','html','plain','message','summary','name','title','label']){const out=localizedText(value[key],locale,depth+1);if(out)return out;}return '';};
+  const fieldText=(row,keys,locale='ar')=>{if(!row||typeof row!=='object')return '';const candidates=[row];for(const key of ['provider','service','data','result','details','metadata','meta','attributes','service_data','serviceData','category','group','section']){const value=row[key];if(value&&typeof value==='object'&&!Array.isArray(value))candidates.push(value);}for(const candidate of candidates)for(const key of keys){const out=localizedText(candidate?.[key],locale);if(out)return out.slice(0,4000);}return '';};
+  const categoryDesc=row=>fieldText(row,['category_description_ar','categoryDescriptionAr','category_desc_ar','categoryDescAr','group_description_ar','groupDescriptionAr','section_description_ar','sectionDescriptionAr','description_ar','descriptionAr','desc_ar','descAr','وصف','شرح','category_description','categoryDescription','group_description','groupDescription','section_description','sectionDescription','category_desc','categoryDesc','groupDesc','sectionDesc','category_info','categoryInfo','description','desc','details','info'],'ar').slice(0,4000);
+  const categoryDescEn=row=>fieldText(row,['category_description_en','categoryDescriptionEn','category_desc_en','group_description_en','section_description_en','description_en','descriptionEn','desc_en','descEn','category_description','categoryDescription','group_description','section_description','description','desc','details','info'],'en').slice(0,4000);
+  const ensure=(name,source={})=>{
     const label=String(name||'').trim(),key=normalizeCatalogLabel(label);if(!key)return null;
-    let entry=byKey.get(key);if(!entry){entry={name:label,declaredCount:0,directoryRows:0,normalizedRows:0};byKey.set(key,entry);}return entry;
+    let entry=byKey.get(key);if(!entry){entry={name:label,declaredCount:0,directoryRows:0,normalizedRows:0};byKey.set(key,entry);}
+    const nameArabic=fieldText(source,['name_ar','nameAr','category_name_ar','categoryNameAr','group_name_ar','section_name_ar','title_ar','label_ar','arabic_name','arabicName','ar_name','nameArabic'],'ar');
+    const nameEnglish=fieldText(source,['name_en','nameEn','category_name_en','categoryNameEn','title_en','label_en','english_name','englishName'],'en');
+    const descriptionArabic=fieldText(source,['description_ar','descriptionAr','category_description_ar','categoryDescriptionAr','category_desc_ar','group_description_ar','section_description_ar','وصف','شرح'],'ar')||categoryDesc(source);
+    const descriptionEnglish=fieldText(source,['description_en','descriptionEn','category_description_en','categoryDescriptionEn','category_desc_en','group_description_en','section_description_en'],'en')||categoryDescEn(source);
+    if(nameArabic)entry.nameArabic=nameArabic.slice(0,180);
+    if(nameEnglish)entry.nameEnglish=nameEnglish.slice(0,180);
+    if(descriptionArabic){entry.descriptionArabic=descriptionArabic.slice(0,4000);entry.description=entry.descriptionArabic;entry.categoryDescription=entry.descriptionArabic;}
+    if(descriptionEnglish){entry.descriptionEnglish=descriptionEnglish.slice(0,4000);if(!entry.description)entry.description=entry.descriptionEnglish;}
+    return entry;
   };
   const isServiceRow=value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&(
     ['service','service_id','serviceId','serviceID','sid','service_code','serviceCode'].some(k=>value[k]!==undefined&&value[k]!==null&&String(value[k]).trim()!=='')||
@@ -2921,7 +2955,7 @@ function providerCategoryCatalog(payload,serviceRows=[]){
       if(isServiceRow(value)){if(parentCategory){const entry=ensure(parentCategory);if(entry)entry.directoryRows++;}return;}
       const directName=providerCategoryValueName(value);
       if(directName){
-        const entry=ensure(directName);if(!entry)return;
+        const entry=ensure(directName,value);if(!entry)return;
         const id=value.id??value.category_id??value.categoryId??value.group_id??value.section_id??value.key??'';
         if(id!==''&&id!==null&&id!==undefined){entry.id=String(id);idMap.set(String(id),directName);}
         const declared=Number(value.count??value.servicesCount??value.serviceCount??value.service_count??value.services_count??value.total_services??value.totalServices??0);
@@ -2935,7 +2969,7 @@ function providerCategoryCatalog(payload,serviceRows=[]){
       // name or numeric ID for a separate category.
       const categoryHint=parentCategory||(hint&&!/^[A-Za-z0-9_-]{1,96}$/.test(String(hint))?hint:'');
       if(categoryHint){
-        const hinted=ensure(categoryHint);
+        const hinted=ensure(categoryHint,value);
         const categoryId=value.id??value.category_id??value.categoryId??value.categoryID??value.group_id??value.groupId??value.section_id??value.sectionId??'';
         if(categoryId!==''&&categoryId!==null&&categoryId!==undefined){if(hinted)hinted.id=String(categoryId);idMap.set(String(categoryId),String(categoryHint));}
         const declared=Number(value.count??value.total??value.total_count??value.serviceCount??value.servicesCount??value.service_count??value.total_services??value.totalServices??0);
@@ -2966,16 +3000,22 @@ function providerCategoryCatalog(payload,serviceRows=[]){
   for(const object of containers)for(const key of categoryKeys)if(object[key]!==undefined)add(object[key]);
   // Count actual normalized services independently from supplier-provided counts/directories.
   for(const row of Array.isArray(serviceRows)?serviceRows:[]){
-    for(const name of providerServiceCategories(row,idMap)){const entry=ensure(name);if(entry)entry.normalizedRows++;}
+    for(const name of providerServiceCategories(row,idMap)){
+      const entry=ensure(name,row);if(entry){entry.normalizedRows++;const desc=categoryDesc(row);if(desc&&!entry.description){entry.description=desc;entry.categoryDescription=desc;entry.descriptionArabic=/[\u0600-\u06FF]/.test(desc)?desc:'';}}
+    }
   }
-  return [...byKey.values()].map(entry=>({name:entry.name,count:Math.max(entry.declaredCount,entry.directoryRows,entry.normalizedRows),...(entry.id?{id:entry.id}:{})})).sort((a,b)=>a.name.localeCompare(b.name,'ar'));
+  return [...byKey.values()].map(entry=>({name:entry.name,count:Math.max(entry.declaredCount,entry.directoryRows,entry.normalizedRows),...(entry.nameArabic?{nameArabic:entry.nameArabic}:{}),...(entry.nameEnglish?{nameEnglish:entry.nameEnglish}:{}),...(entry.description?{description:entry.description,categoryDescription:entry.categoryDescription||entry.description}:{}),...(entry.descriptionArabic?{descriptionArabic:entry.descriptionArabic}:{}),...(entry.descriptionEnglish?{descriptionEnglish:entry.descriptionEnglish}:{}),...(entry.id?{id:entry.id}:{})})).sort((a,b)=>a.name.localeCompare(b.name,'ar'));
 }
 function providerCategoryDescription(row={}){
-  const keys=['category_description','categoryDescription','group_description','groupDescription','section_description','sectionDescription','category_desc','categoryDesc','groupDesc','sectionDesc','category_info','categoryInfo'];
-  const toText=value=>{if(value===undefined||value===null)return '';if(typeof value==='string'||typeof value==='number')return String(value).trim();if(Array.isArray(value))return value.map(toText).filter(Boolean).join('\n');if(typeof value==='object')for(const key of ['text','description','desc','content','value','html','plain','ar','en','message','summary']){const v=toText(value[key]);if(v)return v;}return '';};
-  const objects=[row,row?.service,row?.data,row?.metadata,row?.meta,row?.attributes,row?.category,row?.group,row?.section];
-  for(const object of objects){if(!object||typeof object!=='object'||Array.isArray(object))continue;for(const key of keys){const value=toText(object[key]);if(value)return value.slice(0,4000);}}
-  return '';
+  const arKeys=['category_description_ar','categoryDescriptionAr','category_desc_ar','categoryDescAr','group_description_ar','groupDescriptionAr','section_description_ar','sectionDescriptionAr','description_ar','descriptionAr','desc_ar','descAr','وصف','شرح'];
+  const genericKeys=['category_description','categoryDescription','group_description','groupDescription','section_description','sectionDescription','category_desc','categoryDesc','groupDesc','sectionDesc','category_info','categoryInfo','description','desc','details','info'];
+  return providerFieldText(row,[...arKeys,...genericKeys],'ar').slice(0,4000);
+}
+function providerCategoryDescriptionEnglish(row={}){
+  const keys=['category_description_en','categoryDescriptionEn','category_desc_en','group_description_en','section_description_en','description_en','descriptionEn','desc_en','descEn'];
+  const localized=providerFieldText(row,keys,'en');if(localized)return localized.slice(0,4000);
+  const generic=providerFieldText(row,['category_description','categoryDescription','group_description','section_description','description','desc','details','info'],'en');
+  return generic.slice(0,4000);
 }
 function providerServiceTime(row){
   if(!row||typeof row!=='object'||Array.isArray(row))return '';
@@ -3044,16 +3084,140 @@ function normalizeProviderServices(d,categoryIdMap=new Map()){
     const id=String(x.service??x.service_id??x.serviceId??x.id??x.sid??x.serviceID??x.service_code??x.serviceCode??'').trim();
     if(!id)continue;
     const name=providerServiceName(x,id);
+    const nameArabic=providerOriginalServiceName(x);
+    const nameEnglish=providerOriginalServiceNameEnglish(x);
     const rateKeys=['rate','price','cost','service_rate','serviceRate','rate_usd','rateUsd','usd_rate','usdRate','rate_per_1000','ratePer1000','price_per_1000','pricePer1000'];
     let ratePresent=false,rate=null;
     for(const key of rateKeys){const value=x[key];if(value===undefined||value===null||String(value).trim()==='')continue;const n=Number(String(value).replace(/,/g,''));if(Number.isFinite(n)&&n>=0){rate=n;ratePresent=true;break;}}
-    const description=providerServiceDescription(x);
+    const descriptionArabic=providerServiceDescription(x);
+    const descriptionEnglish=providerServiceDescriptionEnglish(x);
+    const description=descriptionArabic||descriptionEnglish;
     const categories=providerServiceCategories(x,categoryIdMap);
     const category=categories[0]||'';
-    const categoryDescription=providerCategoryDescription(x);
-    output.push({...x,service:id,name,rate:ratePresent?rate:0,ratePresent,description,providerDescription:description,category,providerCategory:category,categories,providerCategories:categories,categoryDescription,providerCategoryDescription:categoryDescription});
+    const categoryDescriptionArabic=providerCategoryDescription(x);
+    const categoryDescriptionEnglish=providerCategoryDescriptionEnglish(x);
+    const categoryDescription=categoryDescriptionArabic||categoryDescriptionEnglish;
+    output.push({...x,service:id,name,providerServiceNameArabic:nameArabic,providerServiceNameEnglish:nameEnglish,description,providerDescription:description,descriptionArabic,descriptionEnglish,providerDescriptionArabic:descriptionArabic,providerDescriptionEnglish:descriptionEnglish,category,providerCategory:category,categories,providerCategories:categories,categoryDescription,providerCategoryDescription:categoryDescription,categoryDescriptionArabic,categoryDescriptionEnglish});
   }
   return output;
+}
+
+function persistProviderSupplierDescriptions(providerId,normalizedRows=[],categoryRows=[],options={}){
+  const pid=String(providerId||'').trim();
+  if(!pid)throw new Error('معرف المزود مطلوب لجلب الأوصاف.');
+  const servicesRoot=readJSON('services.json',{}),metaRoot=readJSON('category_meta.json',{}),providerRoot=readJSON('provider_services.json',{});
+  let servicesChanged=0,serviceDescriptionsSaved=0,arabicNamesApplied=0,categoryDescriptionsSaved=0,categoryNamesArabic=0,noDescription=0,matchedServices=0,providerDescriptionsStored=0,providerSnapshotsChanged=0,categoryMetaChanged=0;
+  const serviceById=new Map();
+  for(const row of Array.isArray(normalizedRows)?normalizedRows:[]){const id=String(row?.service??row?.service_id??row?.serviceId??row?.id??'').trim();if(id)serviceById.set(id,row);}
+  const normalizeProvider=x=>normalizeProviderId(String(x||''))||String(x||'');
+  const localServicePairs=Object.entries(servicesRoot).filter(([,row])=>row&&typeof row==='object'&&normalizeProvider(row.providerId)===normalizeProvider(pid));
+  const categoryAliases=new Map();
+  for(const cat of Array.isArray(categoryRows)?categoryRows:[]){
+    const aliases=[cat.name,cat.nameArabic,cat.nameEnglish,cat.id].filter(Boolean).map(x=>normalizeCatalogLabel(String(x)));
+    const record={...cat,aliases:aliases.filter(Boolean)};
+    for(const alias of record.aliases)categoryAliases.set(alias,record);
+  }
+  const localCategoryAliases=new Map();
+  const timestamp=nowISO();
+  // Keep a compact supplier snapshot for every service returned by the provider,
+  // including not-yet-imported services. This lets the admin retrieve descriptions
+  // without publishing/activating new services automatically.
+  for(const latest of Array.isArray(normalizedRows)?normalizedRows:[]){
+    const serviceId=String(latest?.service??latest?.service_id??latest?.serviceId??latest?.id??'').trim();
+    if(!serviceId)continue;
+    const arabicName=String(latest.providerServiceNameArabic||latest.nameArabic||'').trim();
+    const englishName=String(latest.providerServiceNameEnglish||latest.nameEnglish||'').trim();
+    const descAr=String(latest.providerDescriptionArabic||latest.descriptionArabic||'').trim();
+    const descEn=String(latest.providerDescriptionEnglish||latest.descriptionEnglish||'').trim();
+    const providerDesc=descAr||String(latest.providerDescription||latest.description||'').trim()||descEn;
+    const categories=[...(Array.isArray(latest.categories)?latest.categories:[]),latest.category,latest.providerCategory].filter(Boolean).map(x=>String(x).trim()).filter(Boolean);
+    const categoryDesc=String(latest.categoryDescriptionArabic||latest.categoryDescription||latest.providerCategoryDescription||'').trim();
+    const snapshotKey=safeCatalogMapKey(pid+'_'+serviceId);if(!snapshotKey)continue;
+    const previous=providerRoot[snapshotKey]&&typeof providerRoot[snapshotKey]==='object'?providerRoot[snapshotKey]:{};
+    const snapshot={...previous,providerId:pid,providerServiceId:serviceId,nameArabic:arabicName||previous.nameArabic||'',nameEnglish:englishName||previous.nameEnglish||'',name:arabicName||String(latest.name||previous.name||''),descriptionArabic:descAr||previous.descriptionArabic||'',descriptionEnglish:descEn||previous.descriptionEnglish||'',description:providerDesc||previous.description||'',categoryNames:categories.length?categories:(previous.categoryNames||[]),categoryDescription:categoryDesc||previous.categoryDescription||'',categoryDescriptionArabic:String(latest.categoryDescriptionArabic||previous.categoryDescriptionArabic||''),updatedAt:timestamp,source:'provider-api'};
+    const changed=JSON.stringify(snapshot)!==JSON.stringify(previous);
+    if(changed){providerRoot[snapshotKey]=snapshot;providerSnapshotsChanged++;}
+    if(providerDesc)providerDescriptionsStored++;
+    if(!providerDesc)noDescription++;
+  }
+  for(const [key,row] of localServicePairs){
+    const serviceId=String(row.providerServiceId||row.smmpartyId||row.sourceServiceId||row.serviceId||'').trim();
+    const latest=serviceById.get(serviceId);if(!latest)continue;
+    matchedServices++;
+    const next={...row};let changed=false;
+    const arabicName=String(latest.providerServiceNameArabic||latest.nameArabic||'').trim();
+    const englishName=String(latest.providerServiceNameEnglish||latest.nameEnglish||'').trim();
+    if(arabicName){
+      if(next.providerServiceNameArabic!==arabicName){next.providerServiceNameArabic=arabicName;changed=true;}
+      const currentName=String(next.name||'').trim(),oldProviderName=String(next.providerServiceName||'').trim();
+      const providerOwned=next.nameSource==='provider'||(!next.nameSource&&oldProviderName&&normalizeCatalogLabel(currentName)===normalizeCatalogLabel(oldProviderName))||(!next.nameSource&&!oldProviderName&&/^(?:service|خدمة|unknown service|خدمة غير مسماة)/i.test(currentName));
+      if(providerOwned){if(currentName!==arabicName){next.name=arabicName;arabicNamesApplied++;changed=true;}next.nameSource='provider';}
+      if(String(next.providerServiceName||'')!==arabicName){next.providerServiceName=arabicName;changed=true;}
+    }
+    if(englishName&&next.providerServiceNameEnglish!==englishName){next.providerServiceNameEnglish=englishName;changed=true;}
+    const descAr=String(latest.providerDescriptionArabic||latest.descriptionArabic||'').trim();
+    const descEn=String(latest.providerDescriptionEnglish||latest.descriptionEnglish||'').trim();
+    const providerDesc=descAr||String(latest.providerDescription||latest.description||'').trim()||descEn;
+    if(providerDesc){
+      if(next.providerDescription!==providerDesc){next.providerDescription=providerDesc;changed=true;}
+      if(descAr&&next.providerDescriptionArabic!==descAr){next.providerDescriptionArabic=descAr;changed=true;}
+      if(descEn&&next.providerDescriptionEnglish!==descEn){next.providerDescriptionEnglish=descEn;changed=true;}
+      if(next.providerDescriptionSource!=='provider'){next.providerDescriptionSource='provider';changed=true;}
+      if(next.providerDescriptionUpdatedAt!==timestamp){next.providerDescriptionUpdatedAt=timestamp;changed=true;}
+      const visible=String(next.description||'').trim(),visibleDesc=String(next.desc||'').trim();
+      const manual=next.descriptionSource==='manual'||next.manualDescriptionSource==='admin'||next.descriptionManuallySet===true;
+      const owned=!visible||next.descriptionSource==='provider'||next.providerDescriptionSource==='provider'||(next.providerDescription&&visible===String(next.providerDescription));
+      if(!manual&&owned){let applied=false;if(visible!==providerDesc){next.description=providerDesc;changed=true;applied=true;}if(visibleDesc!==providerDesc){next.desc=providerDesc;changed=true;applied=true;}if(next.descriptionSource!=='provider'){next.descriptionSource='provider';changed=true;}if(applied)serviceDescriptionsSaved++;}
+    }
+    const categoryDesc=String(latest.categoryDescriptionArabic||latest.categoryDescription||latest.providerCategoryDescription||'').trim();
+    if(categoryDesc&&next.providerCategoryDescription!==categoryDesc){next.providerCategoryDescription=categoryDesc;changed=true;}
+    if(categoryDesc&&!String(next.categoryDescription||'').trim()&&next.descriptionSource!=='manual'){next.categoryDescription=categoryDesc;changed=true;}
+    const names=[...(Array.isArray(latest.categories)?latest.categories:[]),latest.category,latest.providerCategory].filter(Boolean);
+    for(const name of names){const alias=normalizeCatalogLabel(String(name));if(!alias)continue;if(!localCategoryAliases.has(alias))localCategoryAliases.set(alias,new Set());localCategoryAliases.get(alias).add(key);}
+    if(changed){next.providerMetadataFetchedAt=timestamp;servicesRoot[key]=next;servicesChanged++;}
+  }
+  for(const [metaKey,metaValue] of Object.entries(metaRoot)){
+    if(!metaValue||typeof metaValue!=='object'||Array.isArray(metaValue))continue;
+    const meta={...metaValue};
+    if(meta.providerId&&normalizeProvider(meta.providerId)!==normalizeProvider(pid))continue;
+    const labels=[metaKey,meta.name,meta.providerCategoryNameArabic,meta.providerCategoryNameEnglish,meta.providerCategory,meta.categoryName].filter(Boolean).map(x=>normalizeCatalogLabel(String(x)));
+    let cat=null;for(const label of labels){if(categoryAliases.has(label)){cat=categoryAliases.get(label);break;}}
+    if(!cat){
+      for(const label of labels){const linked=localCategoryAliases.get(label);if(linked?.size){for(const serviceKey of linked){const service=servicesRoot[serviceKey];const id=String(service?.providerServiceId||service?.smmpartyId||'');const latest=serviceById.get(id);const candidate=(categoryRows||[]).find(c=>[c.name,c.nameArabic,c.nameEnglish].some(n=>normalizeCatalogLabel(n||'')===normalizeCatalogLabel(latest?.category||latest?.providerCategory||'')));if(candidate){cat=candidate;break;}}}if(cat)break;}
+    }
+    if(!cat)continue;
+    const arabicName=String(cat.nameArabic||cat.name||'').trim(),englishName=String(cat.nameEnglish||'').trim();
+    const description=String(cat.descriptionArabic||cat.description||cat.categoryDescription||'').trim();
+    let changed=false;
+    if(arabicName&&(!meta.name||meta.nameSource==='provider'||normalizeCatalogLabel(meta.name)===normalizeCatalogLabel(cat.nameEnglish||''))&&meta.name!==arabicName){meta.name=arabicName;meta.nameSource='provider';changed=true;categoryNamesArabic++;}
+    if(arabicName&&meta.providerCategoryNameArabic!==arabicName){meta.providerCategoryNameArabic=arabicName;changed=true;}
+    if(englishName&&meta.providerCategoryNameEnglish!==englishName){meta.providerCategoryNameEnglish=englishName;changed=true;}
+    if(cat.id!==undefined&&cat.id!==null&&String(meta.providerCategoryId||'')!==String(cat.id)){meta.providerCategoryId=String(cat.id);changed=true;}
+    if(description){
+      if(meta.providerCategoryDescription!==description){meta.providerCategoryDescription=description;changed=true;}
+      if(meta.providerCategoryDescriptionUpdatedAt!==timestamp){meta.providerCategoryDescriptionUpdatedAt=timestamp;changed=true;}
+      const manual=meta.descriptionSource==='manual'||meta.manualDescriptionSource==='admin'||meta.descriptionManuallySet===true;
+      if(!manual&&(!meta.description||meta.descriptionSource==='provider'||String(meta.description)===String(meta.providerCategoryDescription||''))){
+        if(String(meta.description||'')!==description){meta.description=description;meta.desc=description;changed=true;categoryDescriptionsSaved++;}
+        if(meta.descriptionSource!=='provider'){meta.descriptionSource='provider';changed=true;}
+      }
+    }
+    if(changed){meta.providerId=pid;meta.providerMetadataFetchedAt=timestamp;metaRoot[metaKey]=meta;categoryMetaChanged++;}
+  }
+  if(servicesChanged){writeJSON('services.json',servicesRoot);rebuildLocalPlatformIndexes();}
+  if(categoryMetaChanged)writeJSON('category_meta.json',metaRoot);
+  if(providerSnapshotsChanged)writeJSON('provider_services.json',providerRoot);
+  const verifiedServices=readJSON('services.json',{}),verifiedMeta=readJSON('category_meta.json',{}),verifiedProvider=readJSON('provider_services.json',{});
+  const verifyFailed=Object.entries(servicesRoot).some(([key,row])=>{
+    if(!row||normalizeProvider(row.providerId)!==normalizeProvider(pid))return false;
+    const id=String(row.providerServiceId||row.smmpartyId||row.sourceServiceId||'');const incoming=serviceById.get(id);if(!incoming)return false;
+    const live=verifiedServices[key];if(!live)return true;
+    const desired=String(incoming.providerDescriptionArabic||incoming.descriptionArabic||incoming.providerDescription||incoming.description||incoming.providerDescriptionEnglish||'').trim();
+    return !!desired&&String(live.providerDescription||'')!==desired;
+  });
+  const missingSnapshots=[...serviceById.keys()].some(id=>!verifiedProvider[safeCatalogMapKey(pid+'_'+id)]);
+  if(verifyFailed||missingSnapshots)throw new Error('لم يكتمل التحقق بعد حفظ أوصاف المزود في قاعدة البيانات المحلية.');
+  return {ok:true,providerId:pid,providerServiceCount:serviceById.size,matchedServices,serviceDescriptionsSaved,arabicNamesApplied,categoryDescriptionsSaved,categoryNamesArabic,noDescription,providerDescriptionsStored,providerSnapshotsChanged,storedProviderMetadata:Object.keys(verifiedProvider||{}).filter(k=>k.startsWith(safeCatalogMapKey(pid+'_')||'__none__')).length,servicesChanged,categoryMetaChanged,storage:'sqlite',checkedAt:timestamp};
 }
 
 function providerActionSucceeded(action,d,orderId=''){
@@ -3663,7 +3827,11 @@ async function apiSmm(req,res,urlObj){
     // the documented upstream action `services`; normalize it here and derive
     // the complete category directory from the returned service list.
     const upstreamPayload=action==='catalog'?{...payload,action:'services'}:payload;
-    const d=await providerRequest(prov,upstreamPayload);
+    let d;
+    if(action==='catalog'||action==='services'){
+      try{d=await providerRequest(prov,{...upstreamPayload,lang:'ar',language:'ar'},30000);}
+      catch(localizedError){try{d=await providerRequest(prov,upstreamPayload,30000);}catch(_){throw localizedError;}}
+    }else d=await providerRequest(prov,upstreamPayload);
     if(action==='balance'){
       const balance=normalizeProviderBalance(d);
       if(balance===null) return json(res,502,{error:'المزود لم يرجع رصيداً رقمياً صالحاً',providerId,providerName:prov.name||providerId});
@@ -3675,7 +3843,10 @@ async function apiSmm(req,res,urlObj){
       const categoryIdMap=new Map(categoryDirectory.filter(x=>x.id).map(x=>[String(x.id),String(x.name)]));
       const services=normalizeProviderServices(d,categoryIdMap);
       const categories=providerCategoryCatalog(d,services);
-      return json(res,200,{ok:true,providerId,providerName:String(prov.name||providerId),services,categories,totalServices:services.length,totalCategories:categories.length,truncated:false,loadedAt:nowISO()});
+      let descriptionSync={ok:true,matchedServices:0,serviceDescriptionsSaved:0,categoryDescriptionsSaved:0,noDescription:services.length,storage:'sqlite'};
+      try{descriptionSync=persistProviderSupplierDescriptions(providerId,services,categories,{source:'admin-catalog-fetch'});}
+      catch(error){descriptionSync={ok:false,error:String(error.message||error).slice(0,200)};}
+      return json(res,200,{ok:true,providerId,providerName:String(prov.name||providerId),services,categories,descriptionSync,totalServices:services.length,totalCategories:categories.length,truncated:false,loadedAt:nowISO()});
     }
     return json(res,200,d);
   }catch(e){return json(res,502,{error:e.name==='AbortError'?'انتهت مهلة الاتصال بالمزود':String(e.message||'تعذر الاتصال بالمزود'),providerId,providerName:prov.name||providerId});}
@@ -5342,8 +5513,18 @@ async function runProviderPriceSync(options={}){
       const pendingBeforeProvider=result.newServicesRequireApproval;
       try{
         await ensureProviderRuntime(pid);const found=getProviderById(pid,{allowSingleFallback:false});if(!found.prov?.url||!found.prov?.key)throw new Error('بيانات المزود غير متوفرة');
-        const raw=normalizeProviderServices(await providerRequest(found.prov,{action:'services'},22000));
+        let providerPayload;
+        try{providerPayload=await providerRequest(found.prov,{action:'services',lang:'ar',language:'ar'},26000);}
+        catch(localizedError){providerPayload=await providerRequest(found.prov,{action:'services'},26000);}
+        const firstCategories=providerCategoryCatalog(providerPayload,[]);
+        const categoryIdMap=new Map(firstCategories.filter(x=>x.id).map(x=>[String(x.id),String(x.name)]));
+        const raw=normalizeProviderServices(providerPayload,categoryIdMap);
         if(!raw.length)throw new Error('المزود لم يرجع قائمة خدمات');
+        const providerCategories=providerCategoryCatalog(providerPayload,raw);
+        const descriptionPersist=persistProviderSupplierDescriptions(pid,raw,providerCategories,{source:'scheduled-provider-sync'});
+        result.categoryDescriptionsUpdated=(Number(result.categoryDescriptionsUpdated)||0)+Number(descriptionPersist.categoryDescriptionsSaved||0);
+        result.providerDescriptionsMatched=(Number(result.providerDescriptionsMatched)||0)+Number(descriptionPersist.matchedServices||0);
+        result.providerArabicNamesUpdated=(Number(result.providerArabicNamesUpdated)||0)+Number(descriptionPersist.arabicNamesApplied||0);
         const byId=new Map();for(const r of raw){const id=String(r?.service??r?.service_id??r?.serviceId??r?.id??r?.serviceID??'').trim();if(id)byId.set(id,r)}
         const catalogComplete=providerCatalogLooksComplete(raw,byId);
         if(!catalogComplete)result.providerErrors.push(pid+': كتالوج المزود غير مكتمل؛ لن تُخفى أي خدمة غائبة');
@@ -8151,7 +8332,7 @@ async function routeAPI(req,res,urlObj){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const dbStatus=LOCAL_DB?.status?.()||{ready:false};const last=readJSON('database-backup-status.json',{});const bot=databaseBackupBotConfig();
     const pricing=localGlobalPricing();
-    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:buildDatabaseBackupSummary(),persistentVolume:DATA_IS_PERSISTENT,dataDirectory:DATA,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,storedToken:bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null}});
+    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:buildDatabaseBackupSummary(),persistentVolume:DATA_IS_PERSISTENT,dataDirectory:DATA,databaseFile:(()=>{try{const st=fs.statSync(LOCAL_DATABASE_FILE);return {exists:st.isFile(),path:LOCAL_DATABASE_FILE,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};}catch(_){return {exists:false,path:LOCAL_DATABASE_FILE,size:0,updatedAt:null,persistent:DATA_IS_PERSISTENT};}})(),telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,storedToken:bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null}});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8223,6 +8404,20 @@ async function routeAPI(req,res,urlObj){
     }
     return json(res,200,{ok:true,chatConfigured:true,chatLinked:true,confirmationSent,confirmationError,displayName:String(saved.chatFirstName||''),message:confirmationSent?'تم ربط محادثتك الخاصة بنجاح، ووصلت رسالة التأكيد.':'المحادثة مربوطة، لكن تعذّر إرسال رسالة التأكيد: '+confirmationError});
   }
+  if(p==='/api/admin/database/archives'&&req.method==='GET'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const dir=path.join(DATA,'backup-archives');
+    try{fs.mkdirSync(dir,{recursive:true,mode:0o700});const archives=fs.readdirSync(dir,{withFileTypes:true}).filter(entry=>entry.isFile()&&/\.(?:zip|enc)(?:\.enc)?$/i.test(entry.name)).map(entry=>{const filename=entry.name;if(filename!==path.basename(filename)||!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename))return null;try{const full=path.join(dir,filename),st=fs.statSync(full);if(!st.isFile())return null;return {filename,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};}catch(_){return null;}}).filter(Boolean).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,directory:dir,archives});}
+    catch(error){return json(res,500,{ok:false,error:'تعذر قراءة النسخ المحفوظة: '+String(error.message||error).slice(0,140)});}
+  }
+  if(p.startsWith('/api/admin/database/archives/')&&req.method==='DELETE'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(DATABASE_RESTORE_RUNNING||DATABASE_AUTOMATION_RUNNING)return json(res,409,{ok:false,error:'لا يمكن حذف نسخة أثناء عملية استعادة أو نسخ جارية.'});
+    let filename='';try{filename=decodeURIComponent(p.slice('/api/admin/database/archives/'.length));}catch(_){return json(res,400,{ok:false,error:'اسم الملف غير صالح.'});}
+    if(!filename||filename!==path.basename(filename)||!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح.'});
+    if(!DATA_IS_PERSISTENT)return json(res,503,{ok:false,error:'لا يمكن إدارة النسخ المحفوظة لأن Railway Volume غير مربوط؛ لن نحذف ملفاً من تخزين مؤقت.'});
+    const full=path.join(DATA,'backup-archives',filename);try{const st=fs.statSync(full);if(!st.isFile())return json(res,404,{ok:false,error:'النسخة غير موجودة.'});fs.unlinkSync(full);if(fs.existsSync(full))return json(res,503,{ok:false,error:'لم يتأكد حذف الملف من التخزين الدائم.'});return json(res,200,{ok:true,deleted:true,filename,persistent:true});}catch(error){return json(res,404,{ok:false,error:'تعذر العثور على النسخة: '+String(error.message||error).slice(0,120)});}
+  }
   if(p==='/api/admin/database/restore-archive'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     if(!LOCAL_DATABASE_PRIMARY)return json(res,409,{ok:false,error:'قاعدة SQLite المحلية مفعّلة دائماً في هذا الإصدار؛ أعد تشغيل الخدمة بعد التأكد من سلامة مجلد database.'});
@@ -8230,15 +8425,26 @@ async function routeAPI(req,res,urlObj){
     if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING)return json(res,409,{ok:false,error:'هناك مزامنة أو استعادة قاعدة بيانات تعمل الآن. أعد المحاولة بعد انتهائها.'});
     if(process.env.NODE_ENV==='production'&&!DATA_IS_PERSISTENT)return json(res,503,{ok:false,error:'اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data قبل استعادة قاعدة البيانات.'});
     if(String(req.headers['x-sada-database-restore-confirmation']||'')!=='REPLACE_LOCAL_DATABASE')return json(res,428,{ok:false,error:'يلزم تأكيد استبدال قاعدة SQLite المحلية بالنسخة المرفوعة.'});
-    let filename='backup.zip.enc';try{filename=decodeURIComponent(String(req.headers['x-sada-backup-filename']||filename)).slice(0,180)}catch(_){return json(res,400,{ok:false,error:'اسم ملف النسخة غير صالح.'});}
-    if(!/\.(?:zip|enc)$/i.test(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP أو ZIP المشفّر الصادر من بوت صدى العراق.'});
-    // Reserve the restore lock before reading the request body so two large uploads cannot race.
+    const savedArchiveName=String(req.headers['x-sada-saved-backup-name']||'').trim();
+    let filename='backup.zip.enc';try{filename=decodeURIComponent(String(savedArchiveName||req.headers['x-sada-backup-filename']||filename)).slice(0,180)}catch(_){return json(res,400,{ok:false,error:'اسم ملف النسخة غير صالح.'});}
+    if(!/\.(?:zip|enc)(?:\.enc)?$/i.test(filename)||filename!==path.basename(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP أو ZIP.ENC الصادر من بوت صدى العراق.'});
+    if(savedArchiveName&&(!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename)||!DATA_IS_PERSISTENT))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح أو لا يوجد Railway Volume دائم.'});
+    // Reserve the restore lock before reading the upload or saved archive so two restores cannot race.
     DATABASE_RESTORE_RUNNING=true;
-    let bytes;try{bytes=await bodyBuffer(req,50*1024*1024)}catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,e.statusCode||400,{ok:false,error:e.message||'تعذر قراءة الملف.'});}
+    let bytes,uploadPath='',temporaryUploadPath=false;
+    const tmpDir=path.join(DATA,'tmp');fs.mkdirSync(tmpDir,{recursive:true,mode:0o700});
+    if(savedArchiveName){
+      uploadPath=path.join(DATA,'backup-archives',filename);
+      try{const st=fs.statSync(uploadPath);if(!st.isFile()||st.size<=0||st.size>50*1024*1024)throw new Error('حجم النسخة غير صالح أو يتجاوز 50 ميغابايت.');bytes=fs.readFileSync(uploadPath);}catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,404,{ok:false,error:'تعذر قراءة النسخة المحفوظة: '+String(e.message||e).slice(0,140)});}
+    }else{
+      try{bytes=await bodyBuffer(req,50*1024*1024)}catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,e.statusCode||400,{ok:false,error:e.message||'تعذر قراءة الملف.'});}
+    }
     const bot=databaseBackupBotConfig();const isPlainZip=bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50;const isEncryptedSada=bytes.length>=8&&bytes.subarray(0,8).toString('ascii')==='SADAENC1';if(!isPlainZip&&!isEncryptedSada){DATABASE_RESTORE_RUNNING=false;return json(res,415,{ok:false,error:'صيغة الملف غير معروفة؛ ارفع ZIP أو ZIP.ENC الصادر من بوت صدى العراق.'});}if(isEncryptedSada&&(!bot.backupKey||bot.backupKey.length<24)){DATABASE_RESTORE_RUNNING=false;return json(res,409,{ok:false,error:'مفتاح فك النسخة المشفرة غير متوفر. احفظ إعدادات البوت من قسم قاعدة البيانات نفسه.'});}
-    const tmpDir=path.join(DATA,'tmp');fs.mkdirSync(tmpDir,{recursive:true,mode:0o700});const uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip.enc');
-    try{fs.writeFileSync(uploadPath,bytes,{flag:'wx',mode:0o600});}
-    catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,507,{ok:false,error:'تعذر حفظ ملف الرفع المؤقت: '+String(e.message||e).slice(0,120)});}
+    if(!savedArchiveName){
+      uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip.enc');temporaryUploadPath=true;
+      try{fs.writeFileSync(uploadPath,bytes,{flag:'wx',mode:0o600});}
+      catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,507,{ok:false,error:'تعذر حفظ ملف الرفع المؤقت: '+String(e.message||e).slice(0,120)});}
+    }
     const validationDir=path.join(tmpDir,'validate-'+crypto.randomBytes(8).toString('hex'));
     let validation=null,preRestorePath='';
     const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,backupKey:bot.backupKey,botUsername:bot.botUsername};
@@ -8249,6 +8455,16 @@ async function routeAPI(req,res,urlObj){
       const restoredStatus=checkDb.status();
       if(!restoredStatus.nodeCount)throw new Error('النسخة تحتوي قاعدة فارغة؛ أوقفنا الاستعادة.');
       checkDb.close();
+      let savedArchive=null;
+      if(!savedArchiveName&&DATA_IS_PERSISTENT){
+        const archiveDir=path.join(DATA,'backup-archives');fs.mkdirSync(archiveDir,{recursive:true,mode:0o700});
+        const cleanOriginal=filename.normalize('NFKC').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-110)||'database-backup.zip.enc';
+        const stem=cleanOriginal.replace(/\.(?:zip|enc)(?:\.enc)?$/i,'')||'database-backup';
+        const ext=/\.zip\.enc$/i.test(cleanOriginal)?'.zip.enc':/\.enc$/i.test(cleanOriginal)?'.enc':'.zip';
+        const archiveName='sada-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+stem+ext;
+        const savedPath=path.join(archiveDir,archiveName);fs.copyFileSync(uploadPath,savedPath,fs.constants.COPYFILE_EXCL);try{fs.chmodSync(savedPath,0o600)}catch(_){}
+        const savedStat=fs.statSync(savedPath);savedArchive={filename:archiveName,size:savedStat.size,updatedAt:savedStat.mtime.toISOString(),persistent:true};
+      }
       // Create an independent rollback point before closing the live SQLite handle.
       const safetyDir=path.join(DATABASE_DIR,'backups');fs.mkdirSync(safetyDir,{recursive:true,mode:0o700});
       preRestorePath=path.join(safetyDir,'before-restore-'+new Date().toISOString().replace(/[:.]/g,'-')+'.sqlite');
@@ -8267,7 +8483,7 @@ async function routeAPI(req,res,urlObj){
         const restoredSettings=readJSON('settings.json',{});if(currentDatabaseBotConfig.token&&currentDatabaseBotConfig.backupKey.length>=24){restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),tokenEncrypted:encryptSecret(currentDatabaseBotConfig.token),backupKeyEncrypted:encryptSecret(currentDatabaseBotConfig.backupKey),chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};writeJSON('settings.json',restoredSettings);}
         LOCAL_DATABASE_RECOVERY_MODE=false;
         writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,preRestorePath});
-        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,message:'تم فحص النسخة واستعادة قاعدة صدى العراق. أعد تسجيل الدخول إذا انتهت صلاحية الجلسة.'});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:true,alreadySaved:true},message:'تم فحص النسخة واستعادة قاعدة صدى العراق. بقي ملف النسخة محفوظاً على Railway Volume. أعد تسجيل الدخول إذا انتهت صلاحية الجلسة.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         if(preRestorePath&&fs.existsSync(preRestorePath)){
@@ -8277,7 +8493,7 @@ async function routeAPI(req,res,urlObj){
         throw applyError;
       }
     }catch(e){return json(res,422,{ok:false,verified:false,error:'لم تكتمل الاستعادة ولم نعلن نجاحها: '+String(e.message||e).slice(0,200),rollbackSnapshot:preRestorePath?path.basename(preRestorePath):null});}
-    finally{DATABASE_RESTORE_RUNNING=false;try{fs.rmSync(uploadPath,{force:true});}catch(_){}try{fs.rmSync(validationDir,{recursive:true,force:true});}catch(_){}}
+    finally{DATABASE_RESTORE_RUNNING=false;if(temporaryUploadPath){try{fs.rmSync(uploadPath,{force:true});}catch(_){}}try{fs.rmSync(validationDir,{recursive:true,force:true});}catch(_){}}
   }
   if(p==='/api/admin/database/import-firebase'&&req.method==='POST'){
     if(LOCAL_DATABASE_PRIMARY)return json(res,410,{ok:false,disabled:true,error:'SQLite غير مستخدم في هذا المشروع؛ استخدم استعادة نسخة SQLite.'});
@@ -10373,15 +10589,22 @@ async function routeAPI(req,res,urlObj){
       const existing=key?(fromArchive?quarantineArchive[key]:root[key]):null;
       const category=dest==='__all__'?(String(data.category||data.groups?.[0]||'عام')):dest;
       const groups=dest==='__all__'?(Array.isArray(data.groups)?data.groups:[category]):[dest];
-      const wasQuarantined=existing?.unapprovedAutoImport===true||fromArchive||!!(existing&&isLegacyAutoImportedProviderRow(key,existing));const savedGroups=[...new Set(groups.map(x=>String(x||'').trim()).filter(Boolean))];const membership=[importScope];const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,serviceId:sourceId,name,category,groups:savedGroups,categories:savedGroups,scope:importScope==='all'?'all':'',showInAll:importScope==='all',visibility:importScope==='all'?'all':'platform',app:importScope,apps:membership,platform:importScope,platforms:membership,serviceApp:importScope,servicePlatform:importScope,platformScope:importScope,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,isSadaOffers:importScope==='sadairaq',description:String(data.description||data.desc||data.providerDescription||'').trim().slice(0,4000),desc:String(data.desc||data.description||data.providerDescription||'').trim().slice(0,4000),providerCategoryDescription:String(data.categoryDescription||data.providerCategoryDescription||'').trim().slice(0,4000),sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,...(wasQuarantined?{unapprovedAutoImport:false,active:true,providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',explicitlyApprovedAt:at,explicitlyApprovedBy:String(session(req)?.username||ADMIN_USER)}:{})};if(wasQuarantined)delete row.unapprovedAutoImport;
+      const wasQuarantined=existing?.unapprovedAutoImport===true||fromArchive||!!(existing&&isLegacyAutoImportedProviderRow(key,existing));const savedGroups=[...new Set(groups.map(x=>String(x||'').trim()).filter(Boolean))];const membership=[importScope];
+      const incomingDescription=String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||data.providerDescription||data.description||data.desc||'').trim().slice(0,4000);
+      const existingManualDescription=existing&&(existing.descriptionSource==='manual'||existing.manualDescriptionSource==='admin'||existing.descriptionManuallySet===true);
+      const finalDescription=existingManualDescription?String(existing.description||existing.desc||'').trim().slice(0,4000):(incomingDescription||String(existing?.description||existing?.desc||'').trim().slice(0,4000));
+      const incomingCategoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||'').trim().slice(0,4000);
+      const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,serviceId:sourceId,name,category,groups:savedGroups,categories:savedGroups,scope:importScope==='all'?'all':'',showInAll:importScope==='all',visibility:importScope==='all'?'all':'platform',app:importScope,apps:membership,platform:importScope,platforms:membership,serviceApp:importScope,servicePlatform:importScope,platformScope:importScope,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,isSadaOffers:importScope==='sadairaq',description:finalDescription,desc:finalDescription,providerDescription:incomingDescription||String(existing?.providerDescription||''),providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish:String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||existing?.providerDescriptionEnglish||'').trim().slice(0,4000),providerDescriptionSource:incomingDescription?'provider':(existing?.providerDescriptionSource||''),descriptionSource:existingManualDescription?'manual':(incomingDescription?'provider':(existing?.descriptionSource||'')),providerCategoryDescription:incomingCategoryDescription||String(existing?.providerCategoryDescription||'').trim().slice(0,4000),categoryDescription:incomingCategoryDescription||String(existing?.categoryDescription||'').trim().slice(0,4000),sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,...(wasQuarantined?{unapprovedAutoImport:false,active:true,providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',explicitlyApprovedAt:at,explicitlyApprovedBy:String(session(req)?.username||ADMIN_USER)}:{})};if(wasQuarantined)delete row.unapprovedAutoImport;
       if(!key)key='svc_'+crypto.randomBytes(12).toString('hex');root[key]=row;if(fromArchive){delete quarantineArchive[key];restoredArchived++;}serviceKeys.push(key);if(existing&&!fromArchive)updated++;else if(fromArchive)updated++;else added++;
     }
     if(!serviceKeys.length)return json(res,422,{ok:false,error:'لم توجد خدمات صالحة؛ تأكد من اسم الخدمة وProvider ID وService ID والسعر.',skipped});
     if(dest!=='__all__'){
       const old=metaRoot[categoryKey]&&typeof metaRoot[categoryKey]==='object'?metaRoot[categoryKey]:{};
       const incomingCategoryMeta=b.categoryMeta&&typeof b.categoryMeta==='object'?b.categoryMeta:{};
-      const categoryDescription=String(incomingCategoryMeta.description||incomingCategoryMeta.categoryDescription||incomingCategoryMeta.providerCategoryDescription||services.find(item=>item?.data?.categoryDescription)?.data?.categoryDescription||'').trim().slice(0,4000);
-      const oldPlatformValues=[...(Array.isArray(old.platforms)?old.platforms:[]),old.platform,old.platformScope].filter(Boolean).map(catalogPlatformScope).filter(Boolean);const categoryPlatforms=isGlobalImport?['all']:(hasExplicitDestinationPlatform?[importScope]:[...new Set([...oldPlatformValues,importScope].filter(Boolean))]);metaRoot[categoryKey]={...old,...incomingCategoryMeta,name:dest,platform:isGlobalImport?'all':(categoryPlatforms[0]||importScope),platformScope:isGlobalImport?'all':(categoryPlatforms.length===1?categoryPlatforms[0]:''),platforms:categoryPlatforms,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,description:categoryDescription,categoryDescription,providerCategoryDescription:categoryDescription,serviceKeys:[...new Set([...serviceKeys,...(Array.isArray(old.serviceKeys)?old.serviceKeys.map(String):[])])],updatedAt:at,updatedBy:String(session(req)?.username||ADMIN_USER)};
+      const incomingProviderCategoryDescription=String(incomingCategoryMeta.descriptionArabic||incomingCategoryMeta.categoryDescriptionArabic||incomingCategoryMeta.description||incomingCategoryMeta.categoryDescription||incomingCategoryMeta.providerCategoryDescription||services.find(item=>item?.data?.categoryDescriptionArabic||item?.data?.categoryDescription)?.data?.categoryDescriptionArabic||services.find(item=>item?.data?.categoryDescription)?.data?.categoryDescription||'').trim().slice(0,4000);
+      const oldCategoryDescriptionManual=old.descriptionSource==='manual'||old.manualDescriptionSource==='admin'||old.descriptionManuallySet===true;
+      const categoryDescription=oldCategoryDescriptionManual?String(old.description||old.desc||'').trim().slice(0,4000):(incomingProviderCategoryDescription||String(old.description||old.categoryDescription||'').trim().slice(0,4000));
+      const oldPlatformValues=[...(Array.isArray(old.platforms)?old.platforms:[]),old.platform,old.platformScope].filter(Boolean).map(catalogPlatformScope).filter(Boolean);const categoryPlatforms=isGlobalImport?['all']:(hasExplicitDestinationPlatform?[importScope]:[...new Set([...oldPlatformValues,importScope].filter(Boolean))]);metaRoot[categoryKey]={...old,...incomingCategoryMeta,name:dest,platform:isGlobalImport?'all':(categoryPlatforms[0]||importScope),platformScope:isGlobalImport?'all':(categoryPlatforms.length===1?categoryPlatforms[0]:''),platforms:categoryPlatforms,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,description:categoryDescription,desc:categoryDescription,categoryDescription,providerCategoryDescription:incomingProviderCategoryDescription||String(old.providerCategoryDescription||''),descriptionSource:oldCategoryDescriptionManual?'manual':(incomingProviderCategoryDescription?'provider':(old.descriptionSource||'')),serviceKeys:[...new Set([...serviceKeys,...(Array.isArray(old.serviceKeys)?old.serviceKeys.map(String):[])])],updatedAt:at,updatedBy:String(session(req)?.username||ADMIN_USER)};
     }
     let firebasePatchAccepted=false;
     try{writeJSON('services.json',root);ensureNumericSiteServiceIds();if(restoredArchived)writeJSON('quarantined_provider_services.json',quarantineArchive);writeJSON('category_meta.json',metaRoot);const cfg=readJSON('catalog_settings.json',{});cfg.legacySeedAttempted=true;cfg.catalogUpdatedAt=at;cfg.lastImportCount=serviceKeys.length;const order=cfg.catalogOrder&&typeof cfg.catalogOrder==='object'?cfg.catalogOrder:{categories:[],services:{}};if(!Array.isArray(order.categories))order.categories=[];if(!order.services||typeof order.services!=='object'||Array.isArray(order.services))order.services={};if(dest!=='__all__'&&!order.categories.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(dest)))order.categories.push(dest);order.platforms=order.platforms&&typeof order.platforms==='object'?order.platforms:{};if(hasExplicitDestinationPlatform){for(const [oldScope,oldRaw] of Object.entries(order.platforms)){if(oldScope===importScope||oldScope==='all'||!oldRaw||typeof oldRaw!=='object')continue;const oldCats=Array.isArray(oldRaw.categories)?oldRaw.categories:[];const oldServices=oldRaw.services&&typeof oldRaw.services==='object'?{...oldRaw.services}:{};delete oldServices[categoryKey||normalizeCatalogKey(dest)];order.platforms[oldScope]={...oldRaw,categories:oldCats.filter(x=>normalizeCatalogLabel(x)!==normalizeCatalogLabel(dest)),services:oldServices};}}const scopedOrder=order.platforms[importScope]&&typeof order.platforms[importScope]==='object'?order.platforms[importScope]:{};const scopedCategories=Array.isArray(scopedOrder.categories)?scopedOrder.categories:[];order.platforms[importScope]={...scopedOrder,categories:dest==='__all__'?scopedCategories:(importScope==='all'?[dest,...scopedCategories.filter(x=>normalizeCatalogLabel(x)!==normalizeCatalogLabel(dest))]:(scopedCategories.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(dest))?scopedCategories:[dest,...scopedCategories]))};const destBucket=dest==='__all__'?'__all__':(categoryKey||normalizeCatalogKey(dest));for(const bucket of new Set([destBucket,'__all__'])){const previous=Array.isArray(order.services[bucket])?order.services[bucket].map(String):[];order.services[bucket]=[...serviceKeys,...previous.filter(k=>!serviceKeys.includes(k))];}order.platforms[importScope].services=order.platforms[importScope].services&&typeof order.platforms[importScope].services==='object'?order.platforms[importScope].services:{};if(dest!=='__all__'){const scopedServices=order.platforms[importScope].services;const previous=Array.isArray(scopedServices[destBucket])?scopedServices[destBucket].map(String):[];scopedServices[destBucket]=[...serviceKeys,...previous.filter(k=>!serviceKeys.includes(k))];}cfg.catalogOrder=canonicalCatalogOrder(order,metaRoot);writeJSON('catalog_settings.json',cfg);const verify=readJSON('services.json',{});const missing=serviceKeys.filter(k=>!verify[k]||String(verify[k].providerServiceId||verify[k].smmpartyId||'')==='');if(missing.length)throw new Error('فشل التحقق من '+missing.length+' خدمة بعد الحفظ المحلي.');
@@ -11560,6 +11783,29 @@ async function routeAPI(req,res,urlObj){
       }));
       return json(res,200,{ok:true,providerName:String(prov.name||'المزود').slice(0,100),count:normalized.length,previewCount:services.length,currency:'USD',unit:'لكل 1000',services,checkedAt:nowISO()});
     }catch(e){return json(res,502,{ok:false,error:e.name==='AbortError'?'انتهت مهلة جلب أسعار الخدمات':redactProviderDiagnostic(e.message,prov.key)});}
+  }
+  if(p==='/api/admin/provider-descriptions/fetch'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const wait=rateLimit(req,'provider');if(wait)return json(res,429,{ok:false,error:'طلبات جلب أوصاف المزود كثيرة، أعد المحاولة لاحقاً'},{'Retry-After':String(wait)});
+    const body=await bodyJSON(req),requestedId=String(body.providerId||body.provider||'').trim();
+    if(!requestedId)return json(res,422,{ok:false,error:'اختر المزود أولاً.'});
+    try{
+      await ensureProviderRuntime(requestedId);
+      const found=getProviderById(requestedId,{allowSingleFallback:false});
+      if(!found.prov?.url||!found.prov?.key)return json(res,404,{ok:false,error:'بيانات اتصال المزود غير محفوظة. أعد ربط المزود أولاً.'});
+      let upstream;
+      try{upstream=await providerRequest(found.prov,{action:'services',lang:'ar',language:'ar'},35000);}
+      catch(localizedError){upstream=await providerRequest(found.prov,{action:'services'},35000);}
+      const firstDirectory=providerCategoryCatalog(upstream,[]);
+      const categoryIdMap=new Map(firstDirectory.filter(x=>x.id).map(x=>[String(x.id),String(x.name)]));
+      const services=normalizeProviderServices(upstream,categoryIdMap);
+      if(!services.length)return json(res,502,{ok:false,error:'المزود لم يرجع قائمة خدمات قابلة للقراءة؛ لم نغيّر أي بيانات.'});
+      const categories=providerCategoryCatalog(upstream,services);
+      const result=persistProviderSupplierDescriptions(found.pid||requestedId,services,categories,{source:'admin-manual-description-fetch'});
+      const descriptionProvided=services.filter(x=>String(x.description||x.providerDescription||'').trim()).length;
+      const categoryDescriptionProvided=categories.filter(x=>String(x.description||x.categoryDescription||'').trim()).length;
+      return json(res,200,{ok:true,providerId:found.pid||requestedId,providerName:String(found.prov.name||found.pid||requestedId),totalServices:services.length,totalCategories:categories.length,providerServicesWithDescription:descriptionProvided,providerCategoriesWithDescription:categoryDescriptionProvided,...result,message:'تم جلب بيانات المزود وحفظ الأوصاف المتاحة للخدمات والأقسام المستوردة داخل SQLite. الخدمات الجديدة تبقى بانتظار اختيارك وموافقتك على استيرادها.'});
+    }catch(error){return json(res,502,{ok:false,error:'تعذر جلب أوصاف المزود وحفظها: '+redactProviderDiagnostic(error.message||error).slice(0,220)});}
   }
   if(p==='/api/admin/support-notify' && req.method==='POST'){
     if(!isAdmin(req)) return json(res,403,{ok:false,error:'غير مصرح'});
@@ -12807,6 +13053,11 @@ async function importProviderCatalogBulk(payload,actor='admin'){
         duplicate.row.groups=mergedGroups;duplicate.row.categories=mergedGroups.slice();duplicate.row.category=mergedGroups[0]||duplicate.row.category||'عام';
         if(globalImport){duplicate.row.app='all';duplicate.row.apps=['all'];duplicate.row.platform='all';duplicate.row.platforms=['all'];duplicate.row.serviceApp='all';duplicate.row.servicePlatform='all';duplicate.row.platformScope='all';duplicate.row.platformsExplicit=true;duplicate.row.explicitPlatformMembership=true;duplicate.row.globalCatalogSection=true;duplicate.row.isGlobalCatalogSection=true;}else if(hasExplicitDestinationPlatform){duplicate.row.app=importPlatformName;duplicate.row.apps=[importPlatformName];duplicate.row.platform=importPlatformName;duplicate.row.platforms=[importPlatformName];duplicate.row.serviceApp=importPlatformName;duplicate.row.servicePlatform=importPlatformName;duplicate.row.platformScope=importPlatformName;duplicate.row.platformsExplicit=true;duplicate.row.explicitPlatformMembership=true;duplicate.row.globalCatalogSection=false;duplicate.row.isGlobalCatalogSection=false;duplicate.row.isSadaOffers=requestedPlatformScope==='sadairaq';}
         duplicate.row.providerCategoryNames=safeGroups([...safeGroups(duplicate.row.providerCategoryNames),...safeGroups(data.providerCategoryNames)]);
+        const duplicateIncomingDescription=String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||data.providerDescription||data.description||data.desc||'').trim().slice(0,4000);
+        const duplicateManualDescription=duplicate.row.descriptionSource==='manual'||duplicate.row.manualDescriptionSource==='admin'||duplicate.row.descriptionManuallySet===true;
+        if(duplicateIncomingDescription){duplicate.row.providerDescription=duplicateIncomingDescription;duplicate.row.providerDescriptionArabic=String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||duplicate.row.providerDescriptionArabic||'').trim().slice(0,4000);duplicate.row.providerDescriptionEnglish=String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||duplicate.row.providerDescriptionEnglish||'').trim().slice(0,4000);duplicate.row.providerDescriptionSource='provider';if(!duplicateManualDescription){duplicate.row.description=duplicateIncomingDescription;duplicate.row.desc=duplicateIncomingDescription;duplicate.row.descriptionSource='provider';}}
+        const duplicateCategoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||'').trim().slice(0,4000);
+        if(duplicateCategoryDescription){duplicate.row.providerCategoryDescription=duplicateCategoryDescription;duplicate.row.categoryDescription=duplicateCategoryDescription;}
         continue;
       }
       const located=providerRowsByIdentity.get(identity)||null;
@@ -12820,9 +13071,12 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const providerPlatform=String(data.app||data.platform||data.serviceApp||data.servicePlatform||existing?.app||existing?.platform||'').trim();
       const suppliedPlatformScope=String(data.platformScope||existing?.platformScope||'').trim();
       const safePlatformScope=globalImport?'all':(hasExplicitDestinationPlatform?importPlatformName:(importPlatformScope(suppliedPlatformScope)==='all'&&providerPlatform&&importPlatformScope(providerPlatform)!=='all'?providerPlatform:suppliedPlatformScope));
-      const providerDescription=String(data.description||data.desc||data.providerDescription||'').trim().slice(0,4000);
-      const categoryDescription=String(data.categoryDescription||data.providerCategoryDescription||'').trim().slice(0,4000);
-      const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:providerDescription,desc:String(data.desc||providerDescription).trim().slice(0,4000),providerDescription,categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
+      const providerDescription=String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||data.providerDescription||data.description||data.desc||existing?.providerDescription||'').trim().slice(0,4000);
+      const providerDescriptionEnglish=String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||existing?.providerDescriptionEnglish||'').trim().slice(0,4000);
+      const existingManualDescription=existing&&(existing.descriptionSource==='manual'||existing.manualDescriptionSource==='admin'||existing.descriptionManuallySet===true);
+      const finalDescription=existingManualDescription?String(existing.description||existing.desc||'').trim().slice(0,4000):(providerDescription||String(existing?.description||existing?.desc||'').trim().slice(0,4000));
+      const categoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||existing?.providerCategoryDescription||'').trim().slice(0,4000);
+      const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:finalDescription,desc:finalDescription,descriptionSource:existingManualDescription?'manual':(providerDescription?'provider':(existing?.descriptionSource||'')),providerDescription,providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish,providerDescriptionSource:providerDescription?'provider':(existing?.providerDescriptionSource||''),categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
         ...(wasQuarantined?{active:true,providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',explicitlyApprovedAt:at,explicitlyApprovedBy:actor}: {})};
       if(wasQuarantined)delete row.unapprovedAutoImport;
       root[key]=row;
@@ -12850,8 +13104,10 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const incomingMeta=supplied?.meta||{};
       const links=[...new Set([...(Array.isArray(oldMeta.serviceKeys)?oldMeta.serviceKeys.map(String):[]),...entry.keys])];
       const globalSection=hasExplicitDestinationPlatform?(requestedPlatformScope==='all'):(entry.keys.size>0&&[...entry.keys].some(key=>isGlobalRowForImport(root[key])));
-      const categoryDescription=String(incomingMeta.description||incomingMeta.categoryDescription||incomingMeta.providerCategoryDescription||'').trim().slice(0,4000);
-      metaRoot[actualKey]={...oldMeta,...incomingMeta,name:actualName,platform:globalSection?'all':(hasExplicitDestinationPlatform?importPlatformName:(incomingMeta.platform||oldMeta.platform||'')),platformScope:globalSection?'all':(hasExplicitDestinationPlatform?importPlatformName:(incomingMeta.platformScope||oldMeta.platformScope||'')),platforms:globalSection?['all']:(hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(incomingMeta.platforms)?incomingMeta.platforms:oldMeta.platforms||[])),platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:globalSection,isGlobalCatalogSection:globalSection,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':incomingMeta.isSadaOffers===true,...(globalSection?{pinned:incomingMeta.pinned===true||oldMeta.pinned===true,pinScope:'all',pinnedPlatform:'all',pinPosition:Number(incomingMeta.pinPosition||oldMeta.pinPosition||1)}:{}),description:categoryDescription||String(oldMeta.description||oldMeta.categoryDescription||'').trim(),categoryDescription:categoryDescription||String(oldMeta.categoryDescription||oldMeta.description||'').trim(),providerCategoryDescription:categoryDescription||String(oldMeta.providerCategoryDescription||'').trim(),serviceKeys:links,updatedAt:at,updatedBy:actor};
+      const incomingCategoryDescription=String(incomingMeta.descriptionArabic||incomingMeta.categoryDescriptionArabic||incomingMeta.description||incomingMeta.categoryDescription||incomingMeta.providerCategoryDescription||'').trim().slice(0,4000);
+      const oldCategoryManual=oldMeta.descriptionSource==='manual'||oldMeta.manualDescriptionSource==='admin'||oldMeta.descriptionManuallySet===true;
+      const categoryDescription=oldCategoryManual?String(oldMeta.description||oldMeta.desc||'').trim().slice(0,4000):(incomingCategoryDescription||String(oldMeta.description||oldMeta.categoryDescription||'').trim().slice(0,4000));
+      metaRoot[actualKey]={...oldMeta,...incomingMeta,name:actualName,platform:globalSection?'all':(hasExplicitDestinationPlatform?importPlatformName:(incomingMeta.platform||oldMeta.platform||'')),platformScope:globalSection?'all':(hasExplicitDestinationPlatform?importPlatformName:(incomingMeta.platformScope||oldMeta.platformScope||'')),platforms:globalSection?['all']:(hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(incomingMeta.platforms)?incomingMeta.platforms:oldMeta.platforms||[])),platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:globalSection,isGlobalCatalogSection:globalSection,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':incomingMeta.isSadaOffers===true,...(globalSection?{pinned:incomingMeta.pinned===true||oldMeta.pinned===true,pinScope:'all',pinnedPlatform:'all',pinPosition:Number(incomingMeta.pinPosition||oldMeta.pinPosition||1)}:{}),description:categoryDescription,desc:categoryDescription,descriptionSource:oldCategoryManual?'manual':(incomingCategoryDescription?'provider':(oldMeta.descriptionSource||'')),categoryDescription,providerCategoryDescription:incomingCategoryDescription||String(oldMeta.providerCategoryDescription||'').trim(),serviceKeys:links,updatedAt:at,updatedBy:actor};
       entry.key=actualKey;entry.meta=metaRoot[actualKey];
     }
     let firebaseVersion=String(Date.now());
