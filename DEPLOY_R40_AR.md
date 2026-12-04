@@ -1,4 +1,4 @@
-# صدى العراق 4.0 — R21.93 التدقيق الشامل
+# صدى العراق 4.0 — إرشادات النشر R21.95
 
 ## قاعدة البيانات في هذا الإصدار
 
@@ -55,7 +55,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.95-SMM-PROVIDER-CONSOLE-AND-DATABASE-20261204`
 
 
 ## إصلاح النشر R21.87
@@ -126,3 +126,13 @@ Build ID:
 كان الضغط على تبويب «ربط المزودين» أو بطاقة «ربط مزودي الخدمات» يفتح صفحة إرشادات قديمة فقط، بينما نموذج الربط الحقيقي كان في صفحة إدارية منفصلة. أصبح كلا المسارين، بالإضافة إلى اختصار القائمة الجانبية، يفتح نموذج الربط الفعلي مباشرة، مع التمرير إليه على الهاتف. يحتوي النموذج على اختيار المزود، الاسم، رابط API، المفتاح، تنسيق الطلب، فحص الاتصال والرصيد والأسعار، الحفظ، ثم فتح استيراد الخدمات.
 
 تمت إضافة تغطية اختبار لهذا المسار إلى `tests/r2189-provider-bot-link-regression.js`. لا يثبت الاختبار المحلي صلاحية مفاتيح المزودين الحقيقية أو نجاح اتصالها؛ يجب تنفيذ اختبار الاتصال داخل لوحة الإدارة بعد إدخال بيانات المزود الفعلية.
+
+
+## لوحة الإدارة الجديدة R21.95
+
+- بعد دخول حساب الأدمن الحالي، تظهر واجهة SMM Control Center الجديدة بدلاً من واجهات الإدارة القديمة. بيانات الدخول لم تتغير.
+- أقسام الإدارة: مزودو الخدمة، كتالوج الخدمات، طلبات SMM، قاعدة البيانات، والتشخيص.
+- لإضافة مزود: أدخل اسم المزود، عنوان API بصيغة HTTPS، مفتاح API وتنسيق الطلب. زر الربط يجري فحص الرصيد والخدمات، معاينة الكتالوج، الحفظ المشفر، ثم يعيد قراءة المزود واختبار السر المحفوظ قبل إظهار نجاح الربط. لا يمكن إثبات اتصال مزودك الحقيقي إلا باستخدام رابط ومفتاح صحيحين من لوحة المزود.
+- «قاعدة البيانات» تستخدم توكن Telegram Bot API للنسخ الاحتياطي المشفر والاستعادة عبر بوت صدى العراق؛ ليست خانة Firebase token. اربط البوت بمحادثة خاصة من خلال `/start` حسب تعليمات اللوحة.
+- استعادة ZIP تحل محل قاعدة SQLite المحلية؛ لا تنفذها إلا بعد التأكد من الملف والوجهة، وبعد ربط Railway Volume دائم على `/data`.
+- الحد الأدنى لإصدار الإنتاج: Node.js `22.23.0` ضمن الإصدار 22، مع Replica واحدة عند استخدام SQLite على Volume محلي.

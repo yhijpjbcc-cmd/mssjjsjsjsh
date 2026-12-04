@@ -1,4 +1,4 @@
-# تقرير فحص صدى العراق 4.0 — R21.93 التدقيق الشامل
+# تقرير فحص صدى العراق 4.0 — R21.95 لوحة مزودي SMM وقاعدة البيانات
 
 ## نطاق التعديل
 
@@ -41,7 +41,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.95-SMM-PROVIDER-CONSOLE-AND-DATABASE-20261204`
 
 
 ## R21.87 — إصلاح النشر فقط
@@ -124,3 +124,21 @@ Build ID:
 - الإبقاء على معرفات صفحات الطلبات والمستخدمين والمدفوعات والخدمات والإعدادات وقاعدة البيانات حتى لا تضيع وظائف الإدارة السابقة.
 - لم يتغير admin-auth.json أو تجزئة كلمة مرور الأدمن أو مسارات تسجيل الدخول.
 - مرجع التصميم: Tabler (MIT) كلوحة UI مفتوحة المصدر تدعم RTL والوضع الداكن؛ جرى تنفيذ الواجهة ضمن بنية المشروع الحالية دون استيراد تطبيق SMM خارجي بقاعدة بيانات مستقلة.
+
+
+## R21.95 — استبدال واجهة الإدارة بالكامل بمركز SMM وقاعدة البيانات
+
+- استبدلت واجهة الإدارة القديمة الظاهرة بمركز تحكم عربي RTL مستقل، باسم SADA SMM Control Center، بأقسام النظرة العامة، مزودو الخدمة، كتالوج الخدمات، طلبات SMM، قاعدة البيانات، والتشخيص. لا تُعرض لوحات الإدارة القديمة داخل شاشة الأدمن الجديدة؛ احتُفظ بمسارات الخادم الداخلية اللازمة لتوافق التطبيق والوظائف الموجودة.
+- لم يتغير `admin-auth.json`؛ تمت مقارنة الملف بالنسخة المصدرية وكانت بايتاته متطابقة. بقي حساب الأدمن وآلية تسجيل الدخول كما هما.
+- زر «إضافة/ربط مزود» ينفذ فحصاً للمزود (الرصيد والخدمات)، ثم معاينة الكتالوج، ثم الحفظ المشفر في SQLite، ثم قراءة تحقق من سجل المزود، ثم فحصاً ثانياً باستخدام السر المحفوظ على الخادم. لا تعرض الواجهة نجاح الربط قبل اكتمال التحقق.
+- مفاتيح API لا تحفظ في `localStorage` ولا تعاد ضمن قائمة المزودين؛ تُمرر إلى الخادم وتخزن مشفرة. أضيفت إجراءات فحص المزود المحفوظ، التفعيل والحذف، استيراد الخدمة بعد التحقق، ومتابعة حالة الطلب من المزود.
+- قسم «قاعدة البيانات» يتضمن إعداد توكن Telegram Bot API المشفر، اختبار التوكن، ربط المحادثة الخاصة، إرسال نسخة احتياطية، واستعادة أرشيف ZIP المشفر الذي أنشأه بوت صدى العراق. المقصود بالتوكن هنا توكن بوت تيليجرام المستخدم للنسخ الاحتياطي؛ ليس توكن Firebase.
+- الاستعادة تتحقق من الأرشيف وقاعدة SQLite قبل الاستبدال، وتنشئ نقطة رجوع. استخدم Railway Volume دائم على `/data` واضبط `SADA_DATA_DIR=/data` قبل الاستعادة أو تخزين بيانات الإنتاج.
+- اختبارات `npm test` اكتملت بنجاح برمز خروج 0، بما فيها اختبار واجهة الإدارة الجديدة وربط المزود، واختبارات SQLite، توكن البوت المشفر، الإقران الخاص، النسخ والاستعادة، فحوصات الأمان، واختبار الضغط.
+- اختبار الضغط المحلي: 4,000/4,000 طلب API ناجح، و1,000/1,000 إعادة تحقق HTTP ناجحة، مع 100 اتصال متزامن، ولا توجد إخفاقات أو اتصالات بقاعدة بيانات خارجية.
+
+### حدود التحقق في R21.95
+
+- لم يُدخل مفتاح API حقيقي لمزود المستخدم أو توكن بوت حقيقي؛ لذلك اختبارات المزود والبوت تحققت من تدفق الربط باستخدام مزود/Telegram API محاكى محلياً. يجب إدخال بيانات المزود الفعلية في اللوحة بعد النشر حتى يتم تأكيد الاتصال الخارجي الحقيقي.
+- اختبارات هذه الجلسة استخدمت Node.js `22.16.0` مع `SADA_ALLOW_OLDER_NODE_FOR_TESTS=1`، لأن بيئة التنفيذ المحلية أقدم من حد الإنتاج. النشر يتطلب Node.js `22.23.0` ضمن الإصدار 22، ولم يتم تنفيذ نشر فعلي إلى Railway.
+- الحزمة لا تحتوي على قاعدة SQLite الإنتاجية أو أسرار `.env` أو توكنات ومفاتيح خارجية. يجب استعادة النسخة الاحتياطية الإنتاجية بعد إعداد Volume الدائم، ثم مطابقة أعداد المستخدمين والأرصدة والطلبات قبل تحويل المستخدمين.
