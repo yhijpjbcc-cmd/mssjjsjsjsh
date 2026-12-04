@@ -1,4 +1,4 @@
-# صدى العراق 4.0 — R21.92 التدقيق الشامل
+# صدى العراق 4.0 — R21.93 التدقيق الشامل
 
 ## قاعدة البيانات في هذا الإصدار
 
@@ -55,7 +55,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.92-FULL-AUDIT-SQLITE-RAILWAY-PROVIDER-TELEGRAM-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204`
 
 
 ## إصلاح النشر R21.87
@@ -110,7 +110,7 @@ Build ID:
 - التوكن يُحفظ مشفراً في SQLite. اربط Railway Volume على `/data` واضبط `SADA_DATA_DIR=/data` حتى يبقى التوكن ومفتاح التشفير ومحادثة البوت بعد إعادة النشر.
 
 
-## R21.92 — التدقيق الشامل وإصلاح التخزين والإدارة
+## R21.93 — التدقيق الشامل وإصلاح التخزين والإدارة
 
 - تصنيف دوام البيانات صار يعتمد على وجود `RAILWAY_VOLUME_MOUNT_PATH` مؤكد ووقوع `SADA_DATA_DIR` داخله؛ لا يكفي مجرد ضبط مسار خارجي أو اسم متغير لتسمية التخزين دائماً.
 - اختُبر الإقلاع الإنتاجي دون Volume: يستجيب `/healthz` ويعلن `release-local` مع تحذير واضح بأن البيانات مؤقتة.
@@ -119,3 +119,10 @@ Build ID:
 - عند تغيير توكن بوت النسخ، تُحذف حالة المحادثة القديمة ويُصفّر Telegram update offset، ويُربط موضع التحديث ببصمة SHA-256 للتوكن الحالي حتى لا يرث البوت الجديد موضع البوت السابق.
 - اختُبرت رسائل `/start` والرمز الخاص والربط والتأكيد وتدوير التوكن باستخدام Telegram API محاكى، وليس توكناً حقيقياً.
 - يجب استخدام Replica واحدة مع SQLite على Volume محلي، وربط Volume على `/data` وضبط `SADA_DATA_DIR=/data` قبل تخزين بيانات الإنتاج.
+
+
+## R21.93 — إصلاح تنقل ربط المزودين
+
+كان الضغط على تبويب «ربط المزودين» أو بطاقة «ربط مزودي الخدمات» يفتح صفحة إرشادات قديمة فقط، بينما نموذج الربط الحقيقي كان في صفحة إدارية منفصلة. أصبح كلا المسارين، بالإضافة إلى اختصار القائمة الجانبية، يفتح نموذج الربط الفعلي مباشرة، مع التمرير إليه على الهاتف. يحتوي النموذج على اختيار المزود، الاسم، رابط API، المفتاح، تنسيق الطلب، فحص الاتصال والرصيد والأسعار، الحفظ، ثم فتح استيراد الخدمات.
+
+تمت إضافة تغطية اختبار لهذا المسار إلى `tests/r2189-provider-bot-link-regression.js`. لا يثبت الاختبار المحلي صلاحية مفاتيح المزودين الحقيقية أو نجاح اتصالها؛ يجب تنفيذ اختبار الاتصال داخل لوحة الإدارة بعد إدخال بيانات المزود الفعلية.

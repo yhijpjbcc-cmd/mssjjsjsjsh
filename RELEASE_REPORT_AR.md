@@ -1,4 +1,4 @@
-# تقرير فحص صدى العراق 4.0 — R21.92 التدقيق الشامل
+# تقرير فحص صدى العراق 4.0 — R21.93 التدقيق الشامل
 
 ## نطاق التعديل
 
@@ -41,7 +41,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.92-FULL-AUDIT-SQLITE-RAILWAY-PROVIDER-TELEGRAM-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204`
 
 
 ## R21.87 — إصلاح النشر فقط
@@ -90,7 +90,7 @@ Build ID:
 - لم يتم نشر التحديث إلى حساب Railway من هذه الجلسة.
 
 
-## R21.92 — نتائج التدقيق الإضافي
+## R21.93 — نتائج التدقيق الإضافي
 
 - اختُبرت حالتا Railway منفصلتين في بيئة محلية معزولة: دون Volume (الخدمة تقلع وتعلن تخزيناً مؤقتاً) ومع Volume محاكى (لا يُعلن التخزين دائماً إلا إذا كان مسار قاعدة البيانات داخله).
 - اختُبرت قراءة سجلات المحفظة وتمويل المستخدم من SQLite، وعُدلت مؤشرات المصدر كي لا تظهر البيانات المحلية كسجلات مفقودة.
@@ -104,3 +104,12 @@ Build ID:
 - لم تتوفر صلاحية Railway، ولا قاعدة SQLite الإنتاجية أو نسخة احتياطية فعلية، ولا توكن Telegram الحقيقي أو مفاتيح API للمزودين. لذلك لا يمكن إثبات استعادة حسابات وأرصدة الإنتاج أو استجابة البوت الحقيقي أو نجاح مزود خارجي حتى يتم اختبارها على بيئة المستخدم.
 - ملف ZIP الناتج هو حزمة مصدر، ولا يحتوي قاعدة بيانات المستخدمين الإنتاجية أو `.env` أو أسرار مزودين أو توكن بوت. يجب ربط Volume واستعادة النسخة الأصلية المشفّرة والتحقق من أعداد السجلات قبل تحويل المستخدمين.
 - اجتياز الاختبارات لا يساوي ضماناً مطلقاً بخلو كل بيئة نشر أو مزود خارجي من الأعطال؛ إنه يثبت نجاح الحالات التي غطتها الاختبارات المحلية المذكورة فقط.
+
+
+## R21.93 — إصلاح سبب عدم ظهور نموذج ربط المزود
+
+**السبب:** بعض أزرار التنقل كانت تستدعي `openPane('providers', ...)` لفتح تبويب قديم يحتوي تعليمات فقط، بدلاً من استدعاء لوحة الربط المستقلة التي تنشئ نموذج حقول API. لذلك لم تكن حقول اسم المزود والرابط والمفتاح تظهر عند استخدام المسار المعتاد من صفحة الخدمات.
+
+**الإصلاح:** أضيف موجّه موحّد للنقرات على تبويب «ربط المزودين»، وبطاقة «ربط مزودي الخدمات»، وعنصر القائمة الجانبية، لتفتح جميعها `SADA_R2189_PROVIDER_PANEL.open()`؛ وتُمرّر الشاشة إلى النموذج بعد فتحه. أُبقيت إجراءات الفحص والحفظ واستيراد الخدمات الحالية دون تغيير.
+
+**الاختبار:** `npm test` اكتمل برمز خروج 0 باستخدام Node.js 22.16.0 مع سماح الاختبار المحلي. اختبارات الاتصال الفعلي بمزود خارجي لم تُنفذ لعدم توفر مفتاح مزود حقيقي. يتطلب نشر Railway إصدار Node.js 22.23.0 أو أحدث ضمن الإصدار 22.
