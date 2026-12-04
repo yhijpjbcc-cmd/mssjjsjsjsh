@@ -5,7 +5,8 @@
 - SQLite هي قاعدة البيانات الوحيدة المستخدمة أثناء التشغيل، ولا تحتاج إلى تفعيل وضع خاص.
 - أي قيمة قديمة للمتغير `SADA_DATABASE_MODE` يتم تجاهلها؛ لا تضبطه في Railway.
 - مسار القاعدة: `${SADA_DATA_DIR}/database/sadairaq.sqlite`.
-- عند استخدام Railway اضبط `SADA_DATA_DIR=/data` واربط Volume دائمًا على `/data`.
+- يمكن للخادم الإقلاع حتى بدون Volume؛ عند غيابه يستخدم SQLite محلية مؤقتة ويصدر تحذيراً بدلاً من الانهيار. هذا الوضع ليس مناسباً لبيانات الإنتاج.
+- لحفظ البيانات بعد إعادة النشر: اربط Railway Volume على `/data` واضبط `SADA_DATA_DIR=/data`.
 - احتفظ بنسخة واحدة فقط من الخدمة (Replica واحدة) عند استخدام SQLite على Volume محلي.
 - ملفات Firebase التاريخية محفوظة في `database/backup/legacy-firebase/` للرجوع اليدوي فقط؛ لا تُحمّل ولا تتصل بها الخدمة.
 - لا تضف مفاتيح Firebase أو Service Account إلى Railway. لا يوجد Firebase SDK أو Firebase Admin أو FCM في مسار التشغيل.
@@ -54,7 +55,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204`
 
 
 ## إصلاح النشر R21.87
@@ -63,3 +64,10 @@ Build ID:
 - مجلد `database/` مخصص لملفات قاعدة البيانات والمخطط والنسخ الاحتياطية فقط؛ لم يعد مطلوباً رفع ملفات JavaScript متداخلة منه حتى ينجح البناء.
 - تم تثبيت Node.js على `22.23.0` عبر `engines.node` و`.node-version` و`.nvmrc` و`mise.toml` لتوحيد بيئة Railpack.
 - لم تتغير أوامر Railway: `npm run build` ثم `npm start`، ولا تغيّرت وظائف الموقع أو نظام SQLite.
+
+## إصلاح إقلاع Railway R21.88
+
+- لم يعد غياب Volume سبباً لإيقاف الخادم أو فشل `/healthz`.
+- عند عدم وجود Volume، يبدأ الموقع باستخدام `data/database/sadairaq.sqlite` داخل بيئة الإصدار، مع تحذير بأن البيانات قد تضيع عند استبدال الحاوية.
+- لا تستعد قاعدة الإنتاج ولا تعتمد على حسابات/طلبات جديدة قبل ربط Volume دائم على `/data` وضبط `SADA_DATA_DIR=/data`.
+- أوامر Railway لم تتغير: `npm run build` ثم `npm start`.

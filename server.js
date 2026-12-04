@@ -328,7 +328,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -3877,7 +3877,16 @@ if(LOCAL_DATABASE_PRIMARY&&DATABASE_RESTORE_FILE&&!fs.existsSync(LOCAL_DATABASE_
   }catch(error){throw new Error('فشلت الاستعادة التلقائية للنسخة المشفرة؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}
 }
 if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && !DATA_IS_EXTERNAL){
-  throw new Error('LOCAL_DATABASE_PRIMARY requires a persistent Railway Volume. Mount it at /data and set SADA_DATA_DIR=/data before switching the primary database.');
+  // A Railway Volume is strongly recommended for durable SQLite storage, but its
+  // absence must never crash the web process or fail Railway's health check.
+  // Keep the app bootable on the release-local data directory and make the
+  // durability limitation explicit; database restore remains guarded until a
+  // persistent mount is configured.
+  console.warn('[SQLITE_VOLATILE_STORAGE_WARNING] '+JSON.stringify({
+    storageMode:'release-local',
+    databaseFile:LOCAL_DATABASE_FILE,
+    warning:'No persistent Railway Volume detected. The service will start with release-local SQLite, but data can be lost when Railway replaces the container. Mount a Volume at /data and set SADA_DATA_DIR=/data for durable storage.'
+  }));
 }
 if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && Number(process.env.RAILWAY_REPLICAS||1)>1){
   throw new Error('SQLite primary is configured for one Railway replica only. Set the service replica count to 1; use a managed PostgreSQL database for horizontal multi-replica deployments.');
@@ -12753,7 +12762,7 @@ const server=http.createServer(async (req,res)=>{
     const u=new URL(req.url,`http://${req.headers.host||'localhost'}`);
     if(u.pathname==='/healthz'&&req.method==='GET'){
       const mem=process.memoryUsage();
-      return json(res,200,{ok:true,status:'ready',version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:ORDER_CACHE.status().ready,persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,databaseMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',localDatabase:LOCAL_DB?.status?.()||null,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},checkedAt:nowISO()});
+      return json(res,200,{ok:true,status:'ready',version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:ORDER_CACHE.status().ready,persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,storageMode:DATA_IS_EXTERNAL?'persistent-volume':'release-local',storageWarning:DATA_IS_EXTERNAL?'':'SQLite is running on release-local storage; mount a Railway Volume at /data and set SADA_DATA_DIR=/data to preserve data across redeploys.',databaseMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',localDatabase:LOCAL_DB?.status?.()||null,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},checkedAt:nowISO()});
     }
     res._acceptEncoding=String(req.headers['accept-encoding']||'');
     // Never compress authentication/session or Telegram secret-management responses.
