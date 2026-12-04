@@ -342,7 +342,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -7939,6 +7939,78 @@ function startDatabaseBotPolling(){
   return true;
 }
 function stopDatabaseBotPolling(){try{DATABASE_BOT_POLLER?.stop();}catch(_){}}
+function databaseSummaryRows(value){
+  if(Array.isArray(value))return value.filter(row=>row&&typeof row==='object'&&!Array.isArray(row));
+  if(value&&typeof value==='object')return Object.entries(value).filter(([,row])=>row&&typeof row==='object'&&!Array.isArray(row)).map(([,row])=>row);
+  return [];
+}
+function databaseSummaryCount(value){
+  if(Array.isArray(value))return value.length;
+  return value&&typeof value==='object'?Object.keys(value).length:0;
+}
+function databaseSummaryNumber(value){const n=Number(value);return Number.isFinite(n)&&n>0?n:0;}
+function buildDatabaseBackupSummary(){
+  const get=(path,fallback={})=>{try{const value=LOCAL_DB?.get(path);return value===null||value===undefined?fallback:value;}catch(_){return fallback;}};
+  const users=get('users',{}),ordersRoot=get('orders',{}),services=get('services',{}),categories=get('categoryMeta',{}),providerServices=get('providerServices',{});
+  const freeServices=get('adminFreeServices',{}),manualServices=get('manualServices',{}),freeGroups=get('adminFreeServiceGroups',{});
+  const payments=get('payments',[]),balanceLedger=get('balanceLedger',[]),discountLedger=get('discountLedger',[]),refunds=get('refunds',[]);
+  const notifications=get('notifications',[]),userNotifications=get('userNotifications',{}),apiKeys=get('apiKeys',{}),apiServices=get('apiServices',[]);
+  const googleAccounts=get('googleAccounts',{}),emailChallenges=get('emailChallenges',{}),chats=get('chats',{}),apiRefills=get('apiRefills',[]),earnRequests=get('earnRequests',[]),priceChanges=get('pricing/changes',[]),providerFailures=get('providerFailures',[]);
+  const userRows=databaseSummaryRows(users),orderRows=databaseSummaryRows(ordersRoot).filter(row=>row.event!==true);
+  const completedStates=new Set(['completed','complete','success','successful','done','finished']);
+  const activeStates=new Set(['pending','processing','in_progress','in progress','queued','awaiting']);
+  let walletBalanceIQD=0,freePoints=0,usersWithPhone=0,transferCount=0;
+  for(const user of userRows){
+    walletBalanceIQD+=databaseSummaryNumber(user.balance??user.balanceIQD);
+    freePoints+=databaseSummaryNumber(user.freePoints??user.free_points);
+    if(String(user.phone||user.phoneNumber||user.phone_number||user.mobile||'').trim())usersWithPhone++;
+    const transferIds=user.asiacellTransferIds&&typeof user.asiacellTransferIds==='object'?user.asiacellTransferIds:{};
+    transferCount+=Object.keys(transferIds).length;
+  }
+  const paymentRows=databaseSummaryRows(payments);
+  const explicitTransfers=paymentRows.filter(row=>/transfer|تحويل|asiacell|اثير|زين/i.test([row.type,row.method,row.provider,row.source,row.methodName].join(' '))).length;
+  transferCount=Math.max(transferCount,explicitTransfers);
+  const nestedNotificationCount=Object.values(userNotifications&&typeof userNotifications==='object'?userNotifications:{}).reduce((sum,value)=>sum+databaseSummaryCount(value),0);
+  const providers=providerStore(),providerCount=Object.keys(providers.providers||{}).length;
+  const serviceCount=databaseSummaryCount(services),providerServiceCount=databaseSummaryCount(providerServices);
+  const categoryCount=databaseSummaryCount(categories);
+  const summary={
+    users:userRows.length,
+    usersWithPhone,
+    accountsWithPasswordRecord:userRows.filter(user=>!!(user.passwordHash||user.password_hash||user.passwordDigest||user.password_digest||user.password)).length,
+    googleAccounts:databaseSummaryCount(googleAccounts),
+    emailChallenges:databaseSummaryCount(emailChallenges),
+    supportConversations:databaseSummaryCount(chats),
+    orders:orderRows.length,
+    completedOrders:orderRows.filter(row=>completedStates.has(String(row.status||row.providerStatus||row.state||'').toLowerCase())).length,
+    activeOrders:orderRows.filter(row=>activeStates.has(String(row.status||row.providerStatus||row.state||'').toLowerCase())).length,
+    walletBalanceIQD:Number(walletBalanceIQD.toFixed(4)),
+    freePoints:Number(freePoints.toFixed(2)),
+    transfers:transferCount,
+    transactions:databaseSummaryCount(balanceLedger)+databaseSummaryCount(discountLedger),
+    payments:databaseSummaryCount(payments),
+    refunds:databaseSummaryCount(refunds),
+    earnRequests:databaseSummaryCount(earnRequests),
+    apiRefills:databaseSummaryCount(apiRefills),
+    priceChanges:databaseSummaryCount(priceChanges),
+    providerFailures:databaseSummaryCount(providerFailures),
+    notifications:databaseSummaryCount(notifications)+nestedNotificationCount,
+    services:serviceCount,
+    providerServices:providerServiceCount,
+    freeServices:databaseSummaryCount(freeServices),
+    manualServices:databaseSummaryCount(manualServices),
+    categories:categoryCount,
+    freeServiceGroups:databaseSummaryCount(freeGroups),
+    providers:providerCount,
+    activeProviders:(providers.activeProviders||[]).length,
+    apiKeys:databaseSummaryCount(apiKeys),
+    apiServices:databaseSummaryCount(apiServices),
+    databaseNodes:Number(LOCAL_DB?.status?.().nodeCount||0),
+    applicationRoots:LOCAL_PRIMARY_PERSISTENT_FILE_NAMES.size,
+    generatedAt:nowISO()
+  };
+  return summary;
+}
 async function createDatabaseBackupAndSend(meta={}){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite غير مهيأة.');
   const bot=databaseBackupBotConfig();
@@ -7951,46 +8023,71 @@ async function createDatabaseBackupAndSend(meta={}){
   let archive=null;
   try{
     LOCAL_DB.backupTo(snapshot);
-    archive=makeEncryptedArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),backupKey,singleSourceCatalog:LOCAL_DATABASE_PRIMARY});
+    const databaseSummary=buildDatabaseBackupSummary();
+    archive=makeEncryptedArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),databaseSummary,backupKey,singleSourceCatalog:LOCAL_DATABASE_PRIMARY});
     if(archive.buffer.length>45*1024*1024)throw new Error('حجم النسخة المشفرة تجاوز 45 ميغابايت؛ يلزم تقليل ملفات الوسائط أو استخدام قناة نقل مخصصة قبل الإرسال.');
     const apiBase=String(process.env.TELEGRAM_API_BASE||'https://api.telegram.org').replace(/\/+$/,'');
     const fd=new FormData();fd.append('chat_id',chatId);fd.append('document',new Blob([archive.buffer],{type:'application/octet-stream'}),archive.filename);
-    const sync=meta.sync||{};const deploymentBackup=meta.reason==='predeploy';const targetBuildId=String(meta.targetBuildId||'').slice(-90);const caption=((deploymentBackup?'🛡️ نسخة ما قبل تحديث Railway — صدى العراق 4.0\n':'نسخة احتياطية مشفرة — صدى العراق 4.0\n')+
+    const sync=meta.sync||{};const deploymentBackup=meta.reason==='predeploy';const targetBuildId=String(meta.targetBuildId||'').slice(-90);const fmt=n=>Number(n||0).toLocaleString('en-US');
+    const caption=((deploymentBackup?'🛡️ نسخة ما قبل تحديث Railway — صدى العراق 4.0\n':'نسخة احتياطية مشفرة — صدى العراق 4.0\n')+
       'الإصدار الجاري: '+BUILD_ID.slice(-70)+'\n'+(deploymentBackup?'الإصدار الجديد المطلوب: '+(targetBuildId||'غير محدد')+'\n':'')+
-      'الخدمات المتزامنة: '+Number(sync.updated||0)+' | الأسعار: '+Number(sync.pricesChanged||0)+' | الأقسام: '+Number(sync.categoriesUpdated||0)+'\n'+
-      'الخدمات الجديدة بانتظار موافقة الإدارة: '+Number(sync.newServicesRequireApproval||0)+'\n'+
-      'الملف مشفر؛ مفتاح الاستعادة محفوظ بشكل مشفر ضمن إعدادات قاعدة البيانات على مساحة الخادم الدائمة.').slice(0,1000);
+      'ملخص قاعدة SQLite الفعلي: المستخدمون '+fmt(databaseSummary.users)+' (أرقام هاتف '+fmt(databaseSummary.usersWithPhone)+') | حسابات محلية بكلمة مرور محفوظة '+fmt(databaseSummary.accountsWithPasswordRecord)+' | حسابات Google '+fmt(databaseSummary.googleAccounts)+'\n'+
+      'الطلبات '+fmt(databaseSummary.orders)+' | طلبات المكافآت '+fmt(databaseSummary.earnRequests)+' | محادثات الدعم '+fmt(databaseSummary.supportConversations)+'\n'+
+      'الأرصدة '+fmt(databaseSummary.walletBalanceIQD)+' د.ع | النقاط المجانية '+fmt(databaseSummary.freePoints)+' | التحويلات '+fmt(databaseSummary.transfers)+'\n'+
+      'الإشعارات '+fmt(databaseSummary.notifications)+' | الخدمات المعتمدة '+fmt(databaseSummary.services)+' | خدمات المزودين '+fmt(databaseSummary.providerServices)+'\n'+
+      'الأقسام '+fmt(databaseSummary.categories)+' | المزودون '+fmt(databaseSummary.providers)+' (نشط '+fmt(databaseSummary.activeProviders)+') | سجل الحركات '+fmt(databaseSummary.transactions)+'\n'+
+      'ملف قاعدة SQLite وجميع جذور البيانات المدرجة في الأرشيف مشفرة.').slice(0,1000);
     fd.append('caption',caption);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
     let response;
     try{response=await fetch(`${apiBase}/bot${token}/sendDocument`,{method:'POST',body:fd,signal:controller.signal});}
     finally{clearTimeout(timer);}
     const text=await response.text();let result={};try{result=text?JSON.parse(text):{}}catch(_){result={description:text};}
-    if(!response.ok||result.ok!==true)throw new Error('Telegram رفض ملف النسخة الاحتياطية: '+String(result.description||response.status).slice(0,180));
-    const report={ok:true,createdAt:nowISO(),filename:archive.filename,encryptedBytes:archive.encryptedBytes,zipBytes:archive.zipBytes,fileCount:archive.fileCount,telegramMessageId:result.result?.message_id||null,database:LOCAL_DB.status(),sync:{updated:Number(sync.updated||0),pricesChanged:Number(sync.pricesChanged||0),categoriesUpdated:Number(sync.categoriesUpdated||0),newServicesRequireApproval:Number(sync.newServicesRequireApproval||0)}};
+    const telegramMessageId=result.result?.message_id||null;
+    const telegramFileId=result.result?.document?.file_id||null;
+    if(!response.ok||result.ok!==true||!telegramMessageId||!telegramFileId)throw new Error('لم يؤكد Telegram استلام ملف النسخة كوثيقة فعلية: '+String(result.description||response.status||'لا يوجد document.file_id أو message_id').slice(0,180));
+    const report={ok:true,createdAt:nowISO(),reason:String(meta.reason||'manual'),filename:archive.filename,encryptedBytes:archive.encryptedBytes,zipBytes:archive.zipBytes,fileCount:archive.fileCount,telegramMessageId,telegramFileId,database:LOCAL_DB.status(),summary:databaseSummary,sync:{updated:Number(sync.updated||0),pricesChanged:Number(sync.pricesChanged||0),categoriesUpdated:Number(sync.categoriesUpdated||0),newServicesRequireApproval:Number(sync.newServicesRequireApproval||0)}};
     writeJSON('database-backup-status.json',report);return report;
   }finally{try{fs.rmSync(snapshot,{force:true})}catch(_){}}
 }
 let DATABASE_AUTOMATION_RUNNING=false;
 let DATABASE_RESTORE_RUNNING=false;
 let DATABASE_DEPLOY_BACKUP_RUNNING=false;
+let DATABASE_AUTOMATION_TIMER=null;
+let DATABASE_AUTOMATION_FIRST_TIMER=null;
+let DATABASE_AUTOMATION_STARTED_AT=null;
+let DATABASE_AUTOMATION_NEXT_AT=null;
+const DATABASE_AUTOMATION_INTERVAL_MS=10*60*1000;
 async function runDatabaseAutomationCycle(){
   if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING||DATABASE_DEPLOY_BACKUP_RUNNING||SHUTDOWN_STARTED)return {ok:false,busy:true};
   if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {ok:false,skipped:true,reason:'local-primary-not-enabled'};
   if(!LOCAL_DB.status().nodeCount)return {ok:false,skipped:true,reason:'database-not-imported'};
   DATABASE_AUTOMATION_RUNNING=true;
-  const pricing=localGlobalPricing();
-  const sync=pricing.lastResult||{};
   try{
-    try{return await createDatabaseBackupAndSend({sync});}
-    catch(error){const failed={ok:false,createdAt:nowISO(),sync:{updated:Number(sync.updated||0),pricesChanged:Number(sync.pricesChanged||0),categoriesUpdated:Number(sync.categoriesUpdated||0)},error:String(error.message||error).slice(0,240)};writeJSON('database-backup-status.json',failed);console.error('[DATABASE_BACKUP_FAILED]',failed.error);return failed;}
+    try{return await createDatabaseBackupAndSend({reason:'scheduled'});}
+    catch(error){const failed={ok:false,createdAt:nowISO(),reason:'scheduled',summary:buildDatabaseBackupSummary(),error:String(error.message||error).slice(0,240)};writeJSON('database-backup-status.json',failed);console.error('[DATABASE_BACKUP_FAILED]',failed.error);return failed;}
   }finally{DATABASE_AUTOMATION_RUNNING=false;}
 }
 function startDatabaseAutomationScheduler(){
-  if(!LOCAL_DATABASE_PRIMARY||process.env.SADA_NETLIFY_FUNCTION==='true'||process.env.NODE_ENV==='test')return;
-  const interval=Math.max(10*60*1000,Math.min(60*60*1000,Number(process.env.SADA_DATABASE_BACKUP_INTERVAL_MS)||10*60*1000));
-  const timer=setInterval(()=>runDatabaseAutomationCycle().catch(e=>console.error('[DATABASE_AUTOMATION_ERROR]',String(e.message||e).slice(0,180))),interval);timer.unref?.();
-  const first=setTimeout(()=>runDatabaseAutomationCycle().catch(e=>console.error('[DATABASE_AUTOMATION_FIRST_RUN_ERROR]',String(e.message||e).slice(0,180))),45000);first.unref?.();
+  if(!LOCAL_DATABASE_PRIMARY||process.env.SADA_NETLIFY_FUNCTION==='true'||process.env.NODE_ENV==='test')return false;
+  if(DATABASE_AUTOMATION_TIMER)return true;
+  const interval=DATABASE_AUTOMATION_INTERVAL_MS;
+  DATABASE_AUTOMATION_STARTED_AT=nowISO();DATABASE_AUTOMATION_NEXT_AT=new Date(Date.now()+45000).toISOString();
+  DATABASE_AUTOMATION_FIRST_TIMER=setTimeout(async()=>{
+    DATABASE_AUTOMATION_FIRST_TIMER=null;
+    try{const result=await runDatabaseAutomationCycle();if(result?.ok)console.info('[DATABASE_BACKUP_FIRST_OK]',JSON.stringify({filename:result.filename,telegramMessageId:result.telegramMessageId}));else if(result?.error)console.error('[DATABASE_BACKUP_FIRST_FAILED]',String(result.error).slice(0,180));}
+    catch(error){console.error('[DATABASE_AUTOMATION_FIRST_RUN_ERROR]',String(error.message||error).slice(0,180));}
+    finally{DATABASE_AUTOMATION_NEXT_AT=new Date(Date.now()+interval).toISOString();}
+  },45000);
+  DATABASE_AUTOMATION_FIRST_TIMER.unref?.();
+  DATABASE_AUTOMATION_TIMER=setInterval(async()=>{
+    DATABASE_AUTOMATION_NEXT_AT=new Date(Date.now()+interval).toISOString();
+    try{const result=await runDatabaseAutomationCycle();if(result?.ok)console.info('[DATABASE_BACKUP_SCHEDULED_OK]',JSON.stringify({filename:result.filename,telegramMessageId:result.telegramMessageId,createdAt:result.createdAt}));else if(result?.error)console.error('[DATABASE_BACKUP_SCHEDULED_FAILED]',String(result.error).slice(0,180));}
+    catch(error){console.error('[DATABASE_AUTOMATION_ERROR]',String(error.message||error).slice(0,180));}
+  },interval);
+  DATABASE_AUTOMATION_TIMER.unref?.();
+  console.info('[DATABASE_BACKUP_SCHEDULER_STARTED]',JSON.stringify({intervalMinutes:10,firstBackupAfterSeconds:45,telegramConfigured:!!databaseBackupBotConfig().token,chatLinked:!!databaseBackupBotConfig().chatId}));
+  return true;
 }
 function mirrorImportedDatabaseRoots(root){
   const obj=(v)=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
@@ -8026,8 +8123,8 @@ async function routeAPI(req,res,urlObj){
     DATABASE_DEPLOY_BACKUP_RUNNING=true;
     try{
       const backup=await createDatabaseBackupAndSend({reason:'predeploy',targetBuildId:String(body.targetBuildId||'')});
-      if(backup?.ok!==true||!backup?.telegramMessageId||!backup?.filename)throw new Error('لم يؤكد Telegram استلام ملف النسخة الاحتياطية.');
-      return json(res,200,{ok:true,backup:{filename:backup.filename,createdAt:backup.createdAt,telegramMessageId:backup.telegramMessageId,encryptedBytes:backup.encryptedBytes,zipBytes:backup.zipBytes},previousBuildId:BUILD_ID,targetBuildId:String(body.targetBuildId||'')});
+      if(backup?.ok!==true||!backup?.telegramMessageId||!backup?.telegramFileId||!backup?.filename)throw new Error('لم يؤكد Telegram استلام ملف النسخة الاحتياطية كوثيقة فعلية.');
+      return json(res,200,{ok:true,backup:{filename:backup.filename,createdAt:backup.createdAt,telegramMessageId:backup.telegramMessageId,telegramFileId:backup.telegramFileId,encryptedBytes:backup.encryptedBytes,zipBytes:backup.zipBytes},previousBuildId:BUILD_ID,targetBuildId:String(body.targetBuildId||'')});
     }catch(error){
       const message=String(error?.message||error).slice(0,220);
       console.error('[PREDEPLOY_DATABASE_BACKUP_FAILED]',message);
@@ -8054,7 +8151,7 @@ async function routeAPI(req,res,urlObj){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const dbStatus=LOCAL_DB?.status?.()||{ready:false};const last=readJSON('database-backup-status.json',{});const bot=databaseBackupBotConfig();
     const pricing=localGlobalPricing();
-    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,persistentVolume:DATA_IS_PERSISTENT,dataDirectory:DATA,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,storedToken:bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null}});
+    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:buildDatabaseBackupSummary(),persistentVolume:DATA_IS_PERSISTENT,dataDirectory:DATA,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,storedToken:bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null}});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -11549,9 +11646,9 @@ async function routeAPI(req,res,urlObj){
     try{const fbResult=await firebaseGetUserOrders(uname,6500);const fbOrders=fbResult.data;if(fbOrders&&typeof fbOrders==='object'){for(const [key,o] of collectionEntries(fbOrders)){if(!o||typeof o!=='object'||o.event||ownerOf(o)!==usernameNorm)continue;addSummaryOrder(o,key);}if(!LOCAL_DATABASE_PRIMARY)ordersSource=fbResult.source==='firebase-index-fallback'?'hosting-file+firebase-index-fallback':'hosting-file+firebase';}}catch(e){ordersReadWarning=(LOCAL_DATABASE_PRIMARY?'تعذر قراءة طلبات المستخدم من SQLite المحلية.':'تعذر قراءة بعض الطلبات من SQLite؛ الإحصائيات قد لا تتضمن السجلات البعيدة.');console.warn('user summary order source unavailable:',String(e.message||e).slice(0,100))}
     const orders=[...orderMap.values()];const spentIQD=orders.reduce((a,o)=>a+Math.max(0,Number(o.totalIQD||((Number(o.amountUsd)||0)*FIXED_RATE))||0),0);
     const refs=readJSON('refunds.json',[]).filter(x=>String(x.user||'')===uname);let refundedIQD=refs.reduce((a,r)=>a+Math.max(0,Number(r.amountIQD||0)),0);const remoteUser=await remoteUserPromise;if(remoteUser?.sadaRefunds&&typeof remoteUser.sadaRefunds==='object'){const remoteRefunded=Object.values(remoteUser.sadaRefunds).reduce((a,r)=>a+Math.max(0,Number(r?.totalIQD||0)),0);refundedIQD=Math.max(refundedIQD,remoteRefunded)}
-    const er=readJSON('earn_requests.json',[]).filter(x=>String(x.user||'')===uname&&x.status==='approved');const rewardsUSD=Math.max(Number(remoteUser?.sadaEarnTotalUSD||0),er.reduce((a,r)=>a+Math.max(0,Number(r.rewardUSD||0)),0));const localBalance=localProfile.balance;const balanceIQD=Number(remoteUser?.balance??localBalance??s.balance??0);const email=String(remoteUser?.email||remoteUser?.mail||localProfile.email||'');const verifiedRaw=remoteUser?.emailVerified??localProfile.emailVerified;const emailVerified=verifiedRaw===true||String(verifiedRaw||'').toLowerCase()==='true';const requiredRaw=remoteUser?.emailVerificationRequired??localProfile.emailVerificationRequired;const emailVerificationRequired=requiredRaw!==false;const profile={username:uname,name:String(remoteUser?.name||remoteUser?.fullName||localProfile.name||localProfile.fullName||uname),email,emailVerified,emailVerificationRequired,phone:String(remoteUser?.phone||localProfile.phone||''),joined:String(remoteUser?.joined||remoteUser?.createdAt||localProfile.joined||localProfile.createdAt||''),createdAt:String(remoteUser?.createdAt||localProfile.createdAt||localProfile.joined||''),lastLoginAt:String(remoteUser?.lastLoginAt||localProfile.lastLoginAt||''),level:String(remoteUser?.level||localProfile.level||'مبتدئ')};
+    const er=readJSON('earn_requests.json',[]).filter(x=>String(x.user||'')===uname&&x.status==='approved');const rewardsUSD=Math.max(Number(remoteUser?.sadaEarnTotalUSD||0),er.reduce((a,r)=>a+Math.max(0,Number(r.rewardUSD||0)),0));const localBalance=localProfile.balance;const balanceIQD=Number(remoteUser?.balance??localBalance??s.balance??0);const email=String(remoteUser?.email||remoteUser?.mail||localProfile.email||'');const verifiedRaw=remoteUser?.emailVerified??localProfile.emailVerified;const emailVerified=verifiedRaw===true||String(verifiedRaw||'').toLowerCase()==='true';const requiredRaw=remoteUser?.emailVerificationRequired??localProfile.emailVerificationRequired;const emailVerificationRequired=requiredRaw!==false;const freePoints=Math.max(0,Number(remoteUser?.freePoints??remoteUser?.free_points??localProfile.freePoints??localProfile.free_points??0)||0);const transferIds=remoteUser?.asiacellTransferIds&&typeof remoteUser.asiacellTransferIds==='object'?remoteUser.asiacellTransferIds:(localProfile.asiacellTransferIds&&typeof localProfile.asiacellTransferIds==='object'?localProfile.asiacellTransferIds:{});const userBalanceMovements=readJSON('balance_ledger.json',[]).filter(row=>ownerOf(row)===usernameNorm);const servicesUsed=new Set(orders.map(order=>String(order.siteServiceId||order.catalogServiceId||order.serviceId||order.service||order.serviceName||'').trim()).filter(Boolean)).size;const profile={username:uname,name:String(remoteUser?.name||remoteUser?.fullName||remoteUser?.displayName||localProfile.name||localProfile.fullName||uname),email,emailVerified,emailVerificationRequired,phone:String(remoteUser?.phone||remoteUser?.phoneNumber||remoteUser?.mobile||remoteUser?.phone_number||localProfile.phone||localProfile.phoneNumber||localProfile.mobile||localProfile.phone_number||''),joined:String(remoteUser?.joined||remoteUser?.registeredAt||remoteUser?.createdAt||localProfile.joined||localProfile.registeredAt||localProfile.createdAt||''),createdAt:String(remoteUser?.createdAt||remoteUser?.registeredAt||localProfile.createdAt||localProfile.registeredAt||localProfile.joined||''),lastLoginAt:String(remoteUser?.lastLoginAt||remoteUser?.lastLogin||remoteUser?.last_login||localProfile.lastLoginAt||localProfile.lastLogin||localProfile.last_login||''),level:String(remoteUser?.level||localProfile.level||'مبتدئ'),freePoints};
     const completedStates=new Set(['completed','complete','success','successful','done','finished']);const activeStates=new Set(['pending','processing','in_progress','in progress','queued','awaiting']);const completedOrders=orders.filter(o=>completedStates.has(String(o.status||'').toLowerCase())).length;const activeOrders=orders.filter(o=>activeStates.has(String(o.status||'').toLowerCase())).length;const lastOrderAt=orders.map(o=>o.createdAt).filter(Boolean).sort((a,b)=>(Date.parse(b)||0)-(Date.parse(a)||0))[0]||'';
-    return json(res,200,{ok:true,profile,orders:orders.length,completedOrders,activeOrders,lastOrderAt,spentIQD:Number(spentIQD.toFixed(4)),refundedIQD:Number(refundedIQD.toFixed(4)),rewardsUSD:Number(rewardsUSD.toFixed(6)),balanceIQD,currency:'IQD',ordersSource,warning:ordersReadWarning||undefined,checkedAt:nowISO()});
+    return json(res,200,{ok:true,profile,orders:orders.length,completedOrders,activeOrders,lastOrderAt,servicesUsed,transfers:Object.keys(transferIds).length,balanceMovements:userBalanceMovements.length,spentIQD:Number(spentIQD.toFixed(4)),refundedIQD:Number(refundedIQD.toFixed(4)),rewardsUSD:Number(rewardsUSD.toFixed(6)),balanceIQD,currency:'IQD',ordersSource,warning:ordersReadWarning||undefined,checkedAt:nowISO()});
   }
   if(p==='/api/earn/requests' && req.method==='GET'){
     const s=session(req);if(!s||s.role!=='user')return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});const rows=readJSON('earn_requests.json',[]).filter(x=>String(x.user||'')===String(s.username));let remote=[];try{const v=await firebaseGetJson('earnRequestsByUser/'+firebaseSafeKey(s.username),4000);if(v&&typeof v==='object')remote=(Array.isArray(v)?v:Object.values(v)).filter(x=>x&&typeof x==='object')}catch(_){}const m=new Map();for(const r of [...remote,...rows])if(r.id)m.set(String(r.id),{...m.get(String(r.id)),...r});return json(res,200,{ok:true,requests:[...m.values()].sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)).slice(0,100),maxRewardUSD:50});
@@ -12574,7 +12671,7 @@ try{const migrated=ORDER_CACHE.migrateLegacy(readJSON('orders.json',[]));if(migr
 purgeCatalogServiceSnapshots(); // Also purge snapshots copied from legacy release-local DATA by ensureData().
 ensureTelegramDefaults();
 // Startup must never move, hide, or delete service rows/categories. Imports require an explicit admin action.
-if(process.env.SADA_NETLIFY_FUNCTION!=='true'){startGlobalPriceSyncScheduler();startDatabaseAutomationScheduler();}
+if(process.env.SADA_NETLIFY_FUNCTION!=='true'){startGlobalPriceSyncScheduler();}
 let ADMIN_DASHBOARD_CACHE={at:0,value:null,promise:null};
 function invalidatePersistedAdminDashboardSnapshot(){
   try{const state=readJSON('stats_state.json',{});if(state&&Object.prototype.hasOwnProperty.call(state,'dashboardSnapshot')){delete state.dashboardSnapshot;writeJSON('stats_state.json',state);}}
@@ -12897,6 +12994,7 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
 }else server.listen(PORT,'0.0.0.0',()=>{
   console.log(`${APP_NAME} v${APP_VERSION} build ${BUILD_ID} running on port ${PORT}`);
   if(databaseBackupBotConfig().token)startDatabaseBotPolling();
+  startDatabaseAutomationScheduler();
   // Warm the authoritative catalog after listen. SQLite-primary never performs SQLite hydration.
   setTimeout(()=>{ensureLocalServiceCatalogSeeded().then(async result=>{console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'SQLite catalog ready:',JSON.stringify({services:result.count,source:result.source}));try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_ADMIN_FREE_SERVICES_READY]':'SQLite admin-funded free services ready:',Object.keys(adminFreeServiceObject(free)).length)}catch(error){console.warn('Admin-funded free services hydration deferred:',String(error.message||error).slice(0,180))}}).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},250);
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)

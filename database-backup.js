@@ -96,7 +96,7 @@ function collectDataFiles(dataDir, options = {}) {
   if (fs.existsSync(dataDir)) walk(dataDir, '');
   return files;
 }
-function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, backupKey, singleSourceCatalog = false }) {
+function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, backupKey, singleSourceCatalog = false }) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   const manifest = {
@@ -105,6 +105,7 @@ function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseSt
     createdAt: now.toISOString(),
     buildId: String(buildId || ''),
     database: databaseStatus || {},
+    summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
     contents: ['database/sadairaq.sqlite', 'data/*'],
     excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
@@ -120,12 +121,16 @@ function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseSt
   return { buffer: encrypted, filename: `SadaIraq_Database_${stamp}.zip.enc`, zipBytes: zip.length, encryptedBytes: encrypted.length, fileCount: entries.length, manifest };
 }
 async function runPredeployBackup(){
-  const configuredBase=String(process.env.SADA_PREDEPLOY_BACKUP_URL||'').trim();
+  let configuredBase=String(process.env.SADA_PREDEPLOY_BACKUP_URL||'').trim();
+  const publicDomain=String(process.env.RAILWAY_PUBLIC_DOMAIN||'').trim();
+  const privateDomain=String(process.env.RAILWAY_PRIVATE_DOMAIN||'').trim();
+  if(!configuredBase&&publicDomain)configuredBase=/^https?:\/\//i.test(publicDomain)?publicDomain:'https://'+publicDomain;
+  if(!configuredBase&&privateDomain)configuredBase='http://'+privateDomain+':'+String(process.env.PORT||3000);
   const secret=String(process.env.SADA_PREDEPLOY_BACKUP_SECRET||'').trim();
-  if(!configuredBase)throw new Error('اضبط SADA_PREDEPLOY_BACKUP_URL بعنوان الموقع الحالي في Railway.');
-  if(secret.length<32)throw new Error('اضبط SADA_PREDEPLOY_BACKUP_SECRET بطول 32 حرفاً على الأقل في Railway.');
+  if(!configuredBase)throw new Error('تعذر تحديد عنوان الخدمة القديمة تلقائياً. اضبط SADA_PREDEPLOY_BACKUP_URL أو تأكد من وجود RAILWAY_PUBLIC_DOMAIN.');
+  if(secret.length<32)throw new Error('قبل أول نشر، أضف SADA_PREDEPLOY_BACKUP_SECRET في Railway بقيمة عشوائية لا تقل عن 32 حرفاً.');
   let base;
-  try{base=new URL(configuredBase);}catch(_){throw new Error('SADA_PREDEPLOY_BACKUP_URL ليس رابطاً صالحاً.');}
+  try{base=new URL(configuredBase);}catch(_){throw new Error('رابط النسخ الاحتياطي ليس رابطاً صالحاً.');}
   const privateRailwayHost=/\.railway\.internal$/i.test(base.hostname);
   const testLoopback=process.env.NODE_ENV==='test'&&['127.0.0.1','localhost'].includes(base.hostname);
   if(base.protocol!=='https:'&&!(base.protocol==='http:'&&(privateRailwayHost||testLoopback)))throw new Error('رابط النسخ يجب أن يستخدم HTTPS، أو نطاق Railway الداخلي عبر HTTP.');
@@ -137,10 +142,11 @@ async function runPredeployBackup(){
   try{
     const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','X-Sada-Predeploy-Secret':secret},body:JSON.stringify({targetBuildId:String(pkg.buildId||'')}),signal:controller.signal,redirect:'error'});
     const text=await response.text();let result={};try{result=text?JSON.parse(text):{}}catch(_){result={error:text.slice(0,180)}}
-    if(!response.ok||result.ok!==true||!result.backup?.filename||!result.backup?.telegramMessageId){throw new Error(result.error||('تعذر تأكيد النسخة قبل التحديث — HTTP '+response.status));}
+    if(!response.ok||result.ok!==true||!result.backup?.filename||!result.backup?.telegramMessageId||!result.backup?.telegramFileId){throw new Error(result.error||('تعذر تأكيد استلام ملف قاعدة البيانات الفعلي قبل التحديث — HTTP '+response.status));}
     process.stdout.write('[PREDEPLOY_BACKUP_OK] تم إرسال النسخة السابقة إلى Telegram قبل تفعيل الإصدار الجديد.\n');
     process.stdout.write('File: '+String(result.backup.filename)+'\n');
     process.stdout.write('Telegram message: '+String(result.backup.telegramMessageId)+'\n');
+    process.stdout.write('Telegram document: confirmed\n');
     process.stdout.write('Previous build: '+String(result.previousBuildId||'unknown')+'\n');
     process.stdout.write('Target build: '+String(result.targetBuildId||pkg.buildId||'unknown')+'\n');
     return result;
