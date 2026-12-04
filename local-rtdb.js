@@ -1,0 +1,253 @@
+'use strict';
+
+// Local, durable Realtime-Database-compatible JSON tree backed by SQLite.
+// This deliberately implements the subset used by Sada Iraq's current server/UI.
+const fs = require('node:fs');
+const path = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
+
+const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor']);
+const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const jsonClone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+
+function normalizePath(input) {
+  const raw = String(input ?? '').trim().replace(/^\/+|\/+$/g, '');
+  if (!raw) return '';
+  const parts = raw.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || FORBIDDEN.has(part) || /[.#$\[\]]/.test(part) || /[\u0000-\u001f\u007f]/.test(part))) {
+    throw new Error('مسار قاعدة البيانات المحلية غير صالح.');
+  }
+  return parts.join('/');
+}
+function parseType(type, value) {
+  if (type === 'object') return {};
+  if (type === 'array') return [];
+  if (type === 'null') return null;
+  try { return JSON.parse(value); } catch { return null; }
+}
+function compareValues(a, b) {
+  if (a === b) return 0;
+  if (a === null || a === undefined) return -1;
+  if (b === null || b === undefined) return 1;
+  if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : 1;
+  if (typeof a === 'boolean' || typeof b === 'boolean') return Number(a) - Number(b);
+  const aa = String(a), bb = String(b);
+  return aa < bb ? -1 : aa > bb ? 1 : 0;
+}
+function readChild(value, childPath) {
+  if (!childPath || childPath === '.') return value;
+  let cursor = value;
+  for (const part of String(childPath).split('/').filter(Boolean)) {
+    if (!cursor || typeof cursor !== 'object' || !own(cursor, part)) return null;
+    cursor = cursor[part];
+  }
+  return cursor === undefined ? null : cursor;
+}
+function parseQueryValue(value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+function createLocalRtdb(options = {}) {
+  const filename = path.resolve(String(options.filename || ''));
+  if (!filename || filename === path.parse(filename).root) throw new Error('مسار ملف قاعدة البيانات المحلية مطلوب.');
+  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(filename);
+  try { fs.chmodSync(filename, 0o600); } catch {}
+  db.exec('PRAGMA busy_timeout=8000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS rtdb_nodes (
+      path TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      value TEXT
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_rtdb_nodes_prefix ON rtdb_nodes(path);
+    CREATE TABLE IF NOT EXISTS rtdb_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    ) WITHOUT ROWID;
+    INSERT OR IGNORE INTO rtdb_meta(key,value) VALUES ('schemaVersion','1');
+    INSERT OR IGNORE INTO rtdb_meta(key,value) VALUES ('revision','0');
+    INSERT OR IGNORE INTO rtdb_meta(key,value) VALUES ('importedFromFirebase','false');
+  `);
+  const selectTree = db.prepare("SELECT path,kind,value FROM rtdb_nodes WHERE path=? OR substr(path,1,?)=? ORDER BY length(path),path");
+  const selectAll = db.prepare('SELECT path,kind,value FROM rtdb_nodes ORDER BY length(path),path');
+  const getRevisionStmt = db.prepare("SELECT value FROM rtdb_meta WHERE key='revision'");
+  const setRevisionStmt = db.prepare("UPDATE rtdb_meta SET value=? WHERE key='revision'");
+  const deleteTreeStmt = db.prepare('DELETE FROM rtdb_nodes WHERE path=? OR substr(path,1,?)=?');
+  const insertNodeStmt = db.prepare('INSERT INTO rtdb_nodes(path,kind,value) VALUES(?,?,?)');
+  const insertParentStmt = db.prepare("INSERT OR IGNORE INTO rtdb_nodes(path,kind,value) VALUES(?, 'object', NULL)");
+
+  function getRevision() { return Number(getRevisionStmt.get()?.value || 0); }
+  function bumpRevision() { setRevisionStmt.run(String(getRevision() + 1)); }
+  function flatten(value, basePath, insert = insertNodeStmt) {
+    if (value === undefined) return;
+    if (value === null) { insert.run(basePath, 'null', null); return; }
+    if (Array.isArray(value)) {
+      insert.run(basePath, 'array', null);
+      for (let i = 0; i < value.length; i++) {
+        if (value[i] !== undefined && value[i] !== null) flatten(value[i], basePath ? basePath + '/' + i : String(i), insert);
+      }
+      return;
+    }
+    if (value && typeof value === 'object') {
+      insert.run(basePath, 'object', null);
+      for (const [key, child] of Object.entries(value)) {
+        if (FORBIDDEN.has(key) || /[.#$\[\]/\u0000-\u001f\u007f]/.test(key)) throw new Error('وجدت قاعدة البيانات مفتاحاً غير صالح.');
+        if (child !== undefined && child !== null) flatten(child, basePath ? basePath + '/' + key : key, insert);
+      }
+      return;
+    }
+    insert.run(basePath, 'scalar', JSON.stringify(value));
+  }
+  function buildFromRows(rows, basePath) {
+    if (!rows.length) return null;
+    const byPath = new Map(rows.map(row => [String(row.path), row]));
+    const baseRow = byPath.get(basePath);
+    const root = baseRow ? parseType(baseRow.kind, baseRow.value) : {};
+    const resultByPath = new Map([[basePath, root]]);
+    for (const row of rows) {
+      const full = String(row.path);
+      if (full === basePath) continue;
+      const relative = basePath ? full.slice(basePath.length + 1) : full;
+      const parts = relative.split('/');
+      const leaf = parts.pop();
+      const parentPath = basePath ? basePath + (parts.length ? '/' + parts.join('/') : '') : parts.join('/');
+      const parent = resultByPath.get(parentPath);
+      if (!parent || typeof parent !== 'object') continue;
+      const value = parseType(row.kind, row.value);
+      if (Array.isArray(parent)) {
+        const index = Number(leaf);
+        if (Number.isInteger(index) && index >= 0 && index < 1_000_000) parent[index] = value;
+      } else {
+        parent[leaf] = value;
+      }
+      resultByPath.set(full, value);
+    }
+    return root;
+  }
+  function getWithin(pathname) {
+    const p = normalizePath(pathname);
+    const prefix = p ? p + '/' : '';
+    const rows = p ? selectTree.all(p, prefix.length, prefix) : selectAll.all();
+    return buildFromRows(rows, p);
+  }
+  function deleteWithin(pathname) {
+    const p = normalizePath(pathname);
+    const prefix = p ? p + '/' : '';
+    deleteTreeStmt.run(p, prefix.length, prefix);
+  }
+  function setWithin(pathname, value) {
+    const p = normalizePath(pathname);
+    deleteWithin(p);
+    if (value !== null && value !== undefined) {
+      const parts = p.split('/').filter(Boolean);
+      let parent = '';
+      for (const part of parts.slice(0, -1)) { parent = parent ? parent + '/' + part : part; insertParentStmt.run(parent); }
+      flatten(value, p);
+    }
+    bumpRevision();
+  }
+  function transaction(work) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
+  }
+  function get(pathname = '') { return getWithin(pathname); }
+  function set(pathname, value) { transaction(() => setWithin(pathname, value)); return value === undefined ? null : value; }
+  function remove(pathname = '') { transaction(() => setWithin(pathname, null)); return null; }
+  function patch(pathname = '', value = {}) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('بيانات التحديث المحلي يجب أن تكون كائناً.');
+    transaction(() => {
+      const root = normalizePath(pathname);
+      for (const [key, next] of Object.entries(value)) {
+        const target = normalizePath([root, key].filter(Boolean).join('/'));
+        setWithin(target, next);
+      }
+    });
+    return get(pathname);
+  }
+  function compareAndSet(pathname, expected, next) {
+    return transaction(() => {
+      const current = getWithin(pathname);
+      if (JSON.stringify(current) !== JSON.stringify(expected)) return { committed: false, value: current };
+      setWithin(pathname, next);
+      return { committed: true, value: next };
+    });
+  }
+  function runTransaction(pathname, mutator, maxRetries = 6) {
+    for (let attempt = 0; attempt < Math.max(1, Math.min(12, Number(maxRetries) || 6)); attempt++) {
+      const current = get(pathname);
+      const decision = mutator(current);
+      if (decision && typeof decision.then === 'function') throw new Error('دالة معاملة قاعدة البيانات يجب أن تكون متزامنة.');
+      if (!decision || decision.write === false) return { ok: true, changed: false, value: current, result: decision?.result || {} };
+      const out = compareAndSet(pathname, current, decision.value);
+      if (out.committed) return { ok: true, changed: true, value: out.value, result: decision.result || {} };
+    }
+    throw new Error('تعذر تثبيت التعديل بسبب تغيّر البيانات بالتزامن؛ أعد المحاولة.');
+  }
+  function query(pathname, query = {}) {
+    const root = get(pathname);
+    if (!root || typeof root !== 'object') return null;
+    let rows = Array.isArray(root) ? root.map((value, index) => [String(index), value]) : Object.entries(root);
+    const orderByChild = query.orderByChild || query.orderBy || '';
+    const orderBy = String(orderByChild).replace(/^\$|^"|"$/g, '');
+    const equalTo = query.equalTo !== undefined ? parseQueryValue(query.equalTo) : undefined;
+    const startAt = query.startAt !== undefined ? parseQueryValue(query.startAt) : undefined;
+    const endAt = query.endAt !== undefined ? parseQueryValue(query.endAt) : undefined;
+    if (equalTo !== undefined) rows = rows.filter(([key, value]) => compareValues(orderBy === '$key' ? key : orderBy === '$value' ? value : readChild(value, orderBy), equalTo) === 0);
+    if (startAt !== undefined) rows = rows.filter(([key, value]) => compareValues(orderBy === '$key' ? key : orderBy === '$value' ? value : readChild(value, orderBy), startAt) >= 0);
+    if (endAt !== undefined) rows = rows.filter(([key, value]) => compareValues(orderBy === '$key' ? key : orderBy === '$value' ? value : readChild(value, orderBy), endAt) <= 0);
+    rows.sort((a, b) => {
+      const av = orderBy === '$key' ? a[0] : orderBy === '$value' ? a[1] : readChild(a[1], orderBy);
+      const bv = orderBy === '$key' ? b[0] : orderBy === '$value' ? b[1] : readChild(b[1], orderBy);
+      return compareValues(av, bv) || compareValues(a[0], b[0]);
+    });
+    if (query.limitToFirst !== undefined) rows = rows.slice(0, Math.max(0, Number(query.limitToFirst) || 0));
+    if (query.limitToLast !== undefined) rows = rows.slice(-Math.max(0, Number(query.limitToLast) || 0));
+    const out = {};
+    for (const [key, value] of rows) out[key] = value;
+    return out;
+  }
+  function importRoot(root, options = {}) {
+    if (!root || typeof root !== 'object' || Array.isArray(root)) throw new Error('جذر قاعدة البيانات المستوردة غير صالح.');
+    const existing = Number(db.prepare('SELECT COUNT(*) AS n FROM rtdb_nodes').get()?.n || 0);
+    if (existing && options.replace !== true) throw new Error('قاعدة البيانات المحلية تحتوي بيانات بالفعل؛ أوقفنا الاستيراد حتى لا نستبدلها.');
+    transaction(() => {
+      deleteWithin('');
+      flatten(root, '');
+      bumpRevision();
+      db.prepare("UPDATE rtdb_meta SET value='true' WHERE key='importedFromFirebase'").run();
+      db.prepare("INSERT OR REPLACE INTO rtdb_meta(key,value) VALUES('importedAt',?)").run(new Date().toISOString());
+    });
+    return status();
+  }
+  function exportRoot() { return get('') || {}; }
+  function status() {
+    const count = Number(db.prepare('SELECT COUNT(*) AS n FROM rtdb_nodes').get()?.n || 0);
+    const top = db.prepare("SELECT path,kind FROM rtdb_nodes WHERE instr(path,'/')=0 AND path<>'' ORDER BY path").all();
+    const meta = Object.fromEntries(db.prepare('SELECT key,value FROM rtdb_meta').all().map(row => [row.key, row.value]));
+    let sizeBytes = 0; try { sizeBytes = fs.statSync(filename).size; } catch {}
+    return { ready: true, engine: 'sqlite', file: filename, schemaVersion: String(meta.schemaVersion || '1'), revision: Number(meta.revision || 0), importedFromFirebase: meta.importedFromFirebase === 'true', importedAt: meta.importedAt || null, nodeCount: count, topLevelNodes: top.map(row => row.path), sizeBytes };
+  }
+  function backupTo(targetPath) {
+    const target = path.resolve(String(targetPath || ''));
+    if (!target || target === filename) throw new Error('مسار نسخة قاعدة البيانات غير صالح.');
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    try { fs.rmSync(target, { force: true }); } catch {}
+    // VACUUM INTO creates a transactionally consistent standalone SQLite file (no WAL sidecars).
+    db.prepare('VACUUM INTO ?').run(target);
+    try { fs.chmodSync(target, 0o600); } catch {}
+    return target;
+  }
+  function close() { try { db.close(); } catch {} }
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, importRoot, exportRoot, status, backupTo, close, _db: db };
+}
+
+module.exports = { createLocalRtdb, normalizePath };

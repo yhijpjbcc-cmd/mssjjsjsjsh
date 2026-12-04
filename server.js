@@ -5,6 +5,9 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 const { isPrivateAddress, validateProviderUrl, fetchProviderWithSafeRedirects } = require('./provider-network-security');
 const { mergeBackupPreservingExisting, buildCatalogSnapshotRestoreState, mergeDeletionLedgers, filterCatalogByDeletionLedger } = require('./catalog-backup');
+const { createLocalRtdb } = require('./local-rtdb');
+const { makeEncryptedArchive } = require('./database-backup');
+const { restore: restoreDatabaseArchive } = require('./scripts/restore-database-backup');
 const ORDER_CACHE_API = (() => {
 const DEFAULT_MAX_ORDERS_PER_USER = 5000;
 const FORBIDDEN_FILE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -241,7 +244,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -591,6 +594,7 @@ function writeCatalogNonStructuralJSON(file, value) {
   const target=path.join(DATA,file),tmp=target+'.tmp';
   fs.writeFileSync(tmp,JSON.stringify(value,null,2),'utf8');
   fs.renameSync(tmp,target);
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){const map={'services.json':'services','free_services.json':'adminFreeServices','manual_services.json':'manualServices'};const rootPath=map[String(file)];if(rootPath)LOCAL_DB.set(rootPath,value);}
 }
 
 // The service catalog and its display metadata live in small host JSON files.
@@ -1872,6 +1876,14 @@ async function bodyJSON(req, limit=256*1024){
   if(!raw) return {};
   try{return JSON.parse(raw)}catch(_){ const e=new Error('JSON غير صالح'); e.statusCode=400; throw e; }
 }
+async function bodyBuffer(req, limit=64*1024*1024){
+  const declared=Number(req.headers['content-length']||0);
+  if(declared>limit){const e=new Error('حجم الملف أكبر من الحد المسموح.');e.statusCode=413;throw e;}
+  const chunks=[];let total=0;
+  for await(const chunk of req){const part=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);total+=part.length;if(total>limit){const e=new Error('حجم الملف أكبر من الحد المسموح.');e.statusCode=413;throw e;}chunks.push(part);}
+  if(!total){const e=new Error('ملف النسخة الاحتياطية فارغ.');e.statusCode=400;throw e;}
+  return Buffer.concat(chunks,total);
+}
 function cookieRefresh(res, req){ const s=session(req); if(s) { const id=sid(req); if(id) res.setHeader('X-Session','ok'); } }
 function isAdmin(req){ return session(req)?.role === 'admin'; }
 function getObjectPath(root,dotted){let value=root;for(const part of String(dotted||'').split('/').filter(Boolean)){if(!value||typeof value!=='object'||!Object.prototype.hasOwnProperty.call(value,part))return undefined;value=value[part];}return value;}
@@ -1978,6 +1990,12 @@ async function findRemoteUserByUsername(username,preferredFirebaseKey=''){
   const localStore=readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
   const localEntry=Object.entries(localUsers).find(([key,v])=>fold(v?.username||key)===target||fold(key)===target);
   const localUser=localEntry?.[1]&&typeof localEntry[1]==='object'?localEntry[1]:null;
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const dbUsers=LOCAL_DB.get('users')||{};
+    let found=localEntry||Object.entries(dbUsers).find(([key,v])=>v&&typeof v==='object'&&(fold(v.username||v.userName||v.user||key)===target||fold(key)===target));
+    if(found){const key=String(found[0]);const current=LOCAL_DB.get('users/'+firebaseSafeKey(key))||found[1];if(current&&typeof current==='object')return {username:String(current.username||current.userName||current.user||key),user:current,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};}
+    return null;
+  }
   if(localUser&&!FIREBASE_ENABLED)return {username:String(localUser.username||localEntry[0]),user:localUser,firebasePath:'users/'+firebaseSafeKey(localEntry[0]),source:'local'};
   if(!FIREBASE_ENABLED)return null;
   const localStrong=['email','mail','emailAddress','phone','phoneNumber','uid','firebaseUid','authUid','userId','user_id','authUserId','firebaseKey','databaseKey'];
@@ -2361,8 +2379,17 @@ function mergeCategoryMetaRoots(localRoot,remoteRoot){
 function recordSuccessfulUserLogin(username){
   const who=String(username||'').trim();if(!who)return '';
   const at=nowISO();
-  try{const store=readJSON('users.json',{users:{}});const users=store.users&&typeof store.users==='object'?store.users:{};const key=Object.keys(users).find(k=>k===who)||Object.keys(users).find(k=>k.toLowerCase()===who.toLowerCase());if(key){users[key]={...users[key],lastLoginAt:at};store.users=users;writeJSON('users.json',store);}}catch(e){console.warn('Could not update local last-login timestamp:',String(e.message||e).slice(0,80));}
-  if(FIREBASE_ENABLED)setImmediate(async()=>{try{const record=await findRemoteUserByUsername(who);const pathName=record?.firebasePath||('users/'+firebaseSafeKey(who));await firebasePatchJson(pathName,{lastLoginAt:at},3500);}catch(e){console.warn('Remote last-login timestamp could not be synced:',String(e.message||e).slice(0,80));}});
+  try{
+    const store=readJSON('users.json',{users:{}}),users=store.users&&typeof store.users==='object'?store.users:{};
+    const key=Object.keys(users).find(k=>k===who)||Object.keys(users).find(k=>k.toLowerCase()===who.toLowerCase());
+    if(key){users[key]={...users[key],lastLoginAt:at};store.users=users;writeJSON('users.json',store);}
+    if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+      const rows=LOCAL_DB.get('users')||{};
+      const dbKey=Object.keys(rows).find(k=>k===who)||Object.keys(rows).find(k=>String(rows[k]?.username||rows[k]?.userName||rows[k]?.user||k).toLowerCase()===who.toLowerCase());
+      if(dbKey){const current=LOCAL_DB.get('users/'+firebaseSafeKey(dbKey))||rows[dbKey];if(current&&typeof current==='object')LOCAL_DB.patch('users/'+firebaseSafeKey(dbKey),{lastLoginAt:at});}
+    }
+  }catch(e){console.warn('Could not update user last-login timestamp:',String(e.message||e).slice(0,100));}
+  if(FIREBASE_ENABLED)setImmediate(async()=>{try{const record=await findRemoteUserByUsername(who);const pathName=record?.firebasePath||('users/'+firebaseSafeKey(who));await firebasePatchJson(pathName,{lastLoginAt:at},3500);}catch(e){console.warn('Remote last-login timestamp could not be synced:',String(e.message||e).slice(0,100));}});
   return at;
 }
 
@@ -2412,8 +2439,9 @@ async function ensureAdminFirebaseUserProfile(){
 }
 async function findAccountByEmail(email){
   const normalized=normalizeEmail(email);if(!validEmail(normalized))return null;
-  const store=readJSON('users.json',{users:{}}),users=store.users&&typeof store.users==='object'?store.users:{};
-  // The local file is a mirror; match every supported legacy email field, not only email/mail.
+  const store=readJSON('users.json',{users:{}});
+  const users=LOCAL_DATABASE_PRIMARY&&LOCAL_DB?(LOCAL_DB.get('users')||{}):(store.users&&typeof store.users==='object'?store.users:{});
+  // In local-primary mode SQLite is authoritative; the JSON file is only a compatibility mirror.
   const localMatches=Object.entries(users).filter(([,u])=>u&&typeof u==='object'&&firebaseRecordEmail(u)===normalized);
   if(localMatches.length>1)throw new Error('البريد مرتبط بأكثر من سجل محلي؛ يلزم توحيد الحسابات يدوياً لتجنب الدخول إلى حساب خاطئ.');
   if(localMatches.length===1){const [key,user]=localMatches[0];return {username:String(user.username||key),user,firebasePath:'users/'+firebaseSafeKey(key),source:'local'};}
@@ -2955,12 +2983,12 @@ function appendJsonLedger(file,entry){ const arr=readJSON(file,[]); const next=A
 // Firebase is the canonical order database. These per-user files are a durable read-through
 // archive under DATA, used to render orders immediately after a page refresh or redeploy.
 const USER_ORDER_REMOTE_SYNC = new Map();
-const USER_ORDER_REMOTE_SYNC_TTL_MS = 8000;
+const USER_ORDER_REMOTE_SYNC_TTL_MS = 30_000;
 const USER_ORDER_STATUS_REFRESH = new Map();
 let RECENT_ORDER_CACHE_SYNC_RUNNING = false;
 let RECENT_ORDER_CACHE_SYNC_AT = 0;
 let RECENT_ORDER_CACHE_SYNC_ERROR = '';
-const RECENT_ORDER_CACHE_SYNC_INTERVAL_MS = 10_000;
+const RECENT_ORDER_CACHE_SYNC_INTERVAL_MS = 30_000;
 function upsertOrderLedgerRows(rows){
   const incoming=Array.isArray(rows)?rows:[];if(!incoming.length)return {changed:false,count:0};
   const existing=readJSON('orders.json',[]),list=Array.isArray(existing)?existing.slice():[],index=new Map();
@@ -3651,7 +3679,115 @@ const CONFIGURED_FIREBASE_DATABASE_URL=String(process.env.FIREBASE_DATABASE_URL|
 // Sada Iraq database unless Railway or the admin panel explicitly selects another URL.
 const FIREBASE_DATABASE_URL_SOURCE=SAVED_FIREBASE_CONNECTION_CONFIG?'admin-panel':(CONFIGURED_FIREBASE_DATABASE_URL?'environment':'bundled-default');
 const FIREBASE_DATABASE_URL=String(SAVED_FIREBASE_CONNECTION_CONFIG?.databaseUrl||CONFIGURED_FIREBASE_DATABASE_URL||BUNDLED_FIREBASE_DATABASE_URL).trim().replace(/\/+$/,'');
-const FIREBASE_ENABLED=!!FIREBASE_DATABASE_URL;
+// SQLite is initialized as a migration target in every deployment. It becomes authoritative
+// only after the owner imports Firebase successfully and explicitly enables local-primary mode.
+const SADA_DATABASE_MODE=String(process.env.SADA_DATABASE_MODE||'firebase').trim().toLowerCase();
+const LOCAL_DATABASE_PRIMARY=['local','sqlite','local-primary'].includes(SADA_DATABASE_MODE);
+const LOCAL_DATABASE_FILE=path.join(DATA,'sadairaq.sqlite');
+const DATABASE_RESTORE_FILE=String(process.env.SADA_DATABASE_RESTORE_FILE||'').trim();
+if(LOCAL_DATABASE_PRIMARY&&DATABASE_RESTORE_FILE&&!fs.existsSync(LOCAL_DATABASE_FILE)){
+  const restorePath=path.isAbsolute(DATABASE_RESTORE_FILE)?DATABASE_RESTORE_FILE:path.resolve(ROOT,DATABASE_RESTORE_FILE);
+  try{
+    if(!fs.existsSync(restorePath))throw new Error('لم يتم العثور على ملف SADA_DATABASE_RESTORE_FILE المحدد.');
+    const {restore}=require('./scripts/restore-database-backup');
+    const restored=restore({archivePath:restorePath,dataDir:DATA,backupKey:process.env.SADA_DATABASE_BACKUP_KEY,replace:false});
+    console.info('[SQLITE_AUTO_RESTORE_SUCCESS]',JSON.stringify({databasePath:restored.databasePath,restoredFiles:restored.restoredFiles,buildId:restored.buildId}));
+  }catch(error){throw new Error('فشلت الاستعادة التلقائية للنسخة المشفرة؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}
+}
+if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && !DATA_IS_EXTERNAL){
+  throw new Error('LOCAL_DATABASE_PRIMARY requires a persistent Railway Volume. Mount it at /data and set SADA_DATA_DIR=/data before switching the primary database.');
+}
+if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && Number(process.env.RAILWAY_REPLICAS||1)>1){
+  throw new Error('SQLite primary is configured for one Railway replica only. Set the service replica count to 1; use a managed PostgreSQL database for horizontal multi-replica deployments.');
+}
+let LOCAL_DB=null;
+try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
+catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعدة SQLite المحلية: '+String(error.message||error));console.warn('[LOCAL_DATABASE_INIT_DEFERRED]',String(error.message||error).slice(0,180));}
+let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
+if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Firebase is disabled; owner admin can sign in and restore an encrypted Telegram backup from the Database admin section.');
+const FIREBASE_ENABLED=!LOCAL_DATABASE_PRIMARY&&!!FIREBASE_DATABASE_URL;
+// Keep older server modules that still call readJSON/writeJSON consistent with the
+// SQLite source of truth. JSON files remain compatibility mirrors, never the authority
+// for these database-backed roots while local-primary is active.
+const LOCAL_JSON_ROOT_MAP=Object.freeze({
+  'users.json':{path:'users',shape:'users'},
+  'orders.json':{path:'orders',shape:'array'},
+  'services.json':{path:'services',shape:'object'},
+  'category_meta.json':{path:'categoryMeta',shape:'object'},
+  'provider_services.json':{path:'providerServices',shape:'object'},
+  'free_services.json':{path:'adminFreeServices',shape:'object'},
+  'manual_services.json':{path:'manualServices',shape:'object'},
+  'free_service_groups.json':{path:'adminFreeServiceGroups',shape:'object'},
+  'payments.json':{path:'payments',shape:'array'},
+  'notifications.json':{path:'notifications',shape:'array'},
+  'user_notifications.json':{path:'userNotifications',shape:'object'},
+  'notification_seen.json':{path:'userNotificationSeen',shape:'object'},
+  'earn_requests.json':{path:'earnRequests',shape:'array'},
+  'balance_ledger.json':{path:'balanceLedger',shape:'array'},
+  'refunds.json':{path:'refunds',shape:'array'},
+  'api_keys.json':{path:'apiKeys',shape:'object'},
+  'api_services.json':{path:'apiServices',shape:'array'},
+  'api_refills.json':{path:'apiRefills',shape:'array'},
+  'email_challenges.json':{path:'emailChallenges',shape:'object'},
+  'telegram_order_state.json':{path:'telegramOrderState',shape:'object'},
+  'telegram_notifications.json':{path:'telegramNotifications',shape:'array'},
+  'provider_failures.json':{path:'providerFailures',shape:'array'},
+  'providers.json':{path:'providers',shape:'object'}
+});
+function localRootToLegacyShape(file,value,fallback){
+  if(value===null||value===undefined)return fallback;
+  const spec=LOCAL_JSON_ROOT_MAP[file];
+  if(spec?.shape==='users')return {users:value&&typeof value==='object'&&!Array.isArray(value)?value:{}};
+  if(spec?.shape==='array'){
+    if(Array.isArray(value))return value;
+    if(value&&typeof value==='object')return Object.entries(value).map(([key,row])=>row&&typeof row==='object'?{...row,_k:String(row._k||key)}:{_k:key,value:row});
+    return [];
+  }
+  return value&&typeof value==='object'&&!Array.isArray(value)?value:(spec?.shape==='object'?{}:fallback);
+}
+function legacyArrayToDatabaseObject(value){
+  if(!Array.isArray(value))return value&&typeof value==='object'?value:{};
+  const out={};for(let i=0;i<value.length;i++){const row=value[i];if(!row||typeof row!=='object')continue;const key=String(row._k||row.key||row.id||row.orderId||('row_'+i));const copy={...row};delete copy._k;out[key]=copy;}return out;
+}
+const readJSONFromFiles=readJSON;
+readJSON=function(file,fallback){
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const name=String(file||'');
+    const spec=LOCAL_JSON_ROOT_MAP[name];
+    if(spec){const value=LOCAL_DB.get(spec.path);if(value!==null&&value!==undefined)return localRootToLegacyShape(name,value,fallback);}
+    if(name==='settings.json'){
+      const fromFile=readJSONFromFiles(file,fallback),remote=LOCAL_DB.get('settings');
+      if(remote&&typeof remote==='object'&&!Array.isArray(remote))return {...(fromFile&&typeof fromFile==='object'?fromFile:{}),...remote};
+    }
+    if(name==='catalog_settings.json'){
+      const fromFile=readJSONFromFiles(file,fallback),settings=LOCAL_DB.get('settings')||{};
+      return {...(fromFile&&typeof fromFile==='object'?fromFile:{}),...(settings.catalogOrder!==undefined?{catalogOrder:settings.catalogOrder}:{}),...(settings.catalogDeletedSections!==undefined?{catalogDeletedSections:settings.catalogDeletedSections}:{}),...(settings.catalogDeletedFreeServices!==undefined?{catalogDeletedFreeServices:settings.catalogDeletedFreeServices}:{}),...(settings.svcsVersion!==undefined?{firebaseSvcsVersion:settings.svcsVersion}:{})};
+    }
+  }
+  return readJSONFromFiles(file,fallback);
+};
+const writeJSONToFiles=writeJSON;
+writeJSON=function(file,value){
+  const result=writeJSONToFiles(file,value);
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const name=String(file||''),spec=LOCAL_JSON_ROOT_MAP[name];
+    try{
+      if(spec){
+        if(name==='orders.json'&&Array.isArray(value)){
+          // Orders are append/update history: merge by stable ID and never drop older rows
+          // merely because a legacy page writes a bounded recent-orders JSON mirror.
+          const current=LOCAL_DB.get(spec.path)||{},next=legacyArrayToDatabaseObject(value);
+          LOCAL_DB.set(spec.path,{...current,...next});
+        }else LOCAL_DB.set(spec.path,spec.shape==='users'?(value?.users||{}):(spec.shape==='array'?legacyArrayToDatabaseObject(value):value));
+      }else if(name==='settings.json'&&value&&typeof value==='object'&&!Array.isArray(value))LOCAL_DB.set('settings',value);
+      else if(name==='catalog_settings.json'&&value&&typeof value==='object'&&!Array.isArray(value)){
+        const patch={};if(value.catalogOrder!==undefined)patch.catalogOrder=value.catalogOrder;if(value.catalogDeletedSections!==undefined)patch.catalogDeletedSections=value.catalogDeletedSections;if(value.catalogDeletedFreeServices!==undefined)patch.catalogDeletedFreeServices=value.catalogDeletedFreeServices;if(value.firebaseSvcsVersion!==undefined)patch.svcsVersion=value.firebaseSvcsVersion;
+        if(Object.keys(patch).length)LOCAL_DB.patch('settings',patch);
+      }
+    }catch(error){console.error('[SQLITE_JSON_MIRROR_WRITE_FAILED]',name,String(error.message||error).slice(0,160));throw error;}
+  }
+  return result;
+};
 function firebaseDatabaseDiagnosticInfo(){
   let host='',databaseProjectHint='';
   try{
@@ -3672,7 +3808,7 @@ const FIREBASE_WEB_CONFIG={
   messagingSenderId:String(process.env.FIREBASE_MESSAGING_SENDER_ID||'909760807242').trim(),
   appId:String(process.env.FIREBASE_APP_ID||'1:909760807242:web:641e274f7689680a8181b3').trim()
 };
-function firebaseWebConfig(){return FIREBASE_DATABASE_URL?{...FIREBASE_WEB_CONFIG,databaseURL:FIREBASE_DATABASE_URL}:null;}
+function firebaseWebConfig(){return !LOCAL_DATABASE_PRIMARY&&FIREBASE_DATABASE_URL?{...FIREBASE_WEB_CONFIG,databaseURL:FIREBASE_DATABASE_URL}:null;}
 function firebaseSafeKey(value){ const s=String(value??''); return Array.from(s).map(ch=>{const cp=ch.codePointAt(0); return /^[A-Za-z0-9_-]$/.test(ch)?ch:'_x'+cp.toString(16)+'_';}).join('')||'_empty'; }
 function firebaseServiceAccountStatus(){
   // Never bundle credentials in the release. Inspect only server-side environment secrets
@@ -3816,6 +3952,7 @@ function firebaseWithTimeout(operation,timeoutMs,label){
 // Admin SDK use is now an explicit opt-in only; no Railway variable is required for the default.
 function firebaseAdminEnabled(){return false; /* RTDB operations are pinned to REST/OAuth to match the connectivity probe. */}
 async function firebaseGetJson(pathname,timeoutMs=8000){
+  if(LOCAL_DATABASE_PRIMARY){if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');return LOCAL_DB.get(pathname);}
   if(!FIREBASE_ENABLED)throw new Error('Firebase غير مربوط؛ يعمل الموقع بوضع التخزين المحلي.');
   if(firebaseAdminEnabled()){
     const snap=await firebaseWithTimeout(firebaseAdminDatabase().ref(String(pathname||'/')).once('value'),timeoutMs,'read');
@@ -3826,6 +3963,7 @@ async function firebaseGetJson(pathname,timeoutMs=8000){
 // Indexed Firebase Realtime Database query. This lets admin screens and monitors read only
 // a bounded/relevant subset rather than downloading the entire root node.
 async function firebaseGetQueryJson(pathname,query={},timeoutMs=8000){
+  if(LOCAL_DATABASE_PRIMARY){if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');return LOCAL_DB.query(pathname,query||{});}
   const startedAt=Date.now();
   const auth=await firebaseWithTimeout(firebaseAuthContext(),timeoutMs,'query-authorization'),u=firebasePathUrl(pathname,auth.queryAuth);
   for(const [key,value] of Object.entries(query||{}))if(value!==undefined&&value!==null)u.searchParams.set(String(key),String(value));
@@ -3866,6 +4004,7 @@ async function firebaseGetUserOrders(username,timeoutMs=8000){
   return {data:Object.fromEntries(ownEntries),source:'firebase-index-fallback'};
 }
 async function firebaseWriteJson(pathname,value,timeoutMs=8000){
+  if(LOCAL_DATABASE_PRIMARY){if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');return value===null?LOCAL_DB.remove(pathname):LOCAL_DB.set(pathname,value);}
   if(firebaseAdminEnabled()){
     await firebaseWithTimeout(firebaseAdminDatabase().ref(String(pathname||'/')).set(value),timeoutMs,'write');
     return value;
@@ -3873,6 +4012,7 @@ async function firebaseWriteJson(pathname,value,timeoutMs=8000){
   const out=await firebaseRequest(pathname,'PUT',value,timeoutMs);return out.data===null?value:out.data;
 }
 async function firebasePatchJson(pathname,value,timeoutMs=12000){
+  if(LOCAL_DATABASE_PRIMARY){if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');return LOCAL_DB.patch(pathname,value);}
   if(firebaseAdminEnabled()){
     if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('بيانات Firebase PATCH يجب أن تكون كائناً.');
     const ref=firebaseAdminDatabase().ref(String(pathname||'/'));
@@ -3885,6 +4025,7 @@ async function firebasePatchJson(pathname,value,timeoutMs=12000){
 // Apply a Realtime Database PATCH without downloading the entire database in the write response.
 // `print=silent` returns an empty success response; the caller verifies only the affected catalog paths.
 async function firebasePatchJsonSilent(pathname,value,timeoutMs=45000){
+  if(LOCAL_DATABASE_PRIMARY){if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');LOCAL_DB.patch(pathname,value);return {ok:true,status:200};}
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('بيانات Firebase PATCH يجب أن تكون كائناً.');
   if(firebaseAdminEnabled()){
     await firebaseWithTimeout(firebaseAdminDatabase().ref(String(pathname||'/')).update(value),timeoutMs,'silent patch');
@@ -3901,6 +4042,7 @@ async function firebasePatchJsonSilent(pathname,value,timeoutMs=45000){
   }finally{clearTimeout(timer);}
 }
 async function firebaseDeleteJson(pathname,timeoutMs=8000){
+  if(LOCAL_DATABASE_PRIMARY){if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');return LOCAL_DB.remove(pathname);}
   if(firebaseAdminEnabled()){
     await firebaseWithTimeout(firebaseAdminDatabase().ref(String(pathname||'/')).remove(),timeoutMs,'delete');
     return null;
@@ -4228,6 +4370,16 @@ async function runOrderAuditMonitor(){
 
 // Firebase compare-and-swap: prevents concurrent refund/balance updates from overwriting each other.
 async function firebaseTransaction(pathname,mutator,timeoutMs=9000,maxRetries=6){
+  if(LOCAL_DATABASE_PRIMARY){
+    if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
+    for(let attempt=0;attempt<Math.max(1,Math.min(12,Number(maxRetries)||6));attempt++){
+      const current=LOCAL_DB.get(pathname);const decision=await mutator(current);
+      if(!decision||decision.write===false)return {ok:true,changed:false,value:current,result:decision?.result||{}};
+      const out=LOCAL_DB.compareAndSet(pathname,current,decision.value);
+      if(out.committed)return {ok:true,changed:true,value:out.value,result:decision.result||{}};
+    }
+    throw new Error('تعذر تثبيت التعديل بالتزامن في قاعدة SQLite؛ أعد المحاولة.');
+  }
   if(firebaseAdminEnabled()){
     const ref=firebaseAdminDatabase().ref(String(pathname||'/'));
     let lastDecision=null,updateError=null;
@@ -5136,7 +5288,7 @@ async function runProviderPriceSync(options={}){
             writeJSON('catalog_settings.json',catalogSettingsBefore);
             throw new Error('لم يتم اعتماد تحديث الأسعار/الخدمات لأن Firebase لم يؤكد الحفظ؛ أبقينا نسخة الخدمات المحلية السابقة دون استبدال تعديلات أحدث. '+String(remoteError.message||remoteError).slice(0,150));
           }
-          result.firebasePersisted=true;result.firebaseServicesUpdated=changedRows.length;
+          if(LOCAL_DATABASE_PRIMARY){result.localDatabasePersisted=true;result.localDatabaseServicesUpdated=changedRows.length;result.storage='sqlite-local-primary';}else{result.firebasePersisted=true;result.firebaseServicesUpdated=changedRows.length;}
         }
         writeCatalogNonStructuralJSON('services.json',persistRoot);const catalogSettings=readJSON('catalog_settings.json',{});catalogSettings.firebaseSvcsVersion=String(Date.now());writeJSON('catalog_settings.json',catalogSettings);markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();result.storage='firebase-cached-catalog';result.fieldsApplied=applied;
       }
@@ -5171,6 +5323,8 @@ function quarantineUnapprovedAutoImportedServices(){
 }
 
 function startGlobalPriceSyncScheduler(){
+  // In local-primary mode, provider catalog synchronization is part of the single 10-minute backup cycle.
+  if(LOCAL_DATABASE_PRIMARY)return;
   // Automatic updates apply only to services already approved in the site catalog. New provider rows require an explicit admin import.
   // Polling is not a webhook; approved prices update in the next successful cycle. The admin autoSync switch controls it.
   const runIfDue=async()=>{try{const p=await getGlobalPricing();if(!p.autoSync)return;const last=Date.parse(p.lastAttemptAt||p.lastSuccessAt||'')||0;const gap=Math.max(5,Number(p.intervalMinutes)||10)*60*1000;if(Date.now()-last<gap)return;await runProviderPriceSync({automatic:true})}catch(e){console.error('Sada pricing scheduler:',String(e.message||e))}};
@@ -6614,15 +6768,25 @@ function realProfitSnapshot(orders,resetAt=null){
   };
 }
 
-// Public dashboard metric: count unique order records, never confuse the latest public order number with total orders.
+// Public dashboard metric: exact unique order count. A previously confirmed total is served immediately
+// and refreshed in the background, so a large Firebase /orders tree never blocks the homepage.
 let PUBLIC_SITE_ORDER_STATS_CACHE={at:0,value:null};
 let PUBLIC_SITE_ORDER_STATS_PROMISE=null;
-const PUBLIC_SITE_ORDER_STATS_CACHE_MS=30000;
-async function getPublicSiteOrderStats(){
-  const now=Date.now();
-  if(PUBLIC_SITE_ORDER_STATS_CACHE.value&&now-PUBLIC_SITE_ORDER_STATS_CACHE.at<PUBLIC_SITE_ORDER_STATS_CACHE_MS)return {...PUBLIC_SITE_ORDER_STATS_CACHE.value,cached:true};
+const PUBLIC_SITE_ORDER_STATS_CACHE_MS=120_000;
+const PUBLIC_SITE_ORDER_STATS_FILE='public_site_order_stats_cache.json';
+function restorePublicSiteOrderStatsCache(){
+  if(PUBLIC_SITE_ORDER_STATS_CACHE.value)return PUBLIC_SITE_ORDER_STATS_CACHE.value;
+  const saved=readJSON(PUBLIC_SITE_ORDER_STATS_FILE,null);
+  if(saved?.schema===1&&saved.value?.ok===true&&Number.isFinite(Number(saved.savedAt))){
+    const at=Number(saved.savedAt),age=Date.now()-at;
+    // A previous confirmed/explicitly partial snapshot remains useful across a Railway restart.
+    if(age>=0&&age<24*60*60*1000){PUBLIC_SITE_ORDER_STATS_CACHE={at,value:saved.value};return saved.value;}
+  }
+  return null;
+}
+function startPublicSiteOrderStatsRefresh(){
   if(PUBLIC_SITE_ORDER_STATS_PROMISE)return PUBLIC_SITE_ORDER_STATS_PROMISE;
-  PUBLIC_SITE_ORDER_STATS_PROMISE=(async()=>{
+  const task=(async()=>{
     const localOrders=readJSON('orders.json',[]);
     let remoteOrders=null,firebaseOk=false,firebaseError='';
     try{remoteOrders=await firebaseGetJson('orders',10000);firebaseOk=true;}
@@ -6632,21 +6796,41 @@ async function getPublicSiteOrderStats(){
     if(!firebaseOk&&rows.length===0)throw new Error('تعذر قراءة الطلبات من Firebase ولا توجد سجلات محلية موثوقة؛ لم نعرض رقماً تخمينياً. '+firebaseError);
     const latest=maxPublicOrderNumberFromRows(rows);
     const result={
-      ok:true,
-      count:rows.length,
-      totalOrders:rows.length,
+      ok:true,count:rows.length,totalOrders:rows.length,
       latestPublicOrderNo:latest>=3000?latest:null,
-      source:firebaseOk?'firebase+local':'local-partial',
-      complete:firebaseOk,
+      source:firebaseOk?'firebase+local':'local-partial',complete:firebaseOk,
       warning:firebaseOk?'':'تم عرض السجلات المحلية فقط لأن الاتصال بقاعدة Firebase تعذر؛ قد لا يشمل العدد كل الطلبات. '+firebaseError,
       updatedAt:nowISO()
     };
     PUBLIC_SITE_ORDER_STATS_CACHE={at:Date.now(),value:result};
-    return {...result,cached:false};
+    // Keep the exact provenance with the cached total; partial snapshots are never labelled complete.
+    try{writeJSON(PUBLIC_SITE_ORDER_STATS_FILE,{schema:1,savedAt:PUBLIC_SITE_ORDER_STATS_CACHE.at,value:result});}catch(error){console.warn('[PUBLIC_ORDER_STATS_CACHE_WRITE]',String(error?.message||error).slice(0,120));}
+    return result;
   })();
-  try{return await PUBLIC_SITE_ORDER_STATS_PROMISE;}finally{PUBLIC_SITE_ORDER_STATS_PROMISE=null;}
+  PUBLIC_SITE_ORDER_STATS_PROMISE=task;
+  task.finally(()=>{if(PUBLIC_SITE_ORDER_STATS_PROMISE===task)PUBLIC_SITE_ORDER_STATS_PROMISE=null;}).catch(()=>{});
+  return task;
 }
-
+async function getPublicSiteOrderStats(options={}){
+  const force=options?.force===true;
+  if(force)return startPublicSiteOrderStatsRefresh();
+  const cached=restorePublicSiteOrderStatsCache();
+  if(cached){
+    const age=Date.now()-PUBLIC_SITE_ORDER_STATS_CACHE.at;
+    if(age<PUBLIC_SITE_ORDER_STATS_CACHE_MS)return {...cached,cached:true,refreshing:false};
+    // Stale-while-revalidate: keep the last truthful number visible while Firebase is queried.
+    startPublicSiteOrderStatsRefresh().catch(error=>console.warn('[PUBLIC_ORDER_STATS_REFRESH]',String(error?.message||error).slice(0,140)));
+    return {...cached,cached:true,stale:true,refreshing:true};
+  }
+  // First-ever request has no confirmed total. Respond with an explicitly partial local count,
+  // then hydrate the exact Firebase total without making the home page wait for a full-tree read.
+  const localOrders=readJSON('orders.json',[]);
+  const resetAt=STATS_RESET_CACHE.resetAt||readJSON('stats_state.json',{resetAt:null}).resetAt||null;
+  const rows=uniqueActualOrders(null,localOrders).filter(row=>statsRowAfterReset(row,resetAt));
+  const latest=maxPublicOrderNumberFromRows(rows);
+  startPublicSiteOrderStatsRefresh().catch(error=>console.warn('[PUBLIC_ORDER_STATS_REFRESH]',String(error?.message||error).slice(0,140)));
+  return {ok:true,count:rows.length,totalOrders:rows.length,latestPublicOrderNo:latest>=3000?latest:null,source:'local-partial',complete:false,refreshing:true,warning:'يتم تحديث إجمالي الطلبات من Firebase في الخلفية؛ هذا العدد محلي وقد لا يشمل كل الطلبات.',updatedAt:nowISO()};
+}
 // Administrator-configured Most Popular section. Counts are derived from confirmed Firebase
 // order records and stable Sada service IDs; no client-supplied counters or provider IDs are trusted.
 const BEST_SELLER_CACHE={at:0,value:null,promise:null};
@@ -6750,41 +6934,30 @@ async function getPublicBestSellerData(){
   try{return await BEST_SELLER_CACHE.promise;}finally{BEST_SELLER_CACHE.promise=null;}
 }
 
-const MATH_CAPTCHA_CHALLENGES=new Map();
 const NETLIFY_CAPTCHA_CONSUMED=new Map();
 function netlifyCaptchaKey(){return crypto.createHash('sha256').update('SadaIraq|netlify-math-captcha|v1|'+String(SESSION_SECRET||'')).digest();}
-function issueNetlifyMathCaptcha(req){
+function issueMathCaptcha(req){
+  // Database-independent AES-GCM challenge: survives database outages and server replicas.
   const a=crypto.randomInt(1,8),b=crypto.randomInt(1,8),now=Date.now();
-  const payload={answer:String(a+b),ip:sha256(clientIp(req)),expiresAt:now+5*60*1000,nonce:crypto.randomBytes(12).toString('base64url')};
+  const payload={answer:String(a+b),ip:sha256(clientIp(req)),expiresAt:now+5*60*1000,nonce:crypto.randomBytes(16).toString('base64url')};
   const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',netlifyCaptchaKey(),iv);
   const encrypted=Buffer.concat([cipher.update(JSON.stringify(payload),'utf8'),cipher.final()]);
   const captchaId=Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString('base64url');
   return {captchaId,question:`${a} + ${b} = ؟`};
 }
-function issueMathCaptcha(req){
-  if(process.env.SADA_NETLIFY_FUNCTION==='true')return issueNetlifyMathCaptcha(req);
-  const now=Date.now();for(const [k,v] of MATH_CAPTCHA_CHALLENGES)if(v.expiresAt<now)MATH_CAPTCHA_CHALLENGES.delete(k);while(MATH_CAPTCHA_CHALLENGES.size>5000)MATH_CAPTCHA_CHALLENGES.delete(MATH_CAPTCHA_CHALLENGES.keys().next().value);
-  const a=crypto.randomInt(1,8),b=crypto.randomInt(1,8),captchaId=crypto.randomBytes(18).toString('hex');MATH_CAPTCHA_CHALLENGES.set(captchaId,{answer:String(a+b),ip:clientIp(req),expiresAt:now+5*60*1000});return {captchaId,question:`${a} + ${b} = ؟`};
-}
-  process.on('uncaughtExceptionMonitor',(error,origin)=>{console.error('[PROCESS_UNCAUGHT_EXCEPTION]',String(origin||'uncaughtException'),String(error?.stack||error?.message||error).slice(0,1800));});
-process.on('warning',warning=>{console.warn('[NODE_WARNING]',String(warning?.name||''),String(warning?.message||warning).slice(0,500));});
-let lastRuntimeDiag=Date.now();
-const runtimeDiag=setInterval(()=>{const m=process.memoryUsage();console.log('[RUNTIME_DIAGNOSTIC]',JSON.stringify({uptimeSeconds:Math.floor(process.uptime()),rssMB:Number((m.rss/1048576).toFixed(1)),heapUsedMB:Number((m.heapUsed/1048576).toFixed(1)),heapTotalMB:Number((m.heapTotal/1048576).toFixed(1)),externalMB:Number((m.external/1048576).toFixed(1)),activeHandles:typeof process._getActiveHandles==='function'?process._getActiveHandles().length:undefined,intervalSeconds:Math.round((Date.now()-lastRuntimeDiag)/1000),at:nowISO()}));lastRuntimeDiag=Date.now();},120000);runtimeDiag.unref();
 function consumeMathCaptcha(req,b){
-  const id=String(b?.captchaId||''),answer=String(b?.captchaAnswer??'').trim();
-if(process.env.SADA_NETLIFY_FUNCTION==='true'){
-    const now=Date.now();for(const [k,v] of NETLIFY_CAPTCHA_CONSUMED)if(v<now)NETLIFY_CAPTCHA_CONSUMED.delete(k);
-    if(!id||id.length>4096)return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';
-    let payload;
-    try{const raw=Buffer.from(id,'base64url');if(raw.length<29)throw new Error('short');const iv=raw.subarray(0,12),tag=raw.subarray(12,28),enc=raw.subarray(28);const d=crypto.createDecipheriv('aes-256-gcm',netlifyCaptchaKey(),iv);d.setAuthTag(tag);payload=JSON.parse(Buffer.concat([d.update(enc),d.final()]).toString('utf8'));}catch(_){return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';}
-    if(!payload||!Number.isFinite(Number(payload.expiresAt))||Number(payload.expiresAt)<now)return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';
-    if(payload.ip!==sha256(clientIp(req)))return 'تغير اتصالك أثناء التحقق؛ حدّث السؤال وحاول مجدداً.';
-    if(NETLIFY_CAPTCHA_CONSUMED.has(id))return 'تم استخدام سؤال التحقق مسبقاً؛ حدّث السؤال وحاول مجدداً.';
-    if(!/^\d{1,2}$/.test(answer)||!safeEqual(answer,String(payload.answer||'')))return 'ناتج الجمع غير صحيح؛ حاول مرة أخرى.';
-    NETLIFY_CAPTCHA_CONSUMED.set(id,Number(payload.expiresAt));if(NETLIFY_CAPTCHA_CONSUMED.size>5000)NETLIFY_CAPTCHA_CONSUMED.delete(NETLIFY_CAPTCHA_CONSUMED.keys().next().value);return '';
-  }
-  const challenge=MATH_CAPTCHA_CHALLENGES.get(id);if(id)MATH_CAPTCHA_CHALLENGES.delete(id);
-  if(!challenge||challenge.expiresAt<Date.now())return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';if(challenge.ip!==clientIp(req))return 'تغير اتصالك أثناء التحقق؛ حدّث السؤال وحاول مجدداً.';if(!/^\d{1,2}$/.test(answer)||!safeEqual(answer,challenge.answer))return 'ناتج الجمع غير صحيح؛ حاول مرة أخرى.';return '';
+  const id=String(b?.captchaId||''),answer=String(b?.captchaAnswer??'').trim(),now=Date.now();
+  for(const [k,expires] of NETLIFY_CAPTCHA_CONSUMED)if(expires<now)NETLIFY_CAPTCHA_CONSUMED.delete(k);
+  if(!id||id.length>4096)return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';
+  let payload;
+  try{const raw=Buffer.from(id,'base64url');if(raw.length<29)throw new Error('short');const iv=raw.subarray(0,12),tag=raw.subarray(12,28),enc=raw.subarray(28);const d=crypto.createDecipheriv('aes-256-gcm',netlifyCaptchaKey(),iv);d.setAuthTag(tag);payload=JSON.parse(Buffer.concat([d.update(enc),d.final()]).toString('utf8'));}catch(_){return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';}
+  if(!payload||!Number.isFinite(Number(payload.expiresAt))||Number(payload.expiresAt)<now)return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';
+  if(payload.ip!==sha256(clientIp(req)))return 'تغير اتصالك أثناء التحقق؛ حدّث السؤال وحاول مجدداً.';
+  if(NETLIFY_CAPTCHA_CONSUMED.has(id))return 'تم استخدام سؤال التحقق مسبقاً؛ حدّث السؤال وحاول مجدداً.';
+  if(!/^\d{1,2}$/.test(answer)||!safeEqual(answer,String(payload.answer||'')))return 'ناتج الجمع غير صحيح؛ حاول مرة أخرى.';
+  NETLIFY_CAPTCHA_CONSUMED.set(id,Number(payload.expiresAt));
+  if(NETLIFY_CAPTCHA_CONSUMED.size>5000)NETLIFY_CAPTCHA_CONSUMED.delete(NETLIFY_CAPTCHA_CONSUMED.keys().next().value);
+  return '';
 }
 let googleOAuthClientCached=null,googleOAuthClientAudience='';
 function requestHasSameOrigin(req){
@@ -7401,6 +7574,171 @@ async function handleManualSupportOrder(req,res,b,username,orderSession){
   return {status:200,body:{ok:true,siteOrderId,publicOrderNo,siteServiceId,serviceId:siteServiceId,serviceName:order.serviceName,quantity,totalIQD:chargeIQD,balanceBeforeIQD:order.balanceBeforeIQD,balanceAfterIQD:order.balanceAfterIQD,supportWhatsappUrl,providerId:'manual-support',providerName:'التنفيذ عبر الدعم الفني',providerOrderId:'',chargeUsd:calculatedChargeUsd,discountPct:userDiscount,createdAt,supportMessage:order.supportMessage,order}};
 }
 
+function localDatabasePublicSettings(value){
+  const blocked=/password|secret|token|credential|service.?account|private.?key|api.?key|smtp|firebase.?database.?url|authorization/i;
+  const walk=(input)=>{
+    if(Array.isArray(input))return input.map(walk);
+    if(!input||typeof input!=='object')return input;
+    const out={};for(const [key,val] of Object.entries(input)){if(blocked.test(key))continue;out[key]=walk(val);}return out;
+  };
+  return walk(value&&typeof value==='object'?value:{});
+}
+function localDatabaseReadAllowed(pathname,who,query={}){
+  const p=String(pathname||'').replace(/^\/+|\/+$/g,'');
+  if(who?.role==='admin')return true;
+  if(!p||p==='users'||p==='chats'||p==='notifications'||p==='config'||p==='apiKeys'||p==='balanceLedger')return false;
+  if(['orders','payments','notifications'].includes(p)){return String(query?.orderByChild||'')==='user'&&String(query?.equalTo||'')===String(who?.username||'');}
+  if(['services','categoryMeta','providerServices','adminFreeServices','adminFreeServiceGroups','settings/catalogOrder','settings/svcsVersion','settings/paymentMethods','config/paymentMethods','config/telegramChannelUrl'].includes(p))return true;
+  if(p==='settings'||p.startsWith('settings/'))return !/(?:telegram|smm|provider|secret|credential|token|apiKey|password)/i.test(p);
+  const username=String(who?.username||'');if(!username)return false;const safe=firebaseSafeKey(username);
+  return p===`users/${safe}`||p.startsWith(`users/${safe}/`)||p===`orders/${safe}`||p===`payments/${safe}`||p===`chats/${safe}`||p===`notifications/${safe}`||p===`userNotifications/${safe}`||p===`userNotificationSeen/${safe}`;
+}
+function localDatabaseFilterForUser(pathname,value,who,query={}){
+  const p=String(pathname||'').replace(/^\/+|\/+$/g,'');
+  if(who?.role==='admin')return query&&Object.keys(query).length?LOCAL_DB.query(p,query):value;
+  const username=String(who?.username||''),safe=firebaseSafeKey(username);
+  if(p==='settings')return localDatabasePublicSettings(value);
+  if(p.startsWith('settings/'))return value;
+  if(['services','categoryMeta','providerServices','adminFreeServices','adminFreeServiceGroups','config/paymentMethods','config/telegramChannelUrl'].includes(p))return value;
+  if(p===`users/${safe}`||p.startsWith(`users/${safe}/`)) {
+    const stripSecrets=(input)=>{if(Array.isArray(input))return input.map(stripSecrets);if(!input||typeof input!=='object')return input;const out={};for(const [key,child] of Object.entries(input)){if(/^(?:password|passwordHash|googleSub|resetToken|verificationToken|sessionToken)$/i.test(key))continue;out[key]=stripSecrets(child);}return out;};
+    if(p===`users/${safe}`)return stripSecrets(value);
+    return stripSecrets(value);
+  }
+  if(['orders','payments','notifications'].includes(p)){
+    const root=value&&typeof value==='object'?value:{};
+    const ownRows=Object.fromEntries(Object.entries(root).filter(([,row])=>row&&typeof row==='object'&&String(row.user||row.username||row.userName||'')===username));
+    return query&&Object.keys(query).length?LOCAL_DB.queryFromValue?.(ownRows,query)||queryLocalObject(ownRows,query):ownRows;
+  }
+  if(p==='chats'){
+    const row=value&&typeof value==='object'?value[safe]:null;return row?{[safe]:row}:{};
+  }
+  if(p===`chats/${safe}`||p===`userNotifications/${safe}`||p===`userNotificationSeen/${safe}`||p===`notifications/${safe}`)return value;
+  return null;
+}
+function queryLocalObject(root,query={}){
+  let rows=root&&typeof root==='object'?Object.entries(root):[];
+  const field=String(query.orderByChild||query.orderBy||'').replace(/^"|"$/g,'');
+  const child=(row,path)=>String(path||'').split('/').filter(Boolean).reduce((v,k)=>v&&typeof v==='object'?v[k]:undefined,row);
+  const parse=v=>{if(typeof v!=='string')return v;try{return JSON.parse(v)}catch(_){return v}};
+  if(query.equalTo!==undefined)rows=rows.filter(([,v])=>JSON.stringify(child(v,field))===JSON.stringify(parse(query.equalTo))||String(child(v,field))===String(parse(query.equalTo)));
+  if(query.startAt!==undefined)rows=rows.filter(([,v])=>String(child(v,field))>=String(parse(query.startAt)));
+  if(query.endAt!==undefined)rows=rows.filter(([,v])=>String(child(v,field))<=String(parse(query.endAt)));
+  rows.sort((a,b)=>String(child(a[1],field)||'').localeCompare(String(child(b[1],field)||''))||String(a[0]).localeCompare(String(b[0])));
+  if(query.limitToFirst!==undefined)rows=rows.slice(0,Math.max(0,Number(query.limitToFirst)||0));
+  if(query.limitToLast!==undefined)rows=rows.slice(-Math.max(0,Number(query.limitToLast)||0));
+  return Object.fromEntries(rows);
+}
+function localDatabaseUserWriteAllowed(who,op,pathname,value){
+  if(who?.role==='admin')return {ok:true};
+  const username=String(who?.username||''),safe=firebaseSafeKey(username),p=String(pathname||'').replace(/^\/+|\/+$/g,'');
+  if(!username)return {ok:false,error:'يجب تسجيل الدخول.'};
+  if(p===`users/${safe}`&&op==='update'&&value&&typeof value==='object'&&!Array.isArray(value)){
+    const allowed=new Set(['name','email','phone','telegram','avatar','photoURL','profileImage','profileImageUrl','updatedAt','lastSeenAt','language','displayName']);
+    if(Object.keys(value).some(k=>!allowed.has(k)))return {ok:false,error:'لا يمكن تعديل الرصيد أو الصلاحيات أو بيانات الدخول من المتصفح.'};
+    return {ok:true};
+  }
+  if(p.startsWith(`users/${safe}/`)&&op==='set'){
+    const field=p.slice((`users/${safe}/`).length);
+    if(['name','email','phone','telegram','avatar','photoURL','profileImage','profileImageUrl','updatedAt','lastSeenAt','language','displayName'].includes(field))return {ok:true};
+    return {ok:false,error:'هذا الحقل محمي ولا يمكن تعديله من المتصفح.'};
+  }
+  if(p.startsWith('payments/')&&op==='set'){
+    const record=value&&typeof value==='object'?value:{};
+    if(String(record.user||'')!==username||String(record.status||'')!=='pending'||!Number.isFinite(Number(record.amount))||Number(record.amount)<=0||Number(record.amount)>100000000)return {ok:false,error:'طلب الشحن غير صالح.'};
+    const forbidden=['approvedAt','approvedBy','balanceAfter','processedBy','refundAt','paidAt'];
+    if(forbidden.some(k=>Object.prototype.hasOwnProperty.call(record,k)))return {ok:false,error:'محتوى طلب الشحن غير مسموح.'};
+    return {ok:true};
+  }
+  if(p.startsWith(`chats/${safe}/`)&&op==='set'){
+    if(!value||typeof value!=='object'||String(value.from||'')!=='user'||!String(value.message||'').trim()||String(value.message).length>4000)return {ok:false,error:'رسالة المحادثة غير صالحة.'};
+    return {ok:true};
+  }
+  if(p.startsWith(`notifications/`)&&op==='update'&&value&&typeof value==='object'&&value.read===true){
+    const existing=LOCAL_DB?.get(p);if(existing&&String(existing.user||existing.username||'')===username&&Object.keys(value).every(k=>k==='read'||k==='readAt'))return {ok:true};
+  }
+  if(p.startsWith(`userNotificationSeen/${safe}/`)&&['set','update'].includes(op))return {ok:true};
+  if(p.startsWith(`userNotifications/${safe}/`)&&op==='update'&&value&&value.read===true)return {ok:true};
+  return {ok:false,error:'هذه العملية تحتاج صلاحيات الإدارة أو واجهة الطلبات الآمنة.'};
+}
+function databaseBackupBotConfig(){
+  const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?settings.databaseBackupBot:{};
+  let token=String(process.env.SADA_DATABASE_BOT_TOKEN||'').trim();
+  if(!token&&saved.tokenEncrypted)token=decryptSecret(saved.tokenEncrypted);
+  let backupKey=String(process.env.SADA_DATABASE_BACKUP_KEY||'');
+  if(!backupKey&&saved.backupKeyEncrypted)backupKey=decryptSecret(saved.backupKeyEncrypted);
+  const chatId=String(process.env.SADA_DATABASE_BOT_CHAT_ID||saved.chatId||'').trim();
+  return {token,chatId,backupKey,botUsername:String(saved.botUsername||''),tokenConfigured:!!token,chatConfigured:!!chatId,encryptionKeyConfigured:backupKey.length>=24,storedToken:!!saved.tokenEncrypted,storedBackupKey:!!saved.backupKeyEncrypted,updatedAt:saved.updatedAt||null};
+}
+async function createDatabaseBackupAndSend(meta={}){
+  if(!LOCAL_DB)throw new Error('قاعدة SQLite غير مهيأة.');
+  const bot=databaseBackupBotConfig();
+  const token=bot.token;
+  const chatId=bot.chatId;
+  const backupKey=bot.backupKey;
+  if(!token||!chatId||backupKey.length<24)throw new Error('أكمل إعداد توكن البوت وChat ID من لوحة الإدارة ← قاعدة البيانات. مفتاح التشفير يُنشأ ويحفظ تلقائياً عند حفظ الإعدادات.');
+  const dir=path.join(DATA,'database-backups');fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const snapshot=path.join(dir,'sadairaq-'+process.pid+'-'+crypto.randomBytes(6).toString('hex')+'.sqlite');
+  let archive=null;
+  try{
+    LOCAL_DB.backupTo(snapshot);
+    archive=makeEncryptedArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),backupKey});
+    if(archive.buffer.length>45*1024*1024)throw new Error('حجم النسخة المشفرة تجاوز 45 ميغابايت؛ يلزم تقليل ملفات الوسائط أو استخدام قناة نقل مخصصة قبل الإرسال.');
+    const apiBase=String(process.env.TELEGRAM_API_BASE||'https://api.telegram.org').replace(/\/+$/,'');
+    const fd=new FormData();fd.append('chat_id',chatId);fd.append('document',new Blob([archive.buffer],{type:'application/octet-stream'}),archive.filename);
+    const sync=meta.sync||{};const caption=('نسخة احتياطية مشفرة — صدى العراق 4.0\n'+
+      'الإصدار: '+BUILD_ID.slice(-70)+'\n'+
+      'الخدمات المتزامنة: '+Number(sync.updated||0)+' | الأسعار: '+Number(sync.pricesChanged||0)+' | الأقسام: '+Number(sync.categoriesUpdated||0)+'\n'+
+      'الخدمات الجديدة بانتظار موافقة الإدارة: '+Number(sync.newServicesRequireApproval||0)+'\n'+
+      'الملف مشفر؛ مفتاح الاستعادة محفوظ بشكل مشفر ضمن إعدادات قاعدة البيانات على مساحة الخادم الدائمة.').slice(0,1000);
+    fd.append('caption',caption);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+    let response;
+    try{response=await fetch(`${apiBase}/bot${token}/sendDocument`,{method:'POST',body:fd,signal:controller.signal});}
+    finally{clearTimeout(timer);}
+    const text=await response.text();let result={};try{result=text?JSON.parse(text):{}}catch(_){result={description:text};}
+    if(!response.ok||result.ok!==true)throw new Error('Telegram رفض ملف النسخة الاحتياطية: '+String(result.description||response.status).slice(0,180));
+    const report={ok:true,createdAt:nowISO(),filename:archive.filename,encryptedBytes:archive.encryptedBytes,zipBytes:archive.zipBytes,fileCount:archive.fileCount,telegramMessageId:result.result?.message_id||null,database:LOCAL_DB.status(),sync:{updated:Number(sync.updated||0),pricesChanged:Number(sync.pricesChanged||0),categoriesUpdated:Number(sync.categoriesUpdated||0),newServicesRequireApproval:Number(sync.newServicesRequireApproval||0)}};
+    writeJSON('database-backup-status.json',report);return report;
+  }finally{try{fs.rmSync(snapshot,{force:true})}catch(_){}}
+}
+let DATABASE_AUTOMATION_RUNNING=false;
+let DATABASE_RESTORE_RUNNING=false;
+async function runDatabaseAutomationCycle(){
+  if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING||SHUTDOWN_STARTED)return {ok:false,busy:true};
+  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {ok:false,skipped:true,reason:'local-primary-not-enabled'};
+  if(!LOCAL_DB.status().nodeCount)return {ok:false,skipped:true,reason:'database-not-imported'};
+  DATABASE_AUTOMATION_RUNNING=true;
+  let sync={ok:false,providerErrors:['لم تبدأ مزامنة المزودين']};
+  try{
+    try{sync=await runProviderPriceSync({automatic:true,databaseBackup:true});}
+    catch(error){sync={ok:false,providerErrors:[String(error.message||error).slice(0,180)]};}
+    try{return await createDatabaseBackupAndSend({sync});}
+    catch(error){const failed={ok:false,createdAt:nowISO(),sync:{ok:sync.ok===true,updated:Number(sync.updated||0),pricesChanged:Number(sync.pricesChanged||0),categoriesUpdated:Number(sync.categoriesUpdated||0)},error:String(error.message||error).slice(0,240)};writeJSON('database-backup-status.json',failed);console.error('[DATABASE_BACKUP_FAILED]',failed.error);return failed;}
+  }finally{DATABASE_AUTOMATION_RUNNING=false;}
+}
+function startDatabaseAutomationScheduler(){
+  if(!LOCAL_DATABASE_PRIMARY||process.env.SADA_NETLIFY_FUNCTION==='true'||process.env.NODE_ENV==='test')return;
+  const interval=Math.max(10*60*1000,Math.min(60*60*1000,Number(process.env.SADA_DATABASE_BACKUP_INTERVAL_MS)||10*60*1000));
+  const timer=setInterval(()=>runDatabaseAutomationCycle().catch(e=>console.error('[DATABASE_AUTOMATION_ERROR]',String(e.message||e).slice(0,180))),interval);timer.unref?.();
+  const first=setTimeout(()=>runDatabaseAutomationCycle().catch(e=>console.error('[DATABASE_AUTOMATION_FIRST_RUN_ERROR]',String(e.message||e).slice(0,180))),45000);first.unref?.();
+}
+function mirrorImportedDatabaseRoots(root){
+  const obj=(v)=>v&&typeof v==='object'&&!Array.isArray(v)?v:{};
+  const users=obj(root.users);if(Object.keys(users).length)writeJSON('users.json',{users});
+  const orders=root.orders&&typeof root.orders==='object'?root.orders:{};
+  if(Object.keys(obj(orders)).length)writeJSON('orders.json',Array.isArray(orders)?orders:Object.entries(orders).map(([key,row])=>({...row,_k:key})));
+  const services=obj(root.services);if(Object.keys(services).length)writeJSON('services.json',services);
+  const meta=obj(root.categoryMeta);if(Object.keys(meta).length)writeJSON('category_meta.json',meta);
+  const providerServices=obj(root.providerServices);if(Object.keys(providerServices).length)writeJSON('provider_services.json',providerServices);
+  const settings=root.settings&&typeof root.settings==='object'?root.settings:{};
+  if(settings.catalogOrder||settings.catalogDeletedSections||settings.catalogDeletedFreeServices||settings.svcsVersion){
+    const cfg=readJSON('catalog_settings.json',{});if(settings.catalogOrder)cfg.catalogOrder=settings.catalogOrder;if(settings.catalogDeletedSections)cfg.catalogDeletedSections=settings.catalogDeletedSections;if(settings.catalogDeletedFreeServices)cfg.catalogDeletedFreeServices=settings.catalogDeletedFreeServices;if(settings.svcsVersion)cfg.firebaseSvcsVersion=settings.svcsVersion;writeJSON('catalog_settings.json',cfg);
+  }
+  if(root.adminFreeServices&&typeof root.adminFreeServices==='object')writeJSON('free_services.json',root.adminFreeServices);
+  if(root.adminFreeServiceGroups&&typeof root.adminFreeServiceGroups==='object')writeJSON('free_service_groups.json',root.adminFreeServiceGroups);
+}
+
 async function routeAPI(req,res,urlObj){
   const p=normalizedPath(urlObj.pathname);
   const originHeader=String(req.headers.origin||'').trim();
@@ -7420,6 +7758,157 @@ async function routeAPI(req,res,urlObj){
       console.warn('[USER_BAN_CHECK_UNAVAILABLE]',String(currentSession.username||'').slice(0,80),String(e.message||e).slice(0,120));
       return json(res,503,{ok:false,code:'account_ban_check_unavailable',error:'تعذر التحقق من حالة الحساب في قاعدة البيانات؛ لم نسمح بمتابعة الجلسة حفاظاً على أمان الحساب.'});
     }
+  }
+  if(p==='/api/admin/database/status'&&req.method==='GET'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const dbStatus=LOCAL_DB?.status?.()||{ready:false};const last=readJSON('database-backup-status.json',{});const bot=databaseBackupBotConfig();
+    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'SQLite rtdb_nodes':'Use /api/admin/database/firebase-status',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,persistentVolume:DATA_IS_EXTERNAL,dataDirectory:DATA,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,storedToken:bot.storedToken,botUsername:bot.botUsername,chatId:bot.chatId?bot.chatId.slice(0,2)+'••••'+bot.chatId.slice(-3):'',last},providerSync:readJSON('settings.json',{}).pricing?.lastResult||null});
+  }
+  if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const bot=databaseBackupBotConfig();
+    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,botUsername:bot.botUsername,chatId:bot.chatId,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',updatedAt:bot.updatedAt});
+  }
+  if(p==='/api/admin/database/bot-config'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    let b;try{b=await bodyJSON(req,24*1024)}catch(e){return json(res,e.statusCode||400,{ok:false,error:e.message||'الإعدادات غير صالحة.'});}
+    if(!DATA_IS_EXTERNAL&&process.env.NODE_ENV==='production')return json(res,503,{ok:false,persistent:false,error:'اربط Railway Volume دائماً واضبط SADA_DATA_DIR=/data قبل حفظ توكن البوت.'});
+    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح التشفير الدائم غير جاهز. اضبط SADA_ENCRYPTION_KEY أو SESSION_SECRET ثابتاً بطول 32 حرفاً على الأقل، أو اربط Railway Volume.'});
+    const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};
+    const hadBackupKey=!!(saved.backupKeyEncrypted||String(process.env.SADA_DATABASE_BACKUP_KEY||''));let backupKeyGenerated=false;
+    let token=String(b.token||'').trim(),verifiedBot=null;
+    if(token){
+      if(!validTelegramBotToken(token))return json(res,422,{ok:false,error:'صيغة توكن البوت غير صحيحة.'});
+      const check=await telegramApiRequest(token,'getMe',{},8000);
+      if(!check.ok)return json(res,check.status===401?422:503,{ok:false,error:check.status===401?'Telegram رفض التوكن. تحقق منه من BotFather.':'تعذر التحقق من البوت؛ لم نحفظ التوكن. '+String(check.description||check.error||'تحقق من اتصال الخادم.'),telegramStatus:check.status||null});
+      saved.tokenEncrypted=encryptSecret(token);saved.botUsername=String(check.resultInfo?.username||'');
+    }
+    let chatId=b.chatId===undefined?String(saved.chatId||process.env.SADA_DATABASE_BOT_CHAT_ID||''):normalizeTelegramChatTarget(b.chatId);
+    if(chatId&&!validTelegramChatTarget(chatId))return json(res,422,{ok:false,error:'Chat ID غير صالح. استخدم رقم المحادثة أو @اسم_القناة.'});
+    if(chatId)saved.chatId=chatId;
+    let backupKey=String(b.backupKey||'').trim();
+    if(backupKey){if(backupKey.length<24||backupKey.length>256)return json(res,422,{ok:false,error:'مفتاح تشفير النسخ يجب أن يكون بين 24 و256 حرفاً.'});saved.backupKeyEncrypted=encryptSecret(backupKey);}
+    else if(!String(process.env.SADA_DATABASE_BACKUP_KEY||'')&&!saved.backupKeyEncrypted){backupKey=crypto.randomBytes(32).toString('base64url');saved.backupKeyEncrypted=encryptSecret(backupKey);backupKeyGenerated=true;}
+    saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
+    try{writeJSON('settings.json',settings);const reread=databaseBackupBotConfig();if(!reread.encryptionKeyConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من مفتاح التشفير بعد الحفظ.'});}
+    catch(e){return json(res,503,{ok:false,persistent:false,error:'تعذر حفظ إعدادات البوت على التخزين الدائم: '+String(e.message||e).slice(0,140)});}
+    const result=databaseBackupBotConfig();
+    return json(res,200,{ok:true,persistent:true,tokenConfigured:result.tokenConfigured,chatConfigured:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,chatId:result.chatId,backupKeyGenerated,message:'تم حفظ إعدادات بوت قاعدة البيانات بشكل مشفّر على مساحة الخادم الخاصة.'});
+  }
+  if(p==='/api/admin/database/bot-discover-chat'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const bot=databaseBackupBotConfig();if(!bot.token)return json(res,409,{ok:false,error:'احفظ توكن البوت أولاً.'});
+    const apiBase=String(process.env.TELEGRAM_API_BASE||'https://api.telegram.org').replace(/\/+$/,'');
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+    try{const response=await fetch(`${apiBase}/bot${bot.token}/getUpdates?limit=50&allowed_updates=%5B%22message%22%2C%22channel_post%22%5D`,{signal:controller.signal});const raw=await response.text();let payload={};try{payload=raw?JSON.parse(raw):{}}catch(_){};if(!response.ok||payload.ok!==true)return json(res,503,{ok:false,error:'تعذر قراءة تحديثات البوت: '+String(payload.description||response.status).slice(0,140)});const rows=Array.isArray(payload.result)?payload.result:[];let found=null;for(let i=rows.length-1;i>=0&&!found;i--){const chat=rows[i]?.message?.chat||rows[i]?.channel_post?.chat;if(chat?.id!==undefined)found={id:String(chat.id),type:String(chat.type||''),title:String(chat.title||chat.username||chat.first_name||'')};}if(!found)return json(res,404,{ok:false,error:'لم نعثر على محادثة. افتح البوت في تيليجرام وأرسل له /start ثم أعد المحاولة.'});return json(res,200,{ok:true,chatId:found.id,chatType:found.type,chatTitle:found.title,message:'تم العثور على المحادثة. احفظ Chat ID ضمن إعدادات البوت.'});}
+    catch(e){return json(res,503,{ok:false,error:'تعذر الاتصال بتيليجرام: '+String(e.message||e).slice(0,140)});}finally{clearTimeout(timer);}
+  }
+  if(p==='/api/admin/database/restore-archive'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(!LOCAL_DATABASE_PRIMARY)return json(res,409,{ok:false,error:'لتشغيل الموقع دون Firebase، اضبط SADA_DATABASE_MODE=local-primary في Railway ثم أعد النشر.'});
+    if(!LOCAL_DB)return json(res,503,{ok:false,error:'قاعدة SQLite غير جاهزة.'});
+    if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING)return json(res,409,{ok:false,error:'هناك مزامنة أو استعادة قاعدة بيانات تعمل الآن. أعد المحاولة بعد انتهائها.'});
+    if(process.env.NODE_ENV==='production'&&!DATA_IS_EXTERNAL)return json(res,503,{ok:false,error:'اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data قبل استعادة قاعدة البيانات.'});
+    if(String(req.headers['x-sada-database-restore-confirmation']||'')!=='REPLACE_LOCAL_DATABASE')return json(res,428,{ok:false,error:'يلزم تأكيد استبدال قاعدة SQLite المحلية بالنسخة المرفوعة.'});
+    let filename='backup.zip.enc';try{filename=decodeURIComponent(String(req.headers['x-sada-backup-filename']||filename)).slice(0,180)}catch(_){return json(res,400,{ok:false,error:'اسم ملف النسخة غير صالح.'});}
+    if(!/\.(?:zip|enc)$/i.test(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP أو ZIP المشفّر الصادر من بوت صدى العراق.'});
+    // Reserve the restore lock before reading the request body so two large uploads cannot race.
+    DATABASE_RESTORE_RUNNING=true;
+    let bytes;try{bytes=await bodyBuffer(req,50*1024*1024)}catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,e.statusCode||400,{ok:false,error:e.message||'تعذر قراءة الملف.'});}
+    const bot=databaseBackupBotConfig();const isPlainZip=bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50;const isEncryptedSada=bytes.length>=8&&bytes.subarray(0,8).toString('ascii')==='SADAENC1';if(!isPlainZip&&!isEncryptedSada){DATABASE_RESTORE_RUNNING=false;return json(res,415,{ok:false,error:'صيغة الملف غير معروفة؛ ارفع ZIP أو ZIP.ENC الصادر من بوت صدى العراق.'});}if(isEncryptedSada&&(!bot.backupKey||bot.backupKey.length<24)){DATABASE_RESTORE_RUNNING=false;return json(res,409,{ok:false,error:'مفتاح فك النسخة المشفرة غير متوفر. احفظ إعدادات البوت من قسم قاعدة البيانات نفسه.'});}
+    const tmpDir=path.join(DATA,'tmp');fs.mkdirSync(tmpDir,{recursive:true,mode:0o700});const uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip.enc');
+    try{fs.writeFileSync(uploadPath,bytes,{flag:'wx',mode:0o600});}
+    catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,507,{ok:false,error:'تعذر حفظ ملف الرفع المؤقت: '+String(e.message||e).slice(0,120)});}
+    const validationDir=path.join(tmpDir,'validate-'+crypto.randomBytes(8).toString('hex'));
+    let validation=null,preRestorePath='';
+    const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,backupKey:bot.backupKey,botUsername:bot.botUsername};
+    const previousRecoveryMode=LOCAL_DATABASE_RECOVERY_MODE;
+    try{
+      validation=restoreDatabaseArchive({archivePath:uploadPath,dataDir:validationDir,backupKey:isPlainZip?'':bot.backupKey,replace:false});
+      const checkDb=createLocalRtdb({filename:path.join(validationDir,'sadairaq.sqlite')});
+      const restoredStatus=checkDb.status();
+      if(!restoredStatus.nodeCount)throw new Error('النسخة تحتوي قاعدة فارغة؛ أوقفنا الاستعادة.');
+      checkDb.close();
+      // Create an independent rollback point before closing the live SQLite handle.
+      const safetyDir=path.join(DATA,'database-backups');fs.mkdirSync(safetyDir,{recursive:true,mode:0o700});
+      preRestorePath=path.join(safetyDir,'before-restore-'+new Date().toISOString().replace(/[:.]/g,'-')+'.sqlite');
+      LOCAL_DB.backupTo(preRestorePath);
+      LOCAL_DB.close();LOCAL_DB=null;
+      try{
+        const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,backupKey:isPlainZip?'':bot.backupKey,replace:true});
+        LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
+        const dbAfter=LOCAL_DB.status();if(!dbAfter.nodeCount)throw new Error('تم فك النسخة لكن قاعدة SQLite الجديدة فارغة.');
+        // Keep the currently verified backup-bot connection even when restoring an older archive.
+        const restoredSettings=readJSON('settings.json',{});if(currentDatabaseBotConfig.token&&currentDatabaseBotConfig.backupKey.length>=24){restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),tokenEncrypted:encryptSecret(currentDatabaseBotConfig.token),backupKeyEncrypted:encryptSecret(currentDatabaseBotConfig.backupKey),chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};writeJSON('settings.json',restoredSettings);}
+        LOCAL_DATABASE_RECOVERY_MODE=false;
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,preRestorePath});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,message:'تم فحص النسخة واستعادة قاعدة صدى العراق. أعد تسجيل الدخول إذا انتهت صلاحية الجلسة.'});
+      }catch(applyError){
+        try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
+        if(preRestorePath&&fs.existsSync(preRestorePath)){
+          try{const rollbackTmp=LOCAL_DATABASE_FILE+'.rollback-'+crypto.randomBytes(5).toString('hex');fs.copyFileSync(preRestorePath,rollbackTmp);fs.renameSync(rollbackTmp,LOCAL_DATABASE_FILE);for(const suffix of ['-wal','-shm']){try{fs.rmSync(LOCAL_DATABASE_FILE+suffix,{force:true})}catch(_){}}LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});LOCAL_DATABASE_RECOVERY_MODE=previousRecoveryMode;}
+          catch(rollbackError){console.error('[DATABASE_RESTORE_ROLLBACK_FAILED]',String(rollbackError.message||rollbackError).slice(0,160));try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE})}catch(reopenError){console.error('[DATABASE_RESTORE_REOPEN_FAILED]',String(reopenError.message||reopenError).slice(0,140));}}
+        }else{try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE})}catch(reopenError){console.error('[DATABASE_RESTORE_REOPEN_FAILED]',String(reopenError.message||reopenError).slice(0,140));}}
+        throw applyError;
+      }
+    }catch(e){return json(res,422,{ok:false,verified:false,error:'لم تكتمل الاستعادة ولم نعلن نجاحها: '+String(e.message||e).slice(0,200),rollbackSnapshot:preRestorePath?path.basename(preRestorePath):null});}
+    finally{DATABASE_RESTORE_RUNNING=false;try{fs.rmSync(uploadPath,{force:true});}catch(_){}try{fs.rmSync(validationDir,{recursive:true,force:true});}catch(_){}}
+  }
+  if(p==='/api/admin/database/import-firebase'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(!LOCAL_DB)return json(res,503,{ok:false,error:'قاعدة SQLite المحلية غير مهيأة.'});
+    if(LOCAL_DATABASE_PRIMARY)return json(res,409,{ok:false,error:'الموقع يعمل الآن على SQLite. لا يمكن استيراد Firebase بعد تفعيل القاعدة المحلية.'});
+    if(!FIREBASE_DATABASE_URL)return json(res,503,{ok:false,error:'رابط Firebase غير مضبوط للاستيراد.'});
+    const before=LOCAL_DB.status();if(before.nodeCount)return json(res,409,{ok:false,error:'قاعدة SQLite تحتوي بيانات بالفعل؛ لم نستبدلها. خذ نسخة احتياطية أو استخدم إجراء استعادة منفصل.'});
+    let imported;try{
+      const remote=await firebaseRequest('', 'GET', undefined, 120000);
+      const root=remote.data;
+      if(!root||typeof root!=='object'||Array.isArray(root)||!root.users&&!root.services&&!root.orders)return json(res,422,{ok:false,error:'البيانات المستلمة من Firebase لا تحتوي جذر حسابات/خدمات/طلبات معروفاً؛ أوقفنا الاستيراد.'});
+      imported=LOCAL_DB.importRoot(root,{replace:false});
+      let mirrorWarning='';try{mirrorImportedDatabaseRoots(root)}catch(error){mirrorWarning=String(error.message||error).slice(0,180);console.warn('[SQLITE_IMPORT_MIRROR_WARNING]',mirrorWarning);}
+      const countRows=value=>value&&typeof value==='object'?Object.keys(value).length:0;
+      const rootCounts={users:countRows(root.users),orders:countRows(root.orders),services:countRows(root.services),categories:countRows(root.categoryMeta)};
+      const report={ok:true,importedAt:nowISO(),source:'firebase-realtime-database',counts:rootCounts,database:imported,mirrorWarning};writeJSON('firebase-to-sqlite-import-report.json',report);
+      return json(res,200,{...report,nextStep:'بعد التأكد من الأعداد، اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data ثم SADA_DATABASE_MODE=local-primary وأعد النشر. لا تحذف أسرار Firebase قبل التحقق من الحسابات والأرصدة.'});
+    }catch(error){return json(res,502,{ok:false,error:'فشل استيراد Firebase إلى SQLite ولم نفعّل القاعدة المحلية: '+String(error.message||error).slice(0,220),database:LOCAL_DB.status()});}
+  }
+  if(p==='/api/admin/database/provider-sync'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(DATABASE_RESTORE_RUNNING)return json(res,409,{ok:false,error:'توجد عملية استعادة قاعدة البيانات؛ أعد مزامنة المزودين بعد انتهائها.'});
+    if(!LOCAL_DATABASE_PRIMARY)return json(res,409,{ok:false,error:'فعّل local-primary بعد استيراد قاعدة Firebase أولاً.'});
+    const result=await runProviderPriceSync({manual:true,automatic:true,databaseBackup:false});
+    return json(res,result.ok?200:502,{ok:result.ok===true,result,storageMode:'sqlite-local-primary'});
+  }
+  if(p==='/api/admin/database/backup'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(DATABASE_RESTORE_RUNNING)return json(res,409,{ok:false,error:'توجد عملية استعادة قاعدة البيانات؛ أعد النسخ الاحتياطي بعد انتهائها.'});
+    if(!LOCAL_DB||!LOCAL_DB.status().nodeCount)return json(res,409,{ok:false,error:'قاعدة SQLite لا تحتوي بيانات مستوردة بعد.'});
+    try{return json(res,200,{ok:true,backup:await createDatabaseBackupAndSend({sync:readJSON('settings.json',{}).pricing?.lastResult||{}})});}
+    catch(error){return json(res,502,{ok:false,error:String(error.message||error).slice(0,240)});}
+  }
+  if(p==='/api/local-db'&&['GET','POST'].includes(req.method)){
+    if(!LOCAL_DATABASE_PRIMARY)return json(res,409,{ok:false,error:'واجهة SQLite غير مفعلة؛ لا تزال قاعدة Firebase هي المصدر الأساسي.'});
+    if(!LOCAL_DB)return json(res,503,{ok:false,error:'قاعدة SQLite غير جاهزة.'});
+    const who=session(req);let pathname='';
+    if(req.method==='GET'){
+      pathname=String(urlObj.searchParams.get('path')||'');let query={};try{query=JSON.parse(urlObj.searchParams.get('query')||'{}')}catch(_){return json(res,400,{ok:false,error:'استعلام قاعدة البيانات غير صالح.'});}
+      if(!localDatabaseReadAllowed(pathname,who,query))return json(res,403,{ok:false,error:'غير مصرح بقراءة هذا المسار.'});
+      try{const raw=LOCAL_DB.get(pathname);const safe=localDatabaseFilterForUser(pathname,raw,who,query);const data=who?.role==='admin'&&Object.keys(query||{}).length?LOCAL_DB.query(pathname,query):safe;return json(res,200,{ok:true,data:data===undefined?null:data,revision:LOCAL_DB.status().revision});}
+      catch(error){return json(res,400,{ok:false,error:String(error.message||error).slice(0,160)});}
+    }
+    const b=await bodyJSON(req,8*1024*1024);pathname=String(b.path||'');const op=String(b.op||'');
+    const allowed=localDatabaseUserWriteAllowed(who,op,pathname,b.value);
+    if(!allowed.ok)return json(res,403,{ok:false,error:allowed.error||'غير مصرح بكتابة هذا المسار.'});
+    try{
+      let result=null;
+      if(op==='set')result=LOCAL_DB.set(pathname,b.value);
+      else if(op==='update')result=LOCAL_DB.patch(pathname,b.value||{});
+      else if(op==='remove')result=LOCAL_DB.remove(pathname);
+      else if(op==='multiUpdate')result=LOCAL_DB.patch('',b.value||{});
+      else if(op==='cas')result=LOCAL_DB.compareAndSet(pathname,b.expected,b.value);
+      else return json(res,422,{ok:false,error:'عملية قاعدة البيانات غير مدعومة.'});
+      return json(res,200,{ok:true,result,revision:LOCAL_DB.status().revision});
+    }catch(error){return json(res,400,{ok:false,error:String(error.message||error).slice(0,180)});}
   }
   const maintenanceAllow=new Set(['/api/config','/api/health','/api/release','/api/session','/api/auth','/api/auth/login','/api/auth/register','/api/auth/forgot-password','/api/auth/reset-password','/api/auth/verify-email']);
   if(maintenanceState.enabled===true&&currentSession?.role!=='admin'&&!maintenanceAllow.has(p))return json(res,503,{ok:false,maintenance:true,title:String(maintenanceState.title||'التطبيق متوقف مؤقتاً'),message:String(maintenanceState.message||maintenanceState.reason||'التطبيق تحت الصيانة المؤقتة. يرجى المحاولة لاحقاً.'),reason:String(maintenanceState.reason||''),imageUrl:String(maintenanceState.imageUrl||''),error:'التطبيق متوقف مؤقتاً للصيانة.'});
@@ -8203,7 +8692,7 @@ async function routeAPI(req,res,urlObj){
     const force=urlObj.searchParams.get('fresh')==='1';
     const snapshotEpoch=CATALOG_SNAPSHOT_EPOCH;
     const cached=CATALOG_SNAPSHOT_CACHE.get(cacheKey);
-    if(!force&&cached&&Date.now()-cached.at<15000)return json(res,200,{...cached.payload,cached:true});
+    if(!force&&cached&&Date.now()-cached.at<60000)return json(res,200,{...cached.payload,cached:true});
     let pending=null,ownsPending=false;
     try{
       pending=!force?CATALOG_SNAPSHOT_IN_FLIGHT.get(cacheKey):null;
@@ -8782,7 +9271,7 @@ async function routeAPI(req,res,urlObj){
 
   // Read-only live Firebase connectivity check. This performs a real authenticated read
   // against the configured database and never reports success from configuration alone.
-  if(p==='/api/admin/database/status'&&req.method==='GET'){
+  if(p==='/api/admin/database/firebase-status'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,connected:false,error:'غير مصرح'});
     const credentialStatus=firebaseServiceAccountStatus();
     const testingWithoutCredentials=process.env.NODE_ENV==='test'&&process.env.FIREBASE_ALLOW_UNAUTHENTICATED==='true';
@@ -8997,7 +9486,7 @@ async function routeAPI(req,res,urlObj){
     catch(e){return json(res,503,{ok:false,error:'تعذر قراءة ترتيب الأكثر مبيعاً من الطلبات والكتالوج الحقيقيين؛ لم نعرض أرقاماً تخمينية.',complete:false,detail:String(e?.message||e).slice(0,160),updatedAt:nowISO()});}
   }
   if(p==='/api/public/site-order-count'&&req.method==='GET'){
-    try{return json(res,200,await getPublicSiteOrderStats());}
+    try{return json(res,200,await getPublicSiteOrderStats({force:urlObj.searchParams.get('fresh')==='1'}));}
     catch(e){return json(res,503,{ok:false,error:'تعذر قراءة إجمالي الطلبات الحقيقي من قاعدة الموقع؛ لم نعرض رقماً تخمينياً.',detail:String(e?.message||e).slice(0,180),complete:false,updatedAt:nowISO()});}
   }
 
@@ -9956,7 +10445,7 @@ async function routeAPI(req,res,urlObj){
       if(String(verified||'')!==now)throw new Error('لم يؤكد Firebase حفظ نقطة التصفير.');
       writeJSON('stats_state.json',{resetAt:now});
       STATS_RESET_CACHE={at:Date.now(),resetAt:now,source:'firebase'};
-      PUBLIC_SITE_ORDER_STATS_CACHE={at:0,value:null};PUBLIC_SITE_ORDER_STATS_PROMISE=null;
+      PUBLIC_SITE_ORDER_STATS_CACHE={at:0,value:null};PUBLIC_SITE_ORDER_STATS_PROMISE=null;try{writeJSON(PUBLIC_SITE_ORDER_STATS_FILE,{schema:0,invalidatedAt:Date.now()});}catch(_){}
       ADMIN_DASHBOARD_CACHE={at:0,value:null,promise:null};ADMIN_DASHBOARD_RETRY_AFTER=0;invalidatePersistedAdminDashboardSnapshot();
       return json(res,200,{ok:true,resetAt:now,source:'firebase',preservedOriginalRecords:true});
     }catch(error){return json(res,503,{ok:false,error:'تعذر حفظ نقطة تصفير الإحصائيات في Firebase؛ لم نعلن نجاح العملية. '+String(error?.message||error).slice(0,180)});}
@@ -10247,7 +10736,7 @@ async function routeAPI(req,res,urlObj){
     // A not-yet-connected app must not wait for or silently query the old bundled RTDB.
     if(FIREBASE_ENABLED){try{const remote=await firebaseGetJson('config/telegramChannelUrl',1800);if(typeof remote==='string'&&remote.trim())telegramChannelUrl=remote.trim();else if(remote&&typeof remote.url==='string')telegramChannelUrl=remote.url.trim();}catch(_){}}
     if(!isValidTelegramChannelUrl(telegramChannelUrl)||['https://t.me/jgkhfcvn','https://t.me/hddjh55'].includes(telegramChannelUrl.replace(/\/$/,'')))telegramChannelUrl='https://t.me/jbhbhg58';
-    return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,storageMode:FIREBASE_ENABLED?'firebase+local':'local-only',firebase:firebaseWebConfig(),firebaseVapidKey:FIREBASE_ENABLED?String(process.env.FIREBASE_WEB_PUSH_VAPID_KEY||'').trim():'',maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,fixedRecharge:'5000 IQD = 4 USD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:i/FIXED_RATE})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl});
+    return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':(FIREBASE_ENABLED?'firebase+local':'local-only'),database:LOCAL_DB?.status?.()||null,firebase:firebaseWebConfig(),firebaseVapidKey:FIREBASE_ENABLED?String(process.env.FIREBASE_WEB_PUSH_VAPID_KEY||'').trim():'',maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,fixedRecharge:'5000 IQD = 4 USD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:i/FIXED_RATE})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl});
   }
   if(p==='/api/auth/google-config'&&req.method==='GET'){return json(res,200,{ok:true,enabled:!!String(process.env.GOOGLE_CLIENT_ID||'').trim(),clientId:String(process.env.GOOGLE_CLIENT_ID||'').trim()});}
   if(p==='/api/auth/captcha'&&req.method==='GET'){const wait=rateLimit(req,'captcha');if(wait)return json(res,429,{ok:false,error:'طلبات تحقق كثيرة؛ أعد المحاولة بعد قليل.'},{'Retry-After':String(wait)});return json(res,200,{ok:true,...issueMathCaptcha(req)});}
@@ -10281,7 +10770,7 @@ async function routeAPI(req,res,urlObj){
         const now=nowISO();
         const user={username:u,name,email,emailVerified:false,emailVerificationRequired:false,passwordHash:hashPassword(pw),balance:0,level:'مبتدئ',telegram:'',phone:'',joined:now,lastLoginAt:now,totalSpent:0,totalOrders:0,role:'user',storageMode:'local-only'};
         store.users[u]=user;
-        try{writeJSON('users.json',store);}catch(e){console.error('[AUTH_REGISTER_LOCAL_WRITE_FAILED]',String(e.message||e).slice(0,180));return json(res,507,{ok:false,error:'تعذر حفظ الحساب محلياً على الاستضافة. تحقق من صلاحية مجلد البيانات أو ربط Railway Volume.'});}
+        try{writeJSON('users.json',store);if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB)LOCAL_DB.set('users/'+firebaseSafeKey(u),user);}catch(e){console.error('[AUTH_REGISTER_LOCAL_WRITE_FAILED]',String(e.message||e).slice(0,180));return json(res,507,{ok:false,error:'تعذر حفظ الحساب محلياً على الاستضافة. تحقق من صلاحية مجلد البيانات أو ربط Railway Volume.'});}
         const sessionToken=setSession(res,{role:'user',username:u});
         const clean={...user};delete clean.password;delete clean.passwordHash;
         return json(res,200,{ok:true,role:'user',username:u,user:clean,sessionToken,emailVerificationRequired:false,storageMode:'local-only',message:'تم إنشاء الحساب وحفظه في تخزين الموقع المحلي؛ Firebase غير مطلوب للتسجيل.'});
@@ -10365,7 +10854,10 @@ async function routeAPI(req,res,urlObj){
     // If this is actually a username (including a legacy username formatted as an email),
     // preserve username login after the email lookup returns no match.
     if(!user&&!remoteLookupFailed){const found=Object.entries(store.users||{}).find(([key,val])=>key.toLowerCase()===u.toLowerCase()||String(val?.username||'').toLowerCase()===u.toLowerCase());if(found){actualUsername=found[0];user=found[1];}}
-    if(!user&&!remoteLookupFailed){try{remoteRecord=await findRemoteUserByUsername(u);if(remoteRecord){actualUsername=remoteRecord.username||u;user=remoteRecord.user;}}catch(e){remoteLookupFailed=true;console.warn('Legacy Firebase login lookup failed:',String(e.message||e).slice(0,120));}}
+    if(!user&&!remoteLookupFailed){try{remoteRecord=await findRemoteUserByUsername(u);if(remoteRecord){actualUsername=remoteRecord.username||u;user=remoteRecord.user;}}catch(e){remoteLookupFailed=true;console.warn('Legacy account login lookup failed:',String(e.message||e).slice(0,120));}}
+    // In SQLite-primary mode the persistent database is authoritative, not the JSON mirror.
+    // Always refresh the user row before verifying the password or returning profile data.
+    if(LOCAL_DATABASE_PRIMARY&&!remoteLookupFailed){try{const authoritative=await findRemoteUserByUsername(actualUsername);if(authoritative){remoteRecord=authoritative;actualUsername=authoritative.username||actualUsername;user=authoritative.user;}else user=null;}catch(e){remoteLookupFailed=true;console.warn('[SQLITE_LOGIN_LOOKUP_FAILED]',String(e.message||e).slice(0,140));}}
     if(user&&String(user.passwordHash||user.password||user.passHash||user.pass||'').length>0&&verifyPassword(pw,user.passwordHash||user.password||user.passHash||user.pass||'')){
       if(isSadaAdminBannedAccount(user)||SADA_ADMIN_BANNED_USERNAMES.has(String(actualUsername||u).trim().toLowerCase()))return json(res,403,{ok:false,code:'account_banned',error:'تم حظر حسابك من تسجيل الدخول. يرجى التواصل مع الإدارة.'});
       // Mirror a remote-only legacy account locally without replacing its financial/order fields.
@@ -10430,8 +10922,9 @@ async function routeAPI(req,res,urlObj){
     // when a Railway proxy/browser drops HttpOnly cookie state.
     const fresh=setSession(res,{role:s.role,username:s.username,sessionId:String(s.sessionId||token)});
     if(s.role==='admin')return json(res,200,{ok:true,authenticated:true,role:'admin',username:s.username,sessionToken:fresh});
-    const store=readJSON('users.json',{users:{}}); const u=store.users?.[s.username]||null;
-    const clean=u?{...u}:{}; delete clean.password; delete clean.passwordHash;
+    const store=readJSON('users.json',{users:{}});let u=store.users?.[s.username]||null;
+    if(LOCAL_DATABASE_PRIMARY){try{const current=await findRemoteUserByUsername(s.username);u=current?.user||null;}catch(error){return json(res,503,{ok:false,authenticated:false,error:'تعذر قراءة حسابك من قاعدة صدى العراق المحلية. أعد المحاولة.'});}}
+    const clean=u?{...u}:{}; delete clean.password; delete clean.passwordHash; delete clean.pass; delete clean.passHash; delete clean.googleSub;
     return json(res,200,{ok:true,authenticated:true,role:'user',username:s.username,user:Object.keys(clean).length?clean:null,sessionToken:fresh,localUserRecord:!!u});
   }
   if(p==='/api/settings' && req.method==='GET'){
@@ -10610,11 +11103,15 @@ async function routeAPI(req,res,urlObj){
     const summaryStatus=o=>{const raw=String(o?.status||o?.providerStatus||o?.provider_status||o?.smmStatus||o?.state||'pending').trim().toLowerCase();return ({'complete':'completed','success':'completed','successful':'completed','done':'completed','finished':'completed','in_progress':'processing','in progress':'processing','waiting':'pending','canceled':'cancelled'}[raw]||raw);};
     const addSummaryOrder=(o,sourceKey='')=>{const id=String(o.id||o.siteOrderId||o.localId||o.orderId||o.order_id||o.providerOrderId||o.smmpartyOrderId||sourceKey||o.createdAt||'');if(!id)return;const key=usernameNorm+'|'+id;const prior=orderMap.get(key)||{};const usdRaw=o.chargeUsd??o.chargeUSD??o.totalUsd??o.priceUsd??o.amountUsd??o.amountUSD;const usd=Number(usdRaw);const iqRaw=o.totalIQD??o.chargeIqd??o.chargeIQD??o.amountIQD??o.total;const iq=Number(iqRaw);const amountUsd=Number.isFinite(usd)&&usd>=0?usd:(Number.isFinite(prior.amountUsd)?prior.amountUsd:undefined);const totalIQD=Number.isFinite(iq)&&iq>0?iq:(Number.isFinite(amountUsd)&&amountUsd>=0?Number((amountUsd*FIXED_RATE).toFixed(4)):Number(prior.totalIQD||0));const status=summaryStatus(o);const previous=String(prior.status||'pending');const mergedStatus=prior.status&&previous==='completed'?previous:status;orderMap.set(key,{...prior,...o,id,user:uname,totalIQD,amountUsd,status:mergedStatus,createdAt:String(o.createdAt||o.created_date||prior.createdAt||''),legacyHistory:!!(o.legacyHistory||prior.legacyHistory)});};
     for(const o of localOrders)addSummaryOrder(o);
+    const localProfile=readJSON('users.json',{users:{}}).users?.[uname]||{};
+    const preferredFirebaseKey=String(localProfile.firebaseKey||localProfile.firebaseUid||localProfile.uid||localProfile.databaseKey||'').trim();
+    // The order archive and account record are independent Firebase reads; overlap them instead of serially waiting.
+    const remoteUserPromise=findRemoteUserByUsername(uname,preferredFirebaseKey).then(found=>found?.user||null).catch(()=>null);
     let ordersSource='hosting-file';let ordersReadWarning='';
     try{const fbResult=await firebaseGetUserOrders(uname,6500);const fbOrders=fbResult.data;if(fbOrders&&typeof fbOrders==='object'){for(const [key,o] of collectionEntries(fbOrders)){if(!o||typeof o!=='object'||o.event||ownerOf(o)!==usernameNorm)continue;addSummaryOrder(o,key);}ordersSource=fbResult.source==='firebase-index-fallback'?'hosting-file+firebase-index-fallback':'hosting-file+firebase';}}catch(e){ordersReadWarning='تعذر قراءة بعض الطلبات من Firebase؛ الإحصائيات قد لا تتضمن السجلات البعيدة.';console.warn('user summary remote orders unavailable:',String(e.message||e).slice(0,100))}
     const orders=[...orderMap.values()];const spentIQD=orders.reduce((a,o)=>a+Math.max(0,Number(o.totalIQD||((Number(o.amountUsd)||0)*FIXED_RATE))||0),0);
-    const refs=readJSON('refunds.json',[]).filter(x=>String(x.user||'')===uname);let refundedIQD=refs.reduce((a,r)=>a+Math.max(0,Number(r.amountIQD||0)),0);let remoteUser=null;try{const foundUser=await findRemoteUserByUsername(uname);remoteUser=foundUser?.user||null}catch(_){}if(remoteUser?.sadaRefunds&&typeof remoteUser.sadaRefunds==='object'){const remoteRefunded=Object.values(remoteUser.sadaRefunds).reduce((a,r)=>a+Math.max(0,Number(r?.totalIQD||0)),0);refundedIQD=Math.max(refundedIQD,remoteRefunded)}
-    const er=readJSON('earn_requests.json',[]).filter(x=>String(x.user||'')===uname&&x.status==='approved');const rewardsUSD=Math.max(Number(remoteUser?.sadaEarnTotalUSD||0),er.reduce((a,r)=>a+Math.max(0,Number(r.rewardUSD||0)),0));const localProfile=readJSON('users.json',{users:{}}).users?.[uname]||{};const localBalance=localProfile.balance;const balanceIQD=Number(remoteUser?.balance??localBalance??s.balance??0);const email=String(remoteUser?.email||remoteUser?.mail||localProfile.email||'');const verifiedRaw=remoteUser?.emailVerified??localProfile.emailVerified;const emailVerified=verifiedRaw===true||String(verifiedRaw||'').toLowerCase()==='true';const requiredRaw=remoteUser?.emailVerificationRequired??localProfile.emailVerificationRequired;const emailVerificationRequired=requiredRaw!==false;const profile={username:uname,name:String(remoteUser?.name||remoteUser?.fullName||localProfile.name||localProfile.fullName||uname),email,emailVerified,emailVerificationRequired,phone:String(remoteUser?.phone||localProfile.phone||''),joined:String(remoteUser?.joined||remoteUser?.createdAt||localProfile.joined||localProfile.createdAt||''),createdAt:String(remoteUser?.createdAt||localProfile.createdAt||localProfile.joined||''),lastLoginAt:String(remoteUser?.lastLoginAt||localProfile.lastLoginAt||''),level:String(remoteUser?.level||localProfile.level||'مبتدئ')};
+    const refs=readJSON('refunds.json',[]).filter(x=>String(x.user||'')===uname);let refundedIQD=refs.reduce((a,r)=>a+Math.max(0,Number(r.amountIQD||0)),0);const remoteUser=await remoteUserPromise;if(remoteUser?.sadaRefunds&&typeof remoteUser.sadaRefunds==='object'){const remoteRefunded=Object.values(remoteUser.sadaRefunds).reduce((a,r)=>a+Math.max(0,Number(r?.totalIQD||0)),0);refundedIQD=Math.max(refundedIQD,remoteRefunded)}
+    const er=readJSON('earn_requests.json',[]).filter(x=>String(x.user||'')===uname&&x.status==='approved');const rewardsUSD=Math.max(Number(remoteUser?.sadaEarnTotalUSD||0),er.reduce((a,r)=>a+Math.max(0,Number(r.rewardUSD||0)),0));const localBalance=localProfile.balance;const balanceIQD=Number(remoteUser?.balance??localBalance??s.balance??0);const email=String(remoteUser?.email||remoteUser?.mail||localProfile.email||'');const verifiedRaw=remoteUser?.emailVerified??localProfile.emailVerified;const emailVerified=verifiedRaw===true||String(verifiedRaw||'').toLowerCase()==='true';const requiredRaw=remoteUser?.emailVerificationRequired??localProfile.emailVerificationRequired;const emailVerificationRequired=requiredRaw!==false;const profile={username:uname,name:String(remoteUser?.name||remoteUser?.fullName||localProfile.name||localProfile.fullName||uname),email,emailVerified,emailVerificationRequired,phone:String(remoteUser?.phone||localProfile.phone||''),joined:String(remoteUser?.joined||remoteUser?.createdAt||localProfile.joined||localProfile.createdAt||''),createdAt:String(remoteUser?.createdAt||localProfile.createdAt||localProfile.joined||''),lastLoginAt:String(remoteUser?.lastLoginAt||localProfile.lastLoginAt||''),level:String(remoteUser?.level||localProfile.level||'مبتدئ')};
     const completedStates=new Set(['completed','complete','success','successful','done','finished']);const activeStates=new Set(['pending','processing','in_progress','in progress','queued','awaiting']);const completedOrders=orders.filter(o=>completedStates.has(String(o.status||'').toLowerCase())).length;const activeOrders=orders.filter(o=>activeStates.has(String(o.status||'').toLowerCase())).length;const lastOrderAt=orders.map(o=>o.createdAt).filter(Boolean).sort((a,b)=>(Date.parse(b)||0)-(Date.parse(a)||0))[0]||'';
     return json(res,200,{ok:true,profile,orders:orders.length,completedOrders,activeOrders,lastOrderAt,spentIQD:Number(spentIQD.toFixed(4)),refundedIQD:Number(refundedIQD.toFixed(4)),rewardsUSD:Number(rewardsUSD.toFixed(6)),balanceIQD,currency:'IQD',ordersSource,warning:ordersReadWarning||undefined,checkedAt:nowISO()});
   }
@@ -11333,7 +11830,7 @@ async function routeAPI(req,res,urlObj){
     try { buildFile=fs.readFileSync(path.join(ROOT,'BUILD_ID.txt'),'utf8').trim(); } catch(_) {}
     let releasePackage={},releaseConfig={},addonText='';try{releasePackage=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8'))}catch(_){}try{releaseConfig=JSON.parse(fs.readFileSync(path.join(ROOT,'config.json'),'utf8'))}catch(_){}try{addonText=fs.readFileSync(path.join(ROOT,'api-addon.js'),'utf8')}catch(_){}const addonVersion=String(addonText.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addonText.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;const deferredRuntimeScriptCount=(String(fs.readFileSync(path.join(ROOT,'index.html'),'utf8')).match(/<script\b[^>]*type=["']application\/x-sada-deferred-runtime["']/gi)||[]).length;const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&fs.readFileSync(path.join(ROOT,'index.html'),'utf8').includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP');const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&String(releasePackage.version||'').split('.').slice(0,2).join('.')===APP_VERSION&&releasePackage.buildId===BUILD_ID&&releaseConfig.version===APP_VERSION&&releaseConfig.buildId===BUILD_ID&&addonConsistent&&deferredRuntimeConsistent;
     const dbInfo=firebaseDatabaseDiagnosticInfo();
-    const health={ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,deferredRuntimeScriptCount,deferredRuntimeConsistent,versionFile,buildFile,deploymentConsistent,dataStorageMode:DATA_IS_EXTERNAL?'external-directory':'release-local',firebaseUrlConfigured:!!FIREBASE_DATABASE_URL,firebaseDatabaseSource:FIREBASE_DATABASE_URL_SOURCE,firebaseServerAuthConfigured:firebaseAuthAvailable(),firebaseDatabaseDriver:firebaseAdminEnabled()?'admin-sdk':'rest-oauth',priceGuard:PRICE_GUARD_ENABLED,securityPatch:'1.6.92',providerCount:Object.keys(providerStore().providers||{}).length,time:new Date().toISOString(),node:process.version};
+    const health={ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,deferredRuntimeScriptCount,deferredRuntimeConsistent,versionFile,buildFile,deploymentConsistent,dataStorageMode:DATA_IS_EXTERNAL?'external-directory':'release-local',databaseMode:LOCAL_DATABASE_PRIMARY?'sqlite-local-primary':'firebase-primary',databaseRecoveryMode:LOCAL_DATABASE_RECOVERY_MODE,localDatabase:LOCAL_DB?{engine:'sqlite',ready:LOCAL_DB.status().ready,nodeCount:LOCAL_DB.status().nodeCount,revision:LOCAL_DB.status().revision}:null,firebaseUrlConfigured:!!FIREBASE_DATABASE_URL,firebaseDatabaseSource:FIREBASE_DATABASE_URL_SOURCE,firebaseServerAuthConfigured:firebaseAuthAvailable(),firebaseDatabaseDriver:firebaseAdminEnabled()?'admin-sdk':'rest-oauth',priceGuard:PRICE_GUARD_ENABLED,securityPatch:'1.6.92',providerCount:Object.keys(providerStore().providers||{}).length,time:new Date().toISOString(),node:process.version};
     // Keep operational configuration details private; only an authenticated admin can inspect them.
     if(isAdmin(req)){const credentialStatus=firebaseServiceAccountStatus();health.firebaseDatabase={host:dbInfo.host,source:dbInfo.source,databaseProjectHint:dbInfo.databaseProjectHint,serviceAccountProjectId:dbInfo.serviceAccountProjectId||null,configuredWebProjectId:dbInfo.configuredWebProjectId||null,serviceAccountProjectMatch:dbInfo.serviceAccountProjectMatch};health.securityConfig={sessionSecretConfigured:!!String(process.env.SESSION_SECRET||'').trim(),sessionSigningKeySource:SESSION_SECRET_SOURCE,sessionSigningKeyStable:['environment','firebase-service-credential','firebase-database-secret','admin-password-hash-env','sada-encryption-key','bundled-admin-auth-hash'].includes(SESSION_SECRET_SOURCE)||(DATA_IS_EXTERNAL&&['persistent-file','created-file'].includes(SESSION_SECRET_SOURCE)),dedicatedEncryptionKeyConfigured:!!String(process.env.SADA_ENCRYPTION_KEY||'').trim(),stableEncryptionAvailable:telegramEncryptionReady(),firebaseConfigured:!!FIREBASE_DATABASE_URL,firebaseServiceAccountConfigured:credentialStatus.ok,firebaseCredentialStatus:{ok:credentialStatus.ok,code:credentialStatus.code,source:credentialStatus.source,message:credentialStatus.message},firebaseDatabaseSecretConfigured:!!String(process.env.FIREBASE_DATABASE_SECRET||'').trim(),firebaseAuthAvailable:firebaseAuthAvailable(),emailServiceConfigured:!!(String(process.env.RESEND_API_KEY||'').trim()&&String(process.env.RESEND_FROM_EMAIL||process.env.EMAIL_FROM||'').trim()),telegramTokenFromEnvironment:!!String(process.env.TELEGRAM_BOT_TOKEN||'').trim(),adminPasswordFromEnvironment:!!(String(process.env.ADMIN_PASSWORD||'').trim()||String(process.env.ADMIN_PASSWORD_HASH||'').trim()),adminPasswordConfigured:adminPasswordConfigured()};}
     return json(res,200,health);
@@ -11607,7 +12104,7 @@ try{const migrated=ORDER_CACHE.migrateLegacy(readJSON('orders.json',[]));if(migr
 purgeCatalogServiceSnapshots(); // Also purge snapshots copied from legacy release-local DATA by ensureData().
 ensureTelegramDefaults();
 // Startup must never move, hide, or delete service rows/categories. Imports require an explicit admin action.
-if(process.env.SADA_NETLIFY_FUNCTION!=='true')startGlobalPriceSyncScheduler();
+if(process.env.SADA_NETLIFY_FUNCTION!=='true'){startGlobalPriceSyncScheduler();startDatabaseAutomationScheduler();}
 let ADMIN_DASHBOARD_CACHE={at:0,value:null,promise:null};
 function invalidatePersistedAdminDashboardSnapshot(){
   try{const state=readJSON('stats_state.json',{});if(state&&Object.prototype.hasOwnProperty.call(state,'dashboardSnapshot')){delete state.dashboardSnapshot;writeJSON('stats_state.json',state);}}
@@ -11894,7 +12391,7 @@ const server=http.createServer(async (req,res)=>{
     const u=new URL(req.url,`http://${req.headers.host||'localhost'}`);
     if(u.pathname==='/healthz'&&req.method==='GET'){
       const mem=process.memoryUsage();
-      return json(res,200,{ok:true,status:'ready',version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:fs.existsSync(ORDER_CACHE.usersDir),persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},checkedAt:nowISO()});
+      return json(res,200,{ok:true,status:'ready',version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:fs.existsSync(ORDER_CACHE.usersDir),persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,databaseMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',localDatabase:LOCAL_DB?.status?.()||null,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},checkedAt:nowISO()});
     }
     res._acceptEncoding=String(req.headers['accept-encoding']||'');
     // Never compress authentication/session or Telegram secret-management responses.

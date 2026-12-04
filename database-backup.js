@@ -1,0 +1,115 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const zlib = require('node:zlib');
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(buffer) {
+  let crc = 0xFFFFFFFF;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xFF] ^ (crc >>> 8);
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+function dosDateTime(date = new Date()) {
+  const year = Math.max(1980, date.getFullYear());
+  return {
+    date: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+    time: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2)
+  };
+}
+function zipBuffer(entries) {
+  if (!Array.isArray(entries) || entries.length > 65535) throw new Error('عدد ملفات النسخة الاحتياطية غير صالح.');
+  const localParts = [], centralParts = [];
+  let offset = 0;
+  const stamp = dosDateTime();
+  for (const entry of entries) {
+    const name = Buffer.from(String(entry.name || '').replace(/\\/g, '/').replace(/^\/+/, ''), 'utf8');
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || '');
+    if (!name.length || name.length > 65535 || data.length > 0xFFFFFFFF) throw new Error('اسم أو حجم ملف النسخة الاحتياطية غير صالح.');
+    const compressed = zlib.deflateRawSync(data, { level: 9 });
+    const crc = crc32(data);
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8); local.writeUInt16LE(stamp.time, 10); local.writeUInt16LE(stamp.date, 12);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(compressed.length, 18); local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26); local.writeUInt16LE(0, 28); name.copy(local, 30);
+    localParts.push(local, compressed);
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8); central.writeUInt16LE(8, 10); central.writeUInt16LE(stamp.time, 12); central.writeUInt16LE(stamp.date, 14);
+    central.writeUInt32LE(crc, 16); central.writeUInt32LE(compressed.length, 20); central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28); central.writeUInt16LE(0, 30); central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34); central.writeUInt16LE(0, 36); central.writeUInt32LE(0, 38); central.writeUInt32LE(offset, 42); name.copy(central, 46);
+    centralParts.push(central);
+    offset += local.length + compressed.length;
+  }
+  const centralDirectory = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(0, 4); eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDirectory.length, 12); eocd.writeUInt32LE(offset, 16); eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, centralDirectory, eocd]);
+}
+function encryptBackup(zip, secret) {
+  const password = String(secret || '');
+  if (password.length < 24) throw new Error('مفتاح تشفير النسخ الاحتياطية SADA_DATABASE_BACKUP_KEY مطلوب ويجب أن يكون 24 حرفاً على الأقل.');
+  const key = crypto.scryptSync(password, 'SadaIraq|database-backup|v1', 32);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(zip), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from('SADAENC1', 'ascii'), iv, tag, encrypted]);
+}
+function collectDataFiles(dataDir, options = {}) {
+  const excludeNames = new Set([
+    'sadairaq.sqlite', 'sadairaq.sqlite-wal', 'sadairaq.sqlite-shm',
+    'firebase-service-account.json', 'firebase-connection.json'
+  ]);
+  const excludedDirs = new Set(['database-backups', 'catalog-backups', 'tmp', 'temp']);
+  const files = [];
+  function walk(current, relative) {
+    for (const name of fs.readdirSync(current)) {
+      if (excludedDirs.has(name)) continue;
+      const full = path.join(current, name), rel = relative ? relative + '/' + name : name;
+      const stat = fs.lstatSync(full);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) walk(full, rel);
+      else if (stat.isFile() && !excludeNames.has(name) && !/\.(?:tmp|lock|zip|enc)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
+        files.push({ name: 'data/' + rel, data: fs.readFileSync(full) });
+      }
+    }
+  }
+  if (fs.existsSync(dataDir)) walk(dataDir, '');
+  return files;
+}
+function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, backupKey }) {
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const manifest = {
+    product: 'Sada Iraq',
+    archiveVersion: 1,
+    createdAt: now.toISOString(),
+    buildId: String(buildId || ''),
+    database: databaseStatus || {},
+    contents: ['sadairaq.sqlite', 'data/*'],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files'],
+    restore: 'فك تشفير الأرشيف أولاً، ثم استخرج sadairaq.sqlite وضعه في Railway Volume داخل SADA_DATA_DIR. انسخ ملفات مجلد data/ إلى مسار البيانات نفسه بعد أخذ نسخة من الملفات الحالية.'
+  };
+  const entries = [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
+    { name: 'sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
+    ...collectDataFiles(dataDir)
+  ];
+  const zip = zipBuffer(entries);
+  const encrypted = encryptBackup(zip, backupKey);
+  return { buffer: encrypted, filename: `SadaIraq_Database_${stamp}.zip.enc`, zipBytes: zip.length, encryptedBytes: encrypted.length, fileCount: entries.length, manifest };
+}
+module.exports = { zipBuffer, encryptBackup, collectDataFiles, makeEncryptedArchive };
