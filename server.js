@@ -328,7 +328,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -3706,20 +3706,21 @@ function sha256(v){ return crypto.createHash('sha256').update(String(v||'')).dig
 // provider credentials saved by older releases while the operator rotates to SADA_ENCRYPTION_KEY.
 const LEGACY_PROVIDER_ENCRYPTION_SECRET='sadairaq-session-secret-change-me';
 function persistentEncryptionSecret(){
-  // A random key is safe as a fallback only when DATA is on durable storage; never claim a
-  // release-local key will survive redeployment or encrypt remotely persisted secrets with it.
-  if(!DATA_IS_EXTERNAL)return '';
+  // Store a random key with restrictive file permissions beside the local data.
+  // With a Railway Volume it survives redeploys; without one it is intentionally
+  // release-local/temporary and the admin API reports persistent:false. This permits
+  // first-time provider/bot setup without silently claiming durability.
   const file=path.join(DATA,'.sada-encryption-key');
   try{
-    fs.mkdirSync(DATA,{recursive:true});
+    fs.mkdirSync(DATA,{recursive:true,mode:0o700});
     const existing=String(fs.readFileSync(file,'utf8')||'').trim();
     if(existing.length>=32)return existing;
   }catch(_){}
   try{
     const value=crypto.randomBytes(48).toString('base64url');
-    try{fs.writeFileSync(file,value,{encoding:'utf8',flag:'wx',mode:0o600});return value;}
+    try{fs.writeFileSync(file,value,{encoding:'utf8',flag:'wx',mode:0o600});if(!DATA_IS_EXTERNAL)console.warn('Temporary encryption key created in release-local storage; configure a Railway Volume to keep integration secrets after redeploy.');return value;}
     catch(e){if(e&&e.code==='EEXIST'){const existing=String(fs.readFileSync(file,'utf8')||'').trim();if(existing.length>=32)return existing;}throw e;}
-  }catch(e){console.warn('Persistent encryption key unavailable:',String(e.message||e).slice(0,100));return '';}
+  }catch(e){console.warn('Local encryption key unavailable:',String(e.message||e).slice(0,100));return '';}
 }
 function firebaseDerivedEncryptionSecret(){
   // Purpose-separated legacy key. Keep this derivation available for decryption after
@@ -7980,13 +7981,15 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const bot=databaseBackupBotConfig();
-    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,chatLinked:bot.chatConfigured,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt});
+    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured&&bot.encryptionKeyConfigured),tokenConfigured:bot.tokenConfigured,chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,chatLinked:bot.chatConfigured,persistent:DATA_IS_EXTERNAL,temporaryStorage:!DATA_IS_EXTERNAL,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     let b;try{b=await bodyJSON(req,24*1024)}catch(e){return json(res,e.statusCode||400,{ok:false,error:e.message||'الإعدادات غير صالحة.'});}
-    if(!DATA_IS_EXTERNAL&&process.env.NODE_ENV==='production')return json(res,503,{ok:false,persistent:false,error:'اربط Railway Volume دائماً واضبط SADA_DATA_DIR=/data قبل حفظ توكن البوت.'});
-    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح التشفير الدائم غير جاهز. اضبط SADA_ENCRYPTION_KEY أو SESSION_SECRET ثابتاً بطول 32 حرفاً على الأقل، أو اربط Railway Volume.'});
+    // A Railway Volume is required for durability across redeploys, but must not block
+    // initial verification/pairing. A local random encryption key permits setup when
+    // no Volume exists; the response explicitly marks that save as temporary.
+    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح التشفير الثابت غير جاهز. أضف SADA_ENCRYPTION_KEY بقيمة عشوائية لا تقل عن 32 حرفاً، أو اربط Railway Volume على /data حتى ينشأ المفتاح تلقائياً.'});
     const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};
     let token=String(b.token||'').trim(),backupKeyGenerated=false;
     if(token){
@@ -8006,7 +8009,7 @@ async function routeAPI(req,res,urlObj){
     try{writeJSON('settings.json',settings);const reread=databaseBackupBotConfig();if(!reread.encryptionKeyConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من مفتاح التشفير بعد الحفظ.'});}
     catch(e){return json(res,503,{ok:false,persistent:false,error:'تعذر حفظ إعدادات البوت على التخزين الدائم: '+String(e.message||e).slice(0,140)});}
     const result=databaseBackupBotConfig();
-    return json(res,200,{ok:true,persistent:true,tokenConfigured:result.tokenConfigured,chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,backupKeyGenerated,message:'تم حفظ توكن البوت ومفتاح النسخ بشكل مشفّر. اربط محادثتك الخاصة قبل إرسال النسخ.'});
+    return json(res,200,{ok:true,persistent:DATA_IS_EXTERNAL,temporaryStorage:!DATA_IS_EXTERNAL,tokenConfigured:result.tokenConfigured,chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,backupKeyGenerated,message:'تم التحقق من التوكن وحفظه مشفّراً. يلزم بدء محادثة خاصة مع البوت لإكمال الربط.',warning:!DATA_IS_EXTERNAL?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
   }
   if(p==='/api/admin/database/bot-pair-start'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8015,7 +8018,7 @@ async function routeAPI(req,res,urlObj){
     const pairCode=crypto.randomBytes(4).toString('hex').toUpperCase();
     const expiresAt=new Date(Date.now()+5*60*1000).toISOString();
     saved.pairing={codeHash:databaseBotPairCodeDigest(pairCode),createdAt:nowISO(),expiresAt};saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
-    try{writeJSON('settings.json',settings);}catch(e){return json(res,507,{ok:false,error:'تعذر حفظ رمز الربط المؤقت على التخزين الدائم.'});}
+    try{writeJSON('settings.json',settings);}catch(e){return json(res,507,{ok:false,error:'تعذر حفظ رمز الربط في قاعدة SQLite الحالية.'});}
     // This is a dedicated backup bot: polling requires webhook mode to be disabled.
     const webhook=await telegramApiRequest(bot.token,'deleteWebhook',{drop_pending_updates:false},8000);
     if(!webhook.ok)return json(res,503,{ok:false,error:'تعذر تجهيز البوت للربط عبر الرسائل الخاصة: '+String(webhook.description||webhook.error||'Telegram API').slice(0,150)});
@@ -8045,9 +8048,12 @@ async function routeAPI(req,res,urlObj){
       }
       if(!found)return json(res,404,{ok:false,error:'لم نجد رمز الربط في محادثة خاصة. افتح البوت من الرابط الذي ظهر لك وأرسل /start مع الرمز نفسه.'});
       saved.chatId=found.chatId;saved.chatLinkedAt=nowISO();delete saved.pairing;saved.updatedAt=nowISO();settings.databaseBackupBot=saved;writeJSON('settings.json',settings);
+      // Send a real Telegram confirmation only after the owner has opened the bot and
+      // sent the one-time /start code. Telegram does not allow bots to message users first.
+      const confirmation=await telegramApiRequest(bot.token,'sendMessage',{chat_id:found.chatId,text:'✅ تم ربط بوت النسخ الاحتياطي الخاص بصدى العراق بنجاح. ستصل النسخ الاحتياطية المشفّرة إلى هذه المحادثة فقط.'},7000);
       // Acknowledge all read updates so an old command cannot be reused as a new pairing.
       if(Number.isFinite(found.updateId)&&found.updateId>=0)await telegramApiRequest(bot.token,'getUpdates',{offset:found.updateId+1,limit:1,allowed_updates:['message']},5000);
-      return json(res,200,{ok:true,chatConfigured:true,chatLinked:true,displayName:found.firstName,message:'تم ربط محادثتك الخاصة بنجاح. ستصل النسخ الاحتياطية إلى هذه المحادثة فقط.'});
+      return json(res,200,{ok:true,chatConfigured:true,chatLinked:true,confirmationSent:!!confirmation.ok,confirmationError:confirmation.ok?'':String(confirmation.description||confirmation.error||'تعذر إرسال رسالة التأكيد').slice(0,140),displayName:found.firstName,message:'تم ربط محادثتك الخاصة بنجاح. ستصل النسخ الاحتياطية إلى هذه المحادثة فقط.'});
     }catch(e){return json(res,503,{ok:false,error:'تعذر إكمال الربط الخاص: '+String(e.message||e).slice(0,140)});}finally{clearTimeout(timer);}
   }
   if(p==='/api/admin/database/restore-archive'&&req.method==='POST'){
@@ -11366,6 +11372,25 @@ async function routeAPI(req,res,urlObj){
     if(!out.connection.ok) out.connection={ok:false,error:out.balance.error||out.services.error||'فشل الاتصال بالمزود'};
     return json(res,200,{ok:out.connection.ok&&out.balance.ok&&out.services.ok,diagnostics:out});
   }
+  if(p==='/api/provider/catalog-preview' && req.method==='POST'){
+    const wait=rateLimit(req,'provider'); if(wait)return json(res,429,{ok:false,error:'طلبات معاينة أسعار المزود كثيرة، أعد المحاولة بعد قليل'},{'Retry-After':String(wait)});
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const b=await bodyJSON(req);const prov=await resolveProviderDiagnosticsInput(b);
+    if(!/^https:\/\//i.test(String(prov.url||''))||!prov.key)return json(res,422,{ok:false,error:'أدخل رابط HTTPS ومفتاح API صالحين أو اختر مزوداً محفوظاً.'});
+    try{
+      const upstream=await providerRequest(prov,{action:'services'});
+      const normalized=normalizeProviderServices(upstream);
+      if(!normalized.length)return json(res,502,{ok:false,error:'المزود لم يرجع خدمات قابلة للعرض.'});
+      const services=normalized.slice(0,20).map(item=>({
+        service:String(item.service||'').slice(0,80),
+        name:String(item.name||'خدمة').slice(0,180),
+        category:String(item.category||'عام').slice(0,100),
+        rate:Number.isFinite(Number(item.rate))?Number(item.rate):null,
+        ratePresent:item.ratePresent===true
+      }));
+      return json(res,200,{ok:true,providerName:String(prov.name||'المزود').slice(0,100),count:normalized.length,previewCount:services.length,currency:'USD',unit:'لكل 1000',services,checkedAt:nowISO()});
+    }catch(e){return json(res,502,{ok:false,error:e.name==='AbortError'?'انتهت مهلة جلب أسعار الخدمات':redactProviderDiagnostic(e.message,prov.key)});}
+  }
   if(p==='/api/admin/support-notify' && req.method==='POST'){
     if(!isAdmin(req)) return json(res,403,{ok:false,error:'غير مصرح'});
     const wait=rateLimit(req,'api'); if(wait)return json(res,429,{ok:false,error:'طلبات الإشعارات كثيرة، أعد المحاولة لاحقاً'},{'Retry-After':String(wait)});
@@ -11983,7 +12008,7 @@ async function routeAPI(req,res,urlObj){
         writeProviderRuntimeState({activeProvider:active,activeProviders,providers:out,deletedProviderIds:[...deletedIds],updatedAt:nowISO()});
         const verify=providerStore();
         if(verify.providers?.[pid]||!verify.deletedProviderIds?.has?.(pid)&&!(verify.deletedProviderIds instanceof Set&&verify.deletedProviderIds.has(pid)))throw new Error('لم يتم التحقق من حفظ حذف المزود في SQLite.');
-        return json(res,200,{ok:true,deleted:pid,alreadyDeleted:!existed,activeProvider:verify.activeProvider,activeProviders:verify.activeProviders,count:Object.keys(verify.providers||{}).length,sqliteSynced:true,persistent:true,storageMode:'local-primary'});
+        return json(res,200,{ok:true,deleted:pid,alreadyDeleted:!existed,activeProvider:verify.activeProvider,activeProviders:verify.activeProviders,count:Object.keys(verify.providers||{}).length,sqliteSynced:true,persistent:true,durableStorage:DATA_IS_EXTERNAL,temporaryStorage:!DATA_IS_EXTERNAL,storageMode:'local-primary',warning:!DATA_IS_EXTERNAL?'الحذف محفوظ في SQLite الحالية لكن التخزين مؤقت حتى ربط Railway Volume.':''});
       }catch(e){return json(res,503,{ok:false,deleted:false,deletedProvider:pid,sqliteSynced:false,persistent:false,error:'تعذر حفظ حذف المزود في SQLite؛ لم نعلن نجاح العملية. '+String(e.message||e).slice(0,150)});}
     }
     // Use a single multi-location SQLite update: metadata, secret, tombstone and
@@ -12026,7 +12051,7 @@ async function routeAPI(req,res,urlObj){
       store=providerStore();
       const safe={};
       for(const [id,v] of Object.entries(store.providers||{})) if(v?.url) safe[id]={id,name:v.name||id,url:v.url||'',hasKey:!!v.key,requestFormat:normalizeProviderRequestFormatSetting(v.requestFormat),active:(store.activeProviders||[]).includes(id)};
-      return json(res,200,{activeProvider:store.activeProvider||'',activeProviders:store.activeProviders||[],providers:safe,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':(DATA_IS_EXTERNAL?'external-directory':'release-local'),source:LOCAL_DATABASE_PRIMARY?'sqlite':'provider-store'});
+      return json(res,200,{activeProvider:store.activeProvider||'',activeProviders:store.activeProviders||[],providers:safe,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':(DATA_IS_EXTERNAL?'external-directory':'release-local'),durableStorage:DATA_IS_EXTERNAL,temporaryStorage:!DATA_IS_EXTERNAL,source:LOCAL_DATABASE_PRIMARY?'sqlite':'provider-store'});
     }
     const b=await bodyJSON(req); const list=Array.isArray(b.providers)?b.providers:[];
     // Hydrate providers only in SQLite-primary mode. SQLite is the sole provider source in local-primary.
@@ -12100,7 +12125,7 @@ async function routeAPI(req,res,urlObj){
           if(!actual?.url||String(actual.url)!==String(wanted.url)||!actualKey||actualKey.length!==wantedKey.length||!crypto.timingSafeEqual(Buffer.from(actualKey,'utf8'),Buffer.from(wantedKey,'utf8')))throw new Error('لم يتم التحقق من حفظ المزود '+String(wanted?.name||id)+' ومفتاحه المشفر في SQLite.');
         }
         if(String(verify.activeProvider||'')!==String(active||'')||verify.activeProviders.slice().sort().join('|')!==activeProviders.slice().sort().join('|'))throw new Error('لم يتم التحقق من قائمة المزودين النشطين في SQLite.');
-        return json(res,200,{ok:true,count:Object.keys(verify.providers||{}).length,activeProvider:verify.activeProvider,activeProviders:verify.activeProviders,sqliteSynced:true,persistent:true,storageMode:'local-primary',needsClientPersistence:false,warning:'',received:list.length,saved:Object.keys(incoming).length,removed:confirmedReplace?Object.keys(store.providers||{}).filter(id=>!Object.prototype.hasOwnProperty.call(incoming,id)).length:0});
+        return json(res,200,{ok:true,count:Object.keys(verify.providers||{}).length,activeProvider:verify.activeProvider,activeProviders:verify.activeProviders,sqliteSynced:true,persistent:true,durableStorage:DATA_IS_EXTERNAL,temporaryStorage:!DATA_IS_EXTERNAL,storageMode:'local-primary',needsClientPersistence:false,warning:!DATA_IS_EXTERNAL?'تم الحفظ في SQLite الحالية، لكن التخزين مؤقت حتى ربط Railway Volume على /data.':'',received:list.length,saved:Object.keys(incoming).length,removed:confirmedReplace?Object.keys(store.providers||{}).filter(id=>!Object.prototype.hasOwnProperty.call(incoming,id)).length:0});
       }catch(e){return json(res,503,{ok:false,count:Object.keys(store.providers||{}).length,sqliteSynced:false,persistent:false,error:'تعذر حفظ إعدادات المزودين ومفاتيحهم في SQLite: '+String(e.message||e).slice(0,180)});}
     }
     const firebasePatch={};
@@ -12158,7 +12183,7 @@ async function routeAPI(req,res,urlObj){
     }
     // Only update the local mirror after the durable remote write and read-back checks succeed.
     writeProviderRuntimeState({activeProvider:active,activeProviders,providers:out,deletedProviderIds:[...deletedIds],updatedAt:nowISO()});
-    return json(res,200,{ok:true,count:Object.keys(out).length,activeProvider:active,activeProviders,sqliteSynced:true,persistent:true,storageMode:'local-primary',needsClientPersistence:false,warning:'',received:list.length,saved:Object.keys(incoming).length,removed:replacedIds.length});
+    return json(res,200,{ok:true,count:Object.keys(out).length,activeProvider:active,activeProviders,sqliteSynced:true,persistent:true,durableStorage:DATA_IS_EXTERNAL,temporaryStorage:!DATA_IS_EXTERNAL,storageMode:'local-primary',needsClientPersistence:false,warning:!DATA_IS_EXTERNAL?'تم الحفظ في SQLite الحالية، لكن التخزين مؤقت حتى ربط Railway Volume على /data.':'',received:list.length,saved:Object.keys(incoming).length,removed:replacedIds.length});
   }
   if(p==='/api/smm') return apiSmm(req,res,urlObj);
   if(p==='/api/asiacell' && req.method==='POST') return apiAsiacell(req,res);

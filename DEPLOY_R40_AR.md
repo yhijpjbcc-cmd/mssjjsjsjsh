@@ -1,4 +1,4 @@
-# صدى العراق 4.0 — R21.86 SQLite Only
+# صدى العراق 4.0 — R21.89 مزودون وبوت النسخ
 
 ## قاعدة البيانات في هذا الإصدار
 
@@ -55,7 +55,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204`
 
 
 ## إصلاح النشر R21.87
@@ -71,3 +71,27 @@ Build ID:
 - عند عدم وجود Volume، يبدأ الموقع باستخدام `data/database/sadairaq.sqlite` داخل بيئة الإصدار، مع تحذير بأن البيانات قد تضيع عند استبدال الحاوية.
 - لا تستعد قاعدة الإنتاج ولا تعتمد على حسابات/طلبات جديدة قبل ربط Volume دائم على `/data` وضبط `SADA_DATA_DIR=/data`.
 - أوامر Railway لم تتغير: `npm run build` ثم `npm start`.
+
+
+## R21.89 — ربط المزودين وبوت النسخ الاحتياطي
+
+### ربط مزود SMM
+
+1. افتح لوحة الإدارة ثم قسم «ربط المزود».
+2. اختر قالباً معروفاً أو «مزود آخر / رابط مخصص». القوالب مجرد تعبئة مسبقة؛ طابق رابط API مع لوحة المزود نفسه.
+3. أدخل اسم المزود ورابط API الذي يبدأ بـ `https://` ومفتاح API وتنسيق الطلب.
+4. اضغط «فحص الاتصال وجلب الرصيد والأسعار». تظهر نتيجة الاتصال والرصيد وعدد الخدمات وعينات أسعار الخدمات قبل الحفظ. لا ينشئ الفحص طلبات مدفوعة.
+5. بعد نجاح الفحص اضغط «حفظ المزود وربطه». يتم حفظ المفتاح مشفراً في SQLite، ولا يعرضه المتصفح عند تحميل قائمة المزودين.
+6. اضغط «إضافة خدمات المزود» لفتح مستورد الخدمات الموجود، ثم اختر الخدمات والقسم والمنصة واضغط تأكيد الاستيراد. لا يتم نشر أي خدمة بمجرد ربط المزود.
+
+### ربط بوت تيليجرام
+
+1. أدخل توكن البوت واضغط «حفظ التوكن». الخادم يتحقق منه عبر `getMe` ويحفظه مشفراً.
+2. بعد الحفظ يظهر رابط البوت ورمز `/start CODE` صالح لمدة خمس دقائق. افتح الرابط واضغط Start أو أرسل الأمر نفسه في الخاص.
+3. ارجع إلى لوحة الإدارة واضغط «تحقق من الربط». بعد اكتشاف الرسالة الخاصة يحفظ النظام Chat ID ويرسل رسالة تأكيد داخل تيليجرام.
+4. لا يستطيع البوت مراسلتك أولاً قبل أن تفتح المحادثة وترسل Start بنفسك.
+
+### تنبيه التخزين
+
+- بدون Railway Volume يمكن إكمال اختبار المزود وربط البوت في نسخة التشغيل الحالية، لكن حفظ SQLite ومفتاح التشفير يكون مؤقتاً وقد يضيع بعد إعادة النشر.
+- للحفظ الدائم اربط Volume على `/data` واضبط `SADA_DATA_DIR=/data` قبل استخدام بيانات الإنتاج. لا تعتبر الربط دائماً لمجرد ظهور «تم الحفظ في SQLite» إذا كانت الواجهة تعرض تحذير التخزين المؤقت.

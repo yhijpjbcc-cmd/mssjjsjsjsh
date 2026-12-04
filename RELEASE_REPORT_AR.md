@@ -1,4 +1,4 @@
-# تقرير فحص صدى العراق 4.0 — R21.86 SQLite Only
+# تقرير فحص صدى العراق 4.0 — R21.89 مزودون وبوت تيليجرام
 
 ## نطاق التعديل
 
@@ -41,7 +41,7 @@
 
 Build ID:
 
-`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204`
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204`
 
 
 ## R21.87 — إصلاح النشر فقط
@@ -55,3 +55,20 @@ Build ID:
 - الإصلاح: أصبح غياب Volume تحذيراً فقط؛ يبدأ الخادم على تخزين SQLite محلي مؤقت ويرد على `/healthz`.
 - لا يعني ذلك أن التخزين المؤقت دائم: ربط Volume على `/data` مع `SADA_DATA_DIR=/data` ما زال مطلوباً لحماية قاعدة البيانات عبر إعادة النشر.
 - تمت إضافة اختبار تشغيل فعلي لوضع `NODE_ENV=production` دون Volume للتحقق من أن الخادم يقلع ويجيب عن `/healthz`.
+
+
+## R21.89 — إضافات لوحة الإدارة
+
+- تمت إضافة قسم «ربط المزود» بشكل مستقل: قائمة مزودين محفوظين، قوالب إدخال، اسم المزود ورابط HTTPS ومفتاح API وتنسيق الطلب.
+- تمت إضافة اختبار اتصال يقرأ الرصيد وعدد الخدمات، ومعاينة أسعار من كتالوج المزود قبل الحفظ. مفاتيح API تمر عبر الخادم ولا يعاد عرضها ضمن قائمة المزودين.
+- بعد حفظ المزود وتفعيله، زر «إضافة خدمات المزود» يفتح مستورد الخدمات الحالي؛ يلزم اختيار الخدمات والقسم والمنصة وتأكيد الاستيراد يدوياً.
+- تحسين ربط بوت النسخ: فحص توكن `getMe`، حفظ مشفر، توليد رمز `/start`، اكتشاف المحادثة الخاصة، إرسال رسالة تأكيد بعد نجاح الربط.
+- أصبح المفتاح المحلي العشوائي لتشفير التكاملات قابلاً للإنشاء دون Volume، بصلاحيات ملف `0600`. الواجهة تميّز بوضوح بين الحفظ المؤقت ووجود Volume دائم.
+- ردود حفظ/حذف المزودين في SQLite تعرض `persistent` بحسب وجود مسار بيانات خارجي فعلي، ولا تخلط بين نجاح الكتابة المحلية وبقاء البيانات عبر إعادة النشر.
+
+## حدود اختبار R21.89
+
+- اختبارات الواجهة والـ API تتحقق من وجود مسارات الربط والفحص والحفظ ومعاينة الأسعار والاستيراد، واختبارات SQLite تتحقق من تشفير أسرار المزودين وحفظها محلياً.
+- لم يتم إدخال توكن Telegram حقيقي أو مفتاح API حقيقي لمزود؛ لذلك لا يمكن تأكيد أن حساب المستخدم أو مزوده الخارجي مرتبط فعلياً قبل إجراء الفحص ببيانات الاعتماد الخاصة به على Railway.
+- لا تستطيع Telegram إرسال رسالة خاصة إلى المستخدم قبل أن يفتح المستخدم البوت ويرسل Start أو `/start CODE`.
+- عند غياب Volume، أي إعداد يتم حفظه داخل SQLite الحالية/مفتاح التشفير المحلي مؤقت وقد يضيع بعد إعادة النشر؛ اختبر الإعدادات الدائمة بعد ربط Volume على `/data`.
