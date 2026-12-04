@@ -119,4 +119,34 @@ function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseSt
   const encrypted = encryptBackup(zip, backupKey);
   return { buffer: encrypted, filename: `SadaIraq_Database_${stamp}.zip.enc`, zipBytes: zip.length, encryptedBytes: encrypted.length, fileCount: entries.length, manifest };
 }
-module.exports = { zipBuffer, encryptBackup, collectDataFiles, makeEncryptedArchive };
+async function runPredeployBackup(){
+  const configuredBase=String(process.env.SADA_PREDEPLOY_BACKUP_URL||'').trim();
+  const secret=String(process.env.SADA_PREDEPLOY_BACKUP_SECRET||'').trim();
+  if(!configuredBase)throw new Error('اضبط SADA_PREDEPLOY_BACKUP_URL بعنوان الموقع الحالي في Railway.');
+  if(secret.length<32)throw new Error('اضبط SADA_PREDEPLOY_BACKUP_SECRET بطول 32 حرفاً على الأقل في Railway.');
+  let base;
+  try{base=new URL(configuredBase);}catch(_){throw new Error('SADA_PREDEPLOY_BACKUP_URL ليس رابطاً صالحاً.');}
+  const privateRailwayHost=/\.railway\.internal$/i.test(base.hostname);
+  const testLoopback=process.env.NODE_ENV==='test'&&['127.0.0.1','localhost'].includes(base.hostname);
+  if(base.protocol!=='https:'&&!(base.protocol==='http:'&&(privateRailwayHost||testLoopback)))throw new Error('رابط النسخ يجب أن يستخدم HTTPS، أو نطاق Railway الداخلي عبر HTTP.');
+  const endpoint=new URL('/api/internal/predeploy/database-backup',base);
+  const pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),'utf8'));
+  const controller=new AbortController();
+  const timeout=Number(process.env.SADA_PREDEPLOY_BACKUP_TIMEOUT_MS||75000);
+  const timer=setTimeout(()=>controller.abort(),Math.max(15000,Math.min(120000,timeout)));
+  try{
+    const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','X-Sada-Predeploy-Secret':secret},body:JSON.stringify({targetBuildId:String(pkg.buildId||'')}),signal:controller.signal,redirect:'error'});
+    const text=await response.text();let result={};try{result=text?JSON.parse(text):{}}catch(_){result={error:text.slice(0,180)}}
+    if(!response.ok||result.ok!==true||!result.backup?.filename||!result.backup?.telegramMessageId){throw new Error(result.error||('تعذر تأكيد النسخة قبل التحديث — HTTP '+response.status));}
+    process.stdout.write('[PREDEPLOY_BACKUP_OK] تم إرسال النسخة السابقة إلى Telegram قبل تفعيل الإصدار الجديد.\n');
+    process.stdout.write('File: '+String(result.backup.filename)+'\n');
+    process.stdout.write('Telegram message: '+String(result.backup.telegramMessageId)+'\n');
+    process.stdout.write('Previous build: '+String(result.previousBuildId||'unknown')+'\n');
+    process.stdout.write('Target build: '+String(result.targetBuildId||pkg.buildId||'unknown')+'\n');
+    return result;
+  }finally{clearTimeout(timer);}
+}
+module.exports = { zipBuffer, encryptBackup, collectDataFiles, makeEncryptedArchive, runPredeployBackup };
+if(require.main===module&&process.argv.includes('--predeploy')){
+  runPredeployBackup().catch(error=>{process.stderr.write('[PREDEPLOY_BACKUP_FAILED] '+String(error?.message||error)+'\n');process.exitCode=1;});
+}

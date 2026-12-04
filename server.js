@@ -342,7 +342,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.95-SMM-PROVIDER-CONSOLE-AND-DATABASE-20261204';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -7955,8 +7955,8 @@ async function createDatabaseBackupAndSend(meta={}){
     if(archive.buffer.length>45*1024*1024)throw new Error('حجم النسخة المشفرة تجاوز 45 ميغابايت؛ يلزم تقليل ملفات الوسائط أو استخدام قناة نقل مخصصة قبل الإرسال.');
     const apiBase=String(process.env.TELEGRAM_API_BASE||'https://api.telegram.org').replace(/\/+$/,'');
     const fd=new FormData();fd.append('chat_id',chatId);fd.append('document',new Blob([archive.buffer],{type:'application/octet-stream'}),archive.filename);
-    const sync=meta.sync||{};const caption=('نسخة احتياطية مشفرة — صدى العراق 4.0\n'+
-      'الإصدار: '+BUILD_ID.slice(-70)+'\n'+
+    const sync=meta.sync||{};const deploymentBackup=meta.reason==='predeploy';const targetBuildId=String(meta.targetBuildId||'').slice(-90);const caption=((deploymentBackup?'🛡️ نسخة ما قبل تحديث Railway — صدى العراق 4.0\n':'نسخة احتياطية مشفرة — صدى العراق 4.0\n')+
+      'الإصدار الجاري: '+BUILD_ID.slice(-70)+'\n'+(deploymentBackup?'الإصدار الجديد المطلوب: '+(targetBuildId||'غير محدد')+'\n':'')+
       'الخدمات المتزامنة: '+Number(sync.updated||0)+' | الأسعار: '+Number(sync.pricesChanged||0)+' | الأقسام: '+Number(sync.categoriesUpdated||0)+'\n'+
       'الخدمات الجديدة بانتظار موافقة الإدارة: '+Number(sync.newServicesRequireApproval||0)+'\n'+
       'الملف مشفر؛ مفتاح الاستعادة محفوظ بشكل مشفر ضمن إعدادات قاعدة البيانات على مساحة الخادم الدائمة.').slice(0,1000);
@@ -7973,8 +7973,9 @@ async function createDatabaseBackupAndSend(meta={}){
 }
 let DATABASE_AUTOMATION_RUNNING=false;
 let DATABASE_RESTORE_RUNNING=false;
+let DATABASE_DEPLOY_BACKUP_RUNNING=false;
 async function runDatabaseAutomationCycle(){
-  if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING||SHUTDOWN_STARTED)return {ok:false,busy:true};
+  if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING||DATABASE_DEPLOY_BACKUP_RUNNING||SHUTDOWN_STARTED)return {ok:false,busy:true};
   if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {ok:false,skipped:true,reason:'local-primary-not-enabled'};
   if(!LOCAL_DB.status().nodeCount)return {ok:false,skipped:true,reason:'database-not-imported'};
   DATABASE_AUTOMATION_RUNNING=true;
@@ -8011,6 +8012,28 @@ async function routeAPI(req,res,urlObj){
   const p=normalizedPath(urlObj.pathname);
   const originHeader=String(req.headers.origin||'').trim();
   if(originHeader&&!['GET','HEAD','OPTIONS'].includes(String(req.method||'GET').toUpperCase())&&!requestHasSameOrigin(req))return json(res,403,{ok:false,code:'cross_origin_request_blocked',error:'تم رفض الطلب لأنه وارد من مصدر مختلف. افتح الموقع الرسمي ثم أعد المحاولة.'});
+  if(p==='/api/internal/predeploy/database-backup'&&req.method==='POST'){
+    const expected=String(process.env.SADA_PREDEPLOY_BACKUP_SECRET||'').trim();
+    const supplied=String(req.headers['x-sada-predeploy-secret']||'').trim();
+    if(expected.length<32)return json(res,503,{ok:false,error:'لم يتم إعداد SADA_PREDEPLOY_BACKUP_SECRET بطول 32 حرفاً على الأقل في Railway.'});
+    const expectedDigest=crypto.createHash('sha256').update(expected).digest();
+    const suppliedDigest=crypto.createHash('sha256').update(supplied).digest();
+    if(!crypto.timingSafeEqual(expectedDigest,suppliedDigest))return json(res,401,{ok:false,error:'رمز النسخ الاحتياطي قبل النشر غير صحيح.'});
+    if(DATABASE_DEPLOY_BACKUP_RUNNING||DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING)return json(res,409,{ok:false,error:'توجد عملية قاعدة بيانات أخرى قيد التنفيذ؛ لم نسمح بتبديل الإصدار قبل إكمال نسخة مستقلة.'});
+    if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB||!LOCAL_DB.status().nodeCount)return json(res,503,{ok:false,error:'قاعدة SQLite المحلية غير جاهزة؛ لم تُرسل نسخة احتياطية.'});
+    if(!DATA_IS_PERSISTENT)return json(res,503,{ok:false,error:'قاعدة البيانات ليست على Railway Volume دائم؛ أوقفنا النسخ المسبق حتى لا نعتمد نسخة من تخزين مؤقت.'});
+    let body={};try{body=await bodyJSON(req,16*1024);}catch(error){return json(res,error.statusCode||400,{ok:false,error:error.message||'بيانات طلب النسخ غير صالحة.'});}
+    DATABASE_DEPLOY_BACKUP_RUNNING=true;
+    try{
+      const backup=await createDatabaseBackupAndSend({reason:'predeploy',targetBuildId:String(body.targetBuildId||'')});
+      if(backup?.ok!==true||!backup?.telegramMessageId||!backup?.filename)throw new Error('لم يؤكد Telegram استلام ملف النسخة الاحتياطية.');
+      return json(res,200,{ok:true,backup:{filename:backup.filename,createdAt:backup.createdAt,telegramMessageId:backup.telegramMessageId,encryptedBytes:backup.encryptedBytes,zipBytes:backup.zipBytes},previousBuildId:BUILD_ID,targetBuildId:String(body.targetBuildId||'')});
+    }catch(error){
+      const message=String(error?.message||error).slice(0,220);
+      console.error('[PREDEPLOY_DATABASE_BACKUP_FAILED]',message);
+      return json(res,503,{ok:false,error:'فشل إرسال نسخة قاعدة البيانات قبل النشر؛ يجب عدم متابعة التحديث. '+message});
+    }finally{DATABASE_DEPLOY_BACKUP_RUNNING=false;}
+  }
   const maintenanceState=readJSON('settings.json',{}).maintenance||{};
   const currentSession=session(req);
   const publicAuthPaths=new Set(['/api/config','/api/health','/api/release','/api/auth','/api/auth/login','/api/auth/register','/api/auth/forgot-password','/api/auth/reset-password','/api/auth/verify-email']);
@@ -11416,7 +11439,11 @@ async function routeAPI(req,res,urlObj){
       out.services={ok:true,count:list.length}; out.connection={ok:true};
     }catch(e){ out.services={ok:false,error:e.name==='AbortError'?'انتهت مهلة جلب الخدمات':e.message}; }
     if(!out.connection.ok) out.connection={ok:false,error:out.balance.error||out.services.error||'فشل الاتصال بالمزود'};
-    return json(res,200,{ok:out.connection.ok&&out.balance.ok&&out.services.ok,diagnostics:out});
+    // The provider may accept the API key but expose only one read operation.
+    // A successful balance OR services response proves connectivity; don't block saving
+    // a valid provider merely because the other optional endpoint is unsupported.
+    const connectionVerified=out.connection.ok===true&&(out.balance.ok===true||out.services.ok===true);
+    return json(res,200,{ok:connectionVerified,connectionVerified,balanceAvailable:out.balance.ok===true,servicesAvailable:out.services.ok===true,providerName:prov.name,diagnostics:out,checkedAt:new Date().toISOString()});
   }
   if(p==='/api/provider/catalog-preview' && req.method==='POST'){
     const wait=rateLimit(req,'provider'); if(wait)return json(res,429,{ok:false,error:'طلبات معاينة أسعار المزود كثيرة، أعد المحاولة بعد قليل'},{'Retry-After':String(wait)});
@@ -11559,7 +11586,8 @@ async function routeAPI(req,res,urlObj){
     try{ const d=await providerRequest(prov,{action:'services'}); const list=normalizeProviderServices(d); out.services={ok:Array.isArray(list)&&list.length>0,count:Array.isArray(list)?list.length:0,error:Array.isArray(list)&&list.length?'':'لم يرجع خدمات'}; if(out.services.ok && !out.connection.ok) out.connection={ok:true}; }
     catch(e){ out.services={ok:false,error:e.name==='AbortError'?'انتهت مهلة جلب الخدمات':e.message}; }
     if(!out.connection.ok) out.connection={ok:false,error:out.balance.error||out.services.error||'فشل الاتصال بالمزود'};
-    return json(res,200,{ok:out.connection.ok&&out.balance.ok&&out.services.ok,providerName:prov.name,diagnostics:out,checkedAt:new Date().toISOString()});
+    const connectionVerified=out.connection.ok===true&&(out.balance.ok===true||out.services.ok===true);
+    return json(res,200,{ok:connectionVerified,connectionVerified,balanceAvailable:out.balance.ok===true,servicesAvailable:out.services.ok===true,providerName:prov.name,diagnostics:out,checkedAt:new Date().toISOString()});
   }
   if(p==='/api/free-services/usage'&&req.method==='GET'){
     if(isAdmin(req))return json(res,200,{ok:true,admin:true,limit:ADMIN_FREE_SERVICES_DEFAULT_LIMIT,limitHours:ADMIN_FREE_SERVICES_DEFAULT_HOURS,used:0,remaining:ADMIN_FREE_SERVICES_DEFAULT_LIMIT,locked:false,nextAllowedAt:null,retryAfterSeconds:0},{'Cache-Control':'no-store'});
