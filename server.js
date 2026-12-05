@@ -8356,8 +8356,9 @@ function buildProviderCredentialsBackup(){
     if(!record||typeof record!=='object')continue;
     const key=providerCredentialValue(record);
     const expectedSecret=record.hasKey===true||!!String(record.keyEncrypted||record.encryptedKey||'').trim()||!!usableProviderKey(record.key||record.apiKey);
-    if(expectedSecret&&!key)throw new Error('تعذر فك مفتاح المزود «'+String(record.name||id).slice(0,80)+'»؛ لم ننشئ نسخة ناقصة. استعد مفتاح SADA_ENCRYPTION_KEY الأصلي أو أعد إدخال مفتاح المزود ثم أنشئ النسخة.');
-    providers.push({id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!key,source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')});
+    // Preserve metadata and the encrypted SQLite envelope if a legacy key cannot be opened.
+    // A locked old credential must not prevent creation of the complete database ZIP.
+    providers.push({id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!key,credentialUnavailable:expectedSecret&&!key,source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')});
   }
   return {format:'sada-provider-credentials-v1',createdAt:nowISO(),activeProvider:String(store.activeProvider||''),activeProviders:Array.isArray(store.activeProviders)?store.activeProviders.map(String):[],deletedProviderIds:Array.isArray(store.deletedProviderIds)?store.deletedProviderIds.map(String):[...(store.deletedProviderIds||[])],providers};
 }
@@ -8387,7 +8388,7 @@ async function createDatabaseBackupAndSend(meta={}){
       'الأرصدة '+fmt(databaseSummary.walletBalanceIQD)+' د.ع | النقاط المجانية '+fmt(databaseSummary.freePoints)+' | التحويلات '+fmt(databaseSummary.transfers)+'\n'+
       'الإشعارات '+fmt(databaseSummary.notifications)+' | الخدمات المعتمدة '+fmt(databaseSummary.services)+' | خدمات المزودين '+fmt(databaseSummary.providerServices)+'\n'+
       'الأقسام '+fmt(databaseSummary.categories)+' | المزودون '+fmt(databaseSummary.providers)+' (نشط '+fmt(databaseSummary.activeProviders)+') | سجل الحركات '+fmt(databaseSummary.transactions)+'\n'+
-      'الملف ZIP غير مشفر ويحتوي مفاتيح API للمزودين كنص واضح داخل secrets/provider-credentials.json لسهولة الاستعادة. احفظه في محادثة خاصة جداً ولا تشاركه أو تنشره؛ من يحصل عليه يستطيع استخدام مفاتيح المزودين.').slice(0,1000);
+      'الملف ZIP غير مشفر. مفاتيح المزودين القابلة للقراءة موجودة كنص واضح داخل secrets/provider-credentials.json؛ احفظه بمكان خاص ولا تشاركه. المزود المقفول بمفتاح تشفير قديم سيُحفظ كبيانات وصفية داخل SQLite دون إيقاف النسخة، وقد يحتاج إعادة إدخال مفتاح API بعد الاستعادة.').slice(0,1000);
     fd.append('caption',caption);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
     let response;
@@ -13414,6 +13415,9 @@ async function importProviderCatalogBulk(payload,actor='admin'){
     before.quarantine=JSON.parse(JSON.stringify(quarantine));
     before.settings=JSON.parse(JSON.stringify(cfgBefore));
     const at=nowISO(),serviceIdentityIndex=createProviderServiceIdentityIndex(normalizeProviderId),importedByIdentity=new Map();
+    // Reserve IDs across all local service catalogs before this batch adds rows.
+    // Assigning them here avoids relying on a later migration/cache dirty flag.
+    const usedSiteServiceIds=new Set(allSiteServiceRows().map(entry=>currentSiteServiceId(entry.row)).filter(id=>/^\d{4}$/.test(id)));
     const categoryDefs=new Map(),categoryMembership=new Map(),serviceKeys=[];
     const decodeImportLabel=(value,fallback='')=>{const clean=input=>{let out=String(input??'').trim();for(let i=0;i<2&&/%[0-9a-f]{2}/i.test(out);i++){try{out=decodeURIComponent(out)}catch{break}}out=out.replace(/^[^:]{1,100}__:/,'').replace(/[\u200B-\u200F\uFEFF]/g,'').trim();return out.includes('�')?'':out};return clean(value)||clean(fallback)||''};
     const importLegacyGlobalLabels=['أقسام عامة - منصة الكل','قسم عام - منصة الكل','أقسام عامة الكل'];
@@ -13504,7 +13508,11 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const categoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||existing?.providerCategoryDescription||'').trim().slice(0,4000);
       const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:finalDescription,desc:finalDescription,descriptionSource:existingManualDescription?'manual':(providerDescription?'provider':(existing?.descriptionSource||'')),providerDescription,providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish,providerDescriptionSource:providerDescription?'provider':(existing?.providerDescriptionSource||''),categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
         ...(wasQuarantined?{active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:actor}: {})};
-      if(/^\d{4}$/.test(preservedSiteId)){row.siteServiceId=preservedSiteId;if(Object.prototype.hasOwnProperty.call(existing||{},'internalServiceId'))row.internalServiceId=preservedSiteId;if(Object.prototype.hasOwnProperty.call(existing||{},'sadaServiceId'))row.sadaServiceId=preservedSiteId;}
+      const assignedSiteServiceId=/^\d{4}$/.test(preservedSiteId)?preservedSiteId:allocateFourDigitSiteServiceId(usedSiteServiceIds);
+      usedSiteServiceIds.add(assignedSiteServiceId);
+      row.siteServiceId=assignedSiteServiceId;
+      if(Object.prototype.hasOwnProperty.call(existing||{},'internalServiceId')||!existing)row.internalServiceId=assignedSiteServiceId;
+      if(Object.prototype.hasOwnProperty.call(existing||{},'sadaServiceId'))row.sadaServiceId=assignedSiteServiceId;
       if(wasQuarantined)delete row.unapprovedAutoImport;
       root[key]=row;
       if(fromArchive)delete quarantine[key];
