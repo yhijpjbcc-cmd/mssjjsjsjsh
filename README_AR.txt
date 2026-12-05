@@ -3,7 +3,7 @@
 التشغيل محليًا
 - يتطلب Node.js 22.23.0 (الإصدار 22).
 - بعد فك الحزمة، افتح الطرفية في مجلد package.json مباشرة.
-- نفّذ: npm install ثم npm run build ثم npm start.
+- نفّذ: npm ci ثم npm run build ثم npm start.
 - أمر التشغيل الفعلي: node server.js.
 
 النشر على Railway

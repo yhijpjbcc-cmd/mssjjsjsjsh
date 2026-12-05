@@ -5,7 +5,7 @@
 استخدم Node.js `22.23.0` (الإصدار 22). بعد فك ضغط الحزمة، افتح الطرفية داخل المجلد الذي يظهر فيه `package.json` مباشرة، ثم نفّذ:
 
 ```bash
-npm install
+npm ci
 npm run build
 npm start
 ```
