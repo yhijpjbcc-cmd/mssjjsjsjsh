@@ -97,14 +97,26 @@ function createCatalogTranslationPrewarm(deps) {
     return tasks;
   }
 
-  async function translateOne(task, providers) {
+  function segmentCacheKey(target, sourceLanguage, text) {
+    return 'segment:' + crypto.createHash('sha256').update(target + '\n' + sourceLanguage + '\n' + String(text).normalize('NFKC')).digest('hex');
+  }
+
+  async function translateOne(task, providers, cache, produced) {
     const paragraphs = task.text.split(/\r?\n(?:\s*\r?\n)*/).map((v) => v.trim()).filter(Boolean);
     const translatedParagraphs = [];
     for (const paragraph of paragraphs) {
       const parts = [];
       for (const chunk of splitChunks(paragraph)) {
+        const partKey = segmentCacheKey(task.target, task.sourceLang, chunk);
+        const cachedPart = produced[partKey] || cache[partKey];
+        if (cachedPart && cachedPart.source === chunk && cachedPart.target === task.target && String(cachedPart.translated || '').trim()) {
+          providers.add('sqlite-segment-cache');
+          parts.push(String(cachedPart.translated));
+          continue;
+        }
         const result = await translateTextSegment(chunk, task.sourceLang, task.target, { env, fetchImpl, timeoutMs: 10000 });
         providers.add(result.provider);
+        produced[partKey] = { source: chunk, target: task.target, sourceLanguage: task.sourceLang, translated: result.text, provider: result.provider, updatedAt: now(), origin: 'prewarm-partial-segment' };
         parts.push(result.text);
       }
       translatedParagraphs.push(parts.join(' ').replace(/\s+([،؛,.!?؟])/g, '$1').trim());
@@ -136,7 +148,7 @@ function createCatalogTranslationPrewarm(deps) {
           if (slot >= work.length) return;
           const task = work[slot];
           try {
-            const text = await translateOne(task, providers);
+            const text = await translateOne(task, providers, cache, produced);
             produced[task.key] = { source: task.text, target: task.target, translated: text, provider: [...providers].at(-1) || 'configured-provider', updatedAt: now(), origin: 'catalog-prewarm' };
             translated++;
           } catch (error) {
@@ -146,7 +158,7 @@ function createCatalogTranslationPrewarm(deps) {
         }
       };
       await Promise.all(Array.from({ length: Math.min(3, work.length) }, () => worker()));
-      if (translated) {
+      if (Object.keys(produced).length) {
         const latestRaw = readJSON('translations.json', {});
         const latest = latestRaw && typeof latestRaw === 'object' && !Array.isArray(latestRaw) ? latestRaw : {};
         Object.assign(latest, produced);

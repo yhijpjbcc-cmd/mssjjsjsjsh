@@ -345,7 +345,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205-R25.9-BILINGUAL-CATALOG-PLAIN-UNENCRYPTED-BACKUPS-20261205';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205-R25.9-BILINGUAL-CATALOG-PLAIN-UNENCRYPTED-BACKUPS-20261205-R25.10-TRANSLATION-PARTIAL-CACHE-MYMEMORY-COOLDOWN-NATIVE-LANGUAGE-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -8546,13 +8546,37 @@ async function routeAPI(req,res,urlObj){
     const languageOf=value=>{const ar=(String(value).match(/[\u0600-\u06FF]/g)||[]).length,en=(String(value).match(/[A-Za-z]/g)||[]).length;if(ar>en*1.15&&ar>0)return 'ar';if(en>ar*1.15&&en>0)return 'en';return '';};
     const splitChunks=(value,maxBytes=430)=>{const words=String(value).match(/\S+\s*/gu)||[String(value)];const chunks=[];let current='';for(const word of words){if(Buffer.byteLength(current+word,'utf8')<=maxBytes){current+=word;continue;}if(current){chunks.push(current);current='';}if(Buffer.byteLength(word,'utf8')<=maxBytes){current=word;continue;}let part='';for(const char of Array.from(word)){if(Buffer.byteLength(part+char,'utf8')>maxBytes){if(part)chunks.push(part);part=char;}else part+=char;}current=part;}if(current)chunks.push(current);return chunks;};
     const cacheRaw=readJSON('translations.json',{}),cache=cacheRaw&&typeof cacheRaw==='object'&&!Array.isArray(cacheRaw)?cacheRaw:{};
-    let changed=false,quotaLimited=false,cacheHits=0,translatedCount=0,untranslatedCount=0;
+    const providerStateRaw=readJSON('translation-provider-state.json',{}),providerState=providerStateRaw&&typeof providerStateRaw==='object'&&!Array.isArray(providerStateRaw)?providerStateRaw:{};
+    const azureConfigured=!!(String(process.env.SADA_AZURE_TRANSLATOR_KEY||'').trim()&&String(process.env.SADA_AZURE_TRANSLATOR_REGION||'').trim());
+    const googleConfigured=!!String(process.env.SADA_GOOGLE_TRANSLATE_API_KEY||'').trim();
+    const primaryConfigured=azureConfigured||googleConfigured;
+    const pausedUntilParsed=Date.parse(String(providerState.myMemoryPausedUntil||''));
+    let myMemoryPausedUntil=Number.isFinite(pausedUntilParsed)&&pausedUntilParsed>Date.now()?pausedUntilParsed:0;
+    let myMemoryPaused=myMemoryPausedUntil>Date.now();
+    let changed=false,quotaLimited=myMemoryPaused&&!primaryConfigured,cacheHits=0,partialCacheHits=0,translatedCount=0,untranslatedCount=0;
     const usedTranslationProviders=new Set();
+    const partialCacheKey=(segment,sourceLang)=>'segment:'+crypto.createHash('sha256').update(target+'\n'+sourceLang+'\n'+String(segment).normalize('NFKC')).digest('hex');
+    const persistQuotaPause=()=>{
+      myMemoryPaused=true;myMemoryPausedUntil=Date.now()+24*60*60*1000;
+      providerState.myMemoryPausedUntil=new Date(myMemoryPausedUntil).toISOString();
+      providerState.reason='free-quota-exhausted';
+      providerState.updatedAt=nowISO();
+      try{writeJSON('translation-provider-state.json',providerState);}catch(error){console.warn('[TRANSLATION_PROVIDER_STATE_WRITE_FAILED]',String(error.message||error).slice(0,120));}
+    };
     const translateSegment=async(segment,sourceLang)=>{
+      const key=partialCacheKey(segment,sourceLang),cachedPart=cache[key];
+      if(cachedPart&&cachedPart.source===segment&&cachedPart.target===target&&String(cachedPart.translated||'').trim()){
+        partialCacheHits++;usedTranslationProviders.add('sqlite-segment-cache');return String(cachedPart.translated);
+      }
+      const env={...process.env};if(myMemoryPaused)env.SADA_DISABLE_MYMEMORY='1';
       try{
-        const result=await translateTextSegment(segment,sourceLang,target,{env:process.env,fetchImpl:fetch,timeoutMs:10000});
-        usedTranslationProviders.add(result.provider);return result.text;
-      }catch(error){if(error?.quotaLimited===true)quotaLimited=true;throw error;}
+        const result=await translateTextSegment(segment,sourceLang,target,{env,fetchImpl:fetch,timeoutMs:10000});
+        usedTranslationProviders.add(result.provider);
+        // Save each successful part now, even if a later paragraph fails or hits quota.
+        cache[key]={source:segment,target,sourceLanguage:sourceLang,translated:result.text,provider:result.provider,updatedAt:nowISO(),origin:'partial-segment'};
+        changed=true;
+        return result.text;
+      }catch(error){if(error?.quotaLimited===true){quotaLimited=true;if(!myMemoryPaused)persistQuotaPause();}throw error;}
     };
     const output=new Array(items.length);const pending=[],pendingByKey=new Map();
     for(let index=0;index<items.length;index++){
@@ -8567,8 +8591,8 @@ async function routeAPI(req,res,urlObj){
     }
     let nextPending=0;
     const writeTaskResults=(task,translated,status)=>{for(const index of task.indices){const item=items[index];output[index]={id:item.id,text:item.text,translated,status,cacheHit:false};}};
-    const worker=async()=>{while(true){const slot=nextPending++;if(slot>=pending.length)return;const task=pending[slot],{item,key,sourceLang}=task;if(quotaLimited){writeTaskResults(task,item.text,'quota-limited');untranslatedCount++;continue;}
-      try{const paragraphs=String(item.text).split(/\r?\n(?:\s*\r?\n)*/).map(value=>value.trim()).filter(Boolean),translatedParagraphs=[];for(const paragraph of paragraphs){const chunks=splitChunks(paragraph),translatedParts=[];for(const chunk of chunks){if(quotaLimited)throw new Error('translation_quota');translatedParts.push(await translateSegment(chunk,sourceLang));}translatedParagraphs.push(translatedParts.join(' ').replace(/\s+([،؛,.!?؟])/g,'$1').trim());}const translated=translatedParagraphs.join('\n\n').trim();if(!translated)throw new Error('translation_empty');cache[key]={source:item.text,target,translated,provider:[...usedTranslationProviders].at(-1)||'configured-provider',updatedAt:nowISO()};changed=true;translatedCount++;writeTaskResults(task,translated,'translated');
+    const worker=async()=>{while(true){const slot=nextPending++;if(slot>=pending.length)return;const task=pending[slot],{item,key,sourceLang}=task;if(quotaLimited&&!primaryConfigured){writeTaskResults(task,item.text,'quota-limited');untranslatedCount++;continue;}
+      try{const paragraphs=String(item.text).split(/\r?\n(?:\s*\r?\n)*/).map(value=>value.trim()).filter(Boolean),translatedParagraphs=[];for(const paragraph of paragraphs){const chunks=splitChunks(paragraph),translatedParts=[];for(const chunk of chunks){if(quotaLimited&&!primaryConfigured)throw Object.assign(new Error('translation_quota'),{quotaLimited:true});translatedParts.push(await translateSegment(chunk,sourceLang));}translatedParagraphs.push(translatedParts.join(' ').replace(/\s+([،؛,.!?؟])/g,'$1').trim());}const translated=translatedParagraphs.join('\n\n').trim();if(!translated)throw new Error('translation_empty');cache[key]={source:item.text,target,translated,provider:[...usedTranslationProviders].at(-1)||'configured-provider',updatedAt:nowISO()};changed=true;translatedCount++;writeTaskResults(task,translated,'translated');
       }catch(error){untranslatedCount++;writeTaskResults(task,item.text,quotaLimited?'quota-limited':'unavailable');}
     }};
     await Promise.all(Array.from({length:Math.min(4,pending.length)},()=>worker()));
@@ -8576,7 +8600,7 @@ async function routeAPI(req,res,urlObj){
     if(changed){const keys=Object.keys(cache);if(keys.length>40000){for(const key of keys.slice(0,keys.length-40000))delete cache[key];}try{writeJSON('translations.json',cache);cachePersisted=true;}catch(error){cachePersisted=false;console.warn('[TRANSLATION_CACHE_WRITE_FAILED]',String(error.message||error).slice(0,140));}}
     const safeResults=output.map((row,index)=>row||({id:items[index].id,text:items[index].text,translated:items[index].text,status:'unavailable',cacheHit:false}));
     const finalTranslatedCount=safeResults.filter(row=>row.status==='translated').length,finalCacheHits=safeResults.filter(row=>row.status==='cached').length,finalUntranslatedCount=safeResults.filter(row=>['unavailable','quota-limited'].includes(row.status)).length;
-    return json(res,200,{ok:true,targetLanguage:target,provider:[...usedTranslationProviders].join('+')||'sqlite-cache',availableProviders:{azure:!!(process.env.SADA_AZURE_TRANSLATOR_KEY&&process.env.SADA_AZURE_TRANSLATOR_REGION),google:!!process.env.SADA_GOOGLE_TRANSLATE_API_KEY,mymemory:true},results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,cachePersisted,notice:untranslatedCount?'تعذر ترجمة بعض النصوص؛ لم يتم اعتماد تبديل جزئي للغة. تحقق من إعداد مزود ترجمة موثوق ثم أعد المحاولة.':''});
+    return json(res,200,{ok:true,targetLanguage:target,provider:[...usedTranslationProviders].join('+')||'sqlite-cache',availableProviders:{azure:azureConfigured,google:googleConfigured,mymemory:!myMemoryPaused},results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,partialCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,myMemoryPausedUntil:myMemoryPausedUntil?new Date(myMemoryPausedUntil).toISOString():null,cachePersisted,notice:untranslatedCount?'تعذر ترجمة بعض النصوص؛ تم حفظ الأجزاء التي ترجمت بنجاح لإكمال الباقي لاحقاً دون إعادة طلبها. تحقق من إعداد مزود ترجمة موثوق ثم أعد المحاولة.':''});
   }
   if(p==='/api/admin/catalog/provider-import-language'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});

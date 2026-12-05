@@ -123,9 +123,12 @@ async function translateTextSegment(text, sourceLanguage, targetLanguage, option
   const timeoutMs = options.timeoutMs || DEFAULT_TIMEOUT_MS;
   const attempts = [
     () => translateWithAzure(source, from, to, env, fetchImpl, timeoutMs),
-    () => translateWithGoogle(source, from, to, env, fetchImpl, timeoutMs),
-    () => translateWithMyMemory(source, from, to, env, fetchImpl, timeoutMs)
+    () => translateWithGoogle(source, from, to, env, fetchImpl, timeoutMs)
   ];
+  // Avoid repeatedly calling MyMemory after its free quota has been exhausted.
+  if (String(env.SADA_DISABLE_MYMEMORY || '').trim() !== '1') {
+    attempts.push(() => translateWithMyMemory(source, from, to, env, fetchImpl, timeoutMs));
+  }
   const failures = [];
   let quotaLimited = false;
   for (const attempt of attempts) {
