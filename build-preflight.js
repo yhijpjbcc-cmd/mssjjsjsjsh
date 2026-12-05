@@ -7,6 +7,8 @@ const { spawnSync } = require('node:child_process');
 const root = __dirname;
 const requiredFiles = [
   'build-preflight.js',
+  'Dockerfile',
+  '.dockerignore',
   'server.js',
   'local-rtdb.js',
   'database-backup.js',
@@ -80,6 +82,12 @@ if (pkg && config) {
 
   const buildId = String(pkg.buildId || '').trim();
   const configBuildId = String(config.buildId || '').trim();
+  const serverSource = fs.existsSync(path.join(root, 'server.js'))
+    ? fs.readFileSync(path.join(root, 'server.js'), 'utf8')
+    : '';
+  if (!serverSource.includes(`const BUILD_ID = '${buildId}'`)) {
+    problems.push('server.js build ID does not match package.json.');
+  }
   const fileBuildId = fs.existsSync(path.join(root, 'BUILD_ID.txt'))
     ? fs.readFileSync(path.join(root, 'BUILD_ID.txt'), 'utf8').trim()
     : '';
@@ -99,15 +107,24 @@ if (pkg && config) {
 }
 
 if (railway) {
+  const dockerfile = fs.existsSync(path.join(root, 'Dockerfile'))
+    ? fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8')
+    : '';
+  if (!dockerfile.includes('FROM node:22.23.0-bookworm-slim') ||
+      !dockerfile.includes('RUN npm ci --omit=dev --no-audit --no-fund') ||
+      !dockerfile.includes('RUN npm run build') ||
+      !dockerfile.includes('CMD [\"npm\", \"start\"]')) {
+    problems.push('Root Dockerfile must pin Node 22.23.0, install from lockfile, run the production build, and start npm.');
+  }
   if (
-    railway.build?.builder !== 'RAILPACK' ||
-    railway.build?.buildCommand !== 'npm run build' ||
+    railway.build?.builder !== 'DOCKERFILE' ||
+    railway.build?.dockerfilePath !== 'Dockerfile' ||
     railway.deploy?.startCommand !== 'npm start' ||
     railway.deploy?.healthcheckPath !== '/healthz' ||
     !Array.isArray(railway.deploy?.preDeployCommand) ||
     railway.deploy.preDeployCommand[0] !== 'npm run backup:before-deploy'
   ) {
-    problems.push('railway.json does not match the verified RAILPACK build/start/healthcheck/pre-deploy backup configuration.');
+    problems.push('railway.json must select the root Dockerfile builder, npm start, /healthz, and the mandatory pre-deploy backup.');
   }
 }
 
@@ -123,8 +140,11 @@ if (pkg) {
 
 const nodeParts = process.versions.node.split('.').map(Number);
 const isSupportedNode = nodeParts[0] === 22 && (nodeParts[1] > 23 || (nodeParts[1] === 23 && nodeParts[2] >= 0));
-if (!isSupportedNode) {
+const allowOlderNodeForLocalTests = process.env.SADA_ALLOW_OLDER_NODE_FOR_TESTS === '1';
+if (!isSupportedNode && !allowOlderNodeForLocalTests) {
   problems.push(`Unsupported Node.js ${process.versions.node}; Railway build requires Node.js >=22.23.0 and <23.`);
+} else if (!isSupportedNode && allowOlderNodeForLocalTests) {
+  console.warn(`LOCAL TEST OVERRIDE: Node.js ${process.versions.node} is below the Railway production minimum; the Dockerfile pins production to 22.23.0.`);
 }
 
 if (fs.existsSync(path.join(root, 'index.html'))) {
@@ -185,5 +205,5 @@ if (problems.length) {
   process.exit(1);
 }
 
-console.log(`PASS: ${requiredFiles.length} required project files, package lock, Node ${process.versions.node}, release metadata, Railway settings, and production JavaScript syntax verified.`);
-console.log('Railway build command: npm run build; Railway start command: npm start.');
+console.log(`PASS: ${requiredFiles.length} required project files, Dockerfile deployment, package lock, Node ${process.versions.node}, release metadata, Railway settings, and production JavaScript syntax verified.`);
+console.log('Railway builder: Dockerfile (node:22.23.0-bookworm-slim); Dockerfile runs npm ci and npm run build; Railway start command: npm start.');

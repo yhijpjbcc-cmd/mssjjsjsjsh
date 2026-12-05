@@ -30,3 +30,7 @@ npm start
 ## بنية الحزمة بعد فك الضغط
 
 الحزمة مضغوطة من جذر المشروع مباشرة: تظهر ملفات مثل `package.json` و`server.js` و`railway.json` فور فك الضغط، وتبقى مجلدات المشروع الفرعية مثل `database/` و`tests/` و`translation-engine/` في أماكنها داخل الجذر. لا يوجد مجلد إضافي باسم `project/` يلفّ كل الملفات.
+
+
+## إعداد نشر R25.15 الحالي
+خدمة الموقع الرئيسية تستخدم Dockerfile في جذر المستودع (Node.js 22.23.0)، وليس Railpack. Root Directory هو `/`، وDockerfile Path هو `Dockerfile`، وأمر التشغيل `npm start`. محرك الترجمة Python يظل خدمة مستقلة من `/translation-engine`. راجع `RAILWAY_DOCKERFILE_FIX_AR.md`.
