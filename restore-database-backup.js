@@ -1,7 +1,7 @@
 'use strict';
 
-// Restore a plain Sada Iraq Telegram ZIP backup into the persistent data directory.
-// Legacy SADAENC1 ZIP.ENC archives remain supported when the original backup key is supplied.
+// Restore a plain, unencrypted Sada Iraq ZIP backup into the persistent data directory.
+// Encrypted legacy archives are intentionally rejected; this release never requests encryption keys.
 // Usage: SADA_DATA_DIR=/data node restore-database-backup.js backup.zip [--replace]
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,18 +9,13 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-function decryptArchive(input, secret) {
+function decryptArchive(input) {
   const data = Buffer.isBuffer(input) ? input : fs.readFileSync(input);
-  // The Telegram bot sends SADAENC1-wrapped encrypted ZIP files (.zip.enc).
-  // Also accept a plain ZIP export from the same app after its normal manifest/SQLite checks.
   if (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50) return Buffer.from(data);
-  if (data.length < 36 || data.subarray(0, 8).toString('ascii') !== 'SADAENC1') throw new Error('صيغة النسخة غير صحيحة؛ ارفع ZIP أو النسخة المشفرة الصادرة من بوت صدى العراق.');
-  if (String(secret || '').length < 24) throw new Error('مفتاح فك تشفير النسخة غير موجود أو غير صحيح. احفظ إعدادات بوت قاعدة البيانات نفسها التي أنشأت النسخة.');
-  const key = crypto.scryptSync(String(secret), 'SadaIraq|database-backup|v1', 32);
-  const iv = data.subarray(8, 20), tag = data.subarray(20, 36), ciphertext = data.subarray(36);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  if (data.length >= 8 && data.subarray(0, 8).toString('ascii') === 'SADAENC1') {
+    throw new Error('هذه نسخة قديمة مشفّرة وغير مدعومة. هذا الإصدار لا يطلب مفتاح تشفير؛ أنشئ نسخة ZIP عادية غير مشفّرة من الخادم القديم ثم استعدها.');
+  }
+  throw new Error('صيغة النسخة غير صحيحة؛ ارفع ملف ZIP عادي غير مشفّر صادر من صدى العراق.');
 }
 function crc32(buffer) {
   let crc = 0xFFFFFFFF;
@@ -191,99 +186,53 @@ function recoverInterruptedRestores({ dataDir }) {
 function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
   let payload;
   try { payload = JSON.parse(Buffer.from(sidecarBytes).toString('utf8')); }
-  catch { throw new Error('ملف مفاتيح المزودين داخل النسخة غير صالح JSON.'); }
-  const supportedFormats = new Set(['sada-provider-credentials-v1', 'sada-provider-credentials-v2']);
+  catch { throw new Error('ملف بيانات المزودين داخل النسخة غير صالح JSON.'); }
+  const supportedFormats = new Set(['sada-provider-credentials-v1','sada-provider-credentials-v2','sada-provider-credentials-v3-plain']);
   if (!payload || !supportedFormats.has(String(payload.format || '')) || !Array.isArray(payload.providers) || payload.providers.length > 500) {
-    throw new Error('صيغة ملف مفاتيح المزودين غير مدعومة أو عدد المزودين غير صالح.');
+    throw new Error('صيغة ملف بيانات المزودين غير مدعومة أو عدد المزودين غير صالح.');
   }
-  const isV2 = payload.format === 'sada-provider-credentials-v2';
   const providerIdIsSafe = value => /^[A-Za-z0-9_-]{1,96}$/.test(String(value || ''));
   const deletedProviderIds = Array.isArray(payload.deletedProviderIds) ? [...new Set(payload.deletedProviderIds.map(String))] : [];
   if (deletedProviderIds.some(id => !providerIdIsSafe(id))) throw new Error('قائمة المزودين المحذوفين تحتوي معرّفاً غير صالح.');
-  const deleted = new Set(deletedProviderIds);
-  const normalizedProviders = [];
-  const seen = new Set();
+  const deleted = new Set(deletedProviderIds), normalizedProviders = [], seen = new Set();
   for (const raw of payload.providers) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('سجل مزود غير صالح داخل ملف المفاتيح.');
-    const id = String(raw.id || '').trim();
-    const name = String(raw.name || id).trim().slice(0, 160);
-    const url = String(raw.url || '').trim().slice(0, 2048);
-    const key = String(raw.key || '').trim();
-    const keyEncrypted = String(raw.keyEncrypted || raw.encryptedKey || '').trim();
-    if (!providerIdIsSafe(id) || seen.has(id)) throw new Error('معرّف مزود مكرر أو غير صالح داخل ملف المفاتيح.');
-    if (raw.hasKey === true && !key && !keyEncrypted && !isV2) throw new Error('النسخة تعلن وجود مفتاح للمزود '+id+' لكن المفتاح غير موجود؛ أوقفنا الاستعادة دون إخفاء النقص.');
-    if (key.length > 4096) throw new Error('مفتاح المزود '+id+' يتجاوز الحجم المسموح.');
-    if (keyEncrypted && (keyEncrypted.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(keyEncrypted))) throw new Error('الغلاف المشفر لمفتاح المزود '+id+' غير صالح.');
-    if (url) {
-      let parsed; try { parsed = new URL(url); } catch { throw new Error('رابط API للمزود '+id+' غير صالح في النسخة.'); }
-      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('رابط API للمزود '+id+' غير مسموح.');
-    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('سجل مزود غير صالح داخل ملف البيانات.');
+    const id=String(raw.id||'').trim(),name=String(raw.name||id).trim().slice(0,160),url=String(raw.url||'').trim().slice(0,2048),key=String(raw.key||raw.apiKey||'').trim();
+    if(!providerIdIsSafe(id)||seen.has(id))throw new Error('معرّف مزود مكرر أو غير صالح داخل ملف البيانات.');
+    if(key.length>4096)throw new Error('مفتاح المزود '+id+' يتجاوز الحجم المسموح.');
+    if(url){let parsed;try{parsed=new URL(url)}catch{throw new Error('رابط API للمزود '+id+' غير صالح في النسخة.')}if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw new Error('رابط API للمزود '+id+' غير مسموح.');}
     seen.add(id);
-    normalizedProviders.push({ id, name, url, key, keyEncrypted, hasKey: !!(key || keyEncrypted), credentialState: key ? 'plaintext-restorable' : (keyEncrypted ? 'encrypted-envelope-preserved' : 'missing'), requestFormat: ['json','form','auto'].includes(String(raw.requestFormat||'').toLowerCase()) ? String(raw.requestFormat).toLowerCase() : 'auto', source: String(raw.source||'backup').slice(0,40), updatedAt: String(raw.updatedAt||'') });
+    // Legacy encrypted envelopes are deliberately not restored: this release stores
+    // credentials in plain text and never requests an encryption key. Re-enter only
+    // a credential whose old encrypted value cannot be recovered automatically.
+    normalizedProviders.push({id,name,url,key,hasKey:!!key,credentialState:key?'plaintext-restorable':'missing-reentry-required',requestFormat:['json','form','auto'].includes(String(raw.requestFormat||'').toLowerCase())?String(raw.requestFormat).toLowerCase():'auto',source:String(raw.source||'backup').slice(0,40),updatedAt:String(raw.updatedAt||'')});
   }
-  const { createLocalRtdb } = require('./local-rtdb');
-  const db = createLocalRtdb({ filename: databasePath });
-  let restored = 0, encryptedPreserved = 0, missingCredentials = 0;
-  try {
-    const prior = db.get('providers/runtime');
-    const runtime = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {};
-    const providers = runtime.providers && typeof runtime.providers === 'object' && !Array.isArray(runtime.providers) ? { ...runtime.providers } : {};
-    for (const provider of normalizedProviders) {
-      const previous = providers[provider.id] && typeof providers[provider.id] === 'object' ? providers[provider.id] : {};
-      const merged = { ...previous, id: provider.id, name: provider.name || previous.name || provider.id, url: provider.url || previous.url || '', requestFormat: provider.requestFormat, source: provider.source || previous.source || 'backup', hasKey: provider.hasKey, credentialState: provider.credentialState };
-      if (provider.key) {
-        merged.key = provider.key;
-        delete merged.keyEncrypted;
-        delete merged.encryptedKey;
-        delete merged.apiKey;
-        merged.restoredFromPlainBackup = true;
-        restored++;
-      } else if (provider.keyEncrypted) {
-        // Preserve an encrypted envelope byte-for-byte when the archive host no longer
-        // has the original encryption key. The admin can re-enter the provider key later.
-        delete merged.key;
-        delete merged.apiKey;
-        delete merged.encryptedKey;
-        merged.keyEncrypted = provider.keyEncrypted;
-        merged.hasKey = true;
-        merged.credentialState = 'encrypted-envelope-preserved';
-        merged.restoredFromPlainBackup = false;
-        encryptedPreserved++;
-      } else {
-        delete merged.key;
-        delete merged.apiKey;
-        delete merged.encryptedKey;
-        if (!merged.keyEncrypted) merged.hasKey = false;
-        merged.credentialState = merged.keyEncrypted ? 'encrypted-envelope-preserved' : 'missing';
-        if (merged.keyEncrypted) encryptedPreserved++;
-        else missingCredentials++;
-      }
-      providers[provider.id] = merged;
+  const {createLocalRtdb}=require('./local-rtdb');const db=createLocalRtdb({filename:databasePath});let restored=0,missingCredentials=0;
+  try{
+    const prior=db.get('providers/runtime'),runtime=prior&&typeof prior==='object'&&!Array.isArray(prior)?prior:{},providers=runtime.providers&&typeof runtime.providers==='object'&&!Array.isArray(runtime.providers)?{...runtime.providers}:{};
+    for(const provider of normalizedProviders){
+      const previous=providers[provider.id]&&typeof providers[provider.id]==='object'?providers[provider.id]:{};
+      const merged={...previous,id:provider.id,name:provider.name||previous.name||provider.id,url:provider.url||previous.url||'',requestFormat:provider.requestFormat,source:provider.source||previous.source||'backup',hasKey:provider.hasKey,credentialState:provider.credentialState};
+      delete merged.keyEncrypted;delete merged.encryptedKey;delete merged.apiKey;
+      if(provider.key){merged.key=provider.key;merged.hasKey=true;merged.credentialState='available';merged.restoredFromPlainBackup=true;restored++;}
+      else{delete merged.key;merged.hasKey=false;merged.credentialState='missing-reentry-required';merged.restoredFromPlainBackup=false;missingCredentials++;}
+      providers[provider.id]=merged;
     }
-    const activeCandidate = Array.isArray(payload.activeProviders) ? payload.activeProviders.map(String) : [];
-    const activeProviders = activeCandidate.filter(id => providers[id] && providers[id].url && (providers[id].key || providers[id].keyEncrypted) && !deleted.has(id));
-    const requestedActive = String(payload.activeProvider || '').trim();
-    const activeProvider = activeProviders.includes(requestedActive) ? requestedActive : (activeProviders[0] || '');
-    const next = {
-      ...runtime,
-      activeProvider,
-      activeProviders,
-      providers,
-      deletedProviderIds,
-      storedSecretFormat: 'provider-credential-sidecar-v2',
-      providerCredentialsRestoredAt: new Date().toISOString()
-    };
-    db.set('providers/runtime', next);
+    const activeCandidate=Array.isArray(payload.activeProviders)?payload.activeProviders.map(String):[];
+    const activeProviders=activeCandidate.filter(id=>providers[id]&&providers[id].url&&providers[id].key&&!deleted.has(id));
+    const requestedActive=String(payload.activeProvider||'').trim();
+    const activeProvider=activeProviders.includes(requestedActive)?requestedActive:(activeProviders[0]||'');
+    db.set('providers/runtime',{...runtime,activeProvider,activeProviders,providers,deletedProviderIds,storedSecretFormat:'plaintext-provider-credentials-v1',providerCredentialsRestoredAt:new Date().toISOString()});
     db._db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-  } finally { db.close(); }
-  return { restored, encryptedPreserved, missingCredentials, providerCount: normalizedProviders.length };
+  }finally{db.close();}
+  return {restored,encryptedPreserved:0,missingCredentials,providerCount:normalizedProviders.length};
 }
 
-function restore({ archivePath, dataDir, backupKey, replace = false }) {
+function restore({ archivePath, dataDir, replace = false }) {
   const root = path.resolve(dataDir);
   if (!root || root === path.parse(root).root) throw new Error('SADA_DATA_DIR غير مضبوط على مجلد بيانات مخصص مثل /data.');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const zip = decryptArchive(archivePath, backupKey);
+  const zip = decryptArchive(archivePath);
   const entries = unzipEntries(zip);
   const manifestBytes = entries.get('manifest.json');
   if (!manifestBytes) throw new Error('ملف manifest.json غير موجود.');
@@ -388,8 +337,8 @@ if (require.main === module) {
   const archivePath = process.argv[2];
   const replace = process.argv.includes('--replace');
   try {
-    if (!archivePath) throw new Error('الاستخدام: SADA_DATA_DIR=/data node restore-database-backup.js backup.zip [--replace]؛ للنسخ القديمة ZIP.ENC أضف مفتاح النسخة الأصلي SADA_DATABASE_BACKUP_KEY.');
-    const result = restore({ archivePath, dataDir: process.env.SADA_DATA_DIR || process.env.DATA_DIR || '/data', backupKey: process.env.SADA_DATABASE_BACKUP_KEY, replace });
+    if (!archivePath) throw new Error('الاستخدام: SADA_DATA_DIR=/data node restore-database-backup.js backup.zip [--replace]. النسخ المشفرة القديمة ZIP.ENC غير مدعومة في هذا الإصدار؛ أنشئ ZIP عادياً من الخادم القديم.');
+    const result = restore({ archivePath, dataDir: process.env.SADA_DATA_DIR || process.env.DATA_DIR || '/data', replace });
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } catch (error) { process.stderr.write('[RESTORE_FAILED] ' + String(error.message || error) + '\n'); process.exitCode = 1; }
 }

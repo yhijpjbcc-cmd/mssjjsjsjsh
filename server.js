@@ -345,7 +345,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205-R25.9-BILINGUAL-CATALOG-PLAIN-UNENCRYPTED-BACKUPS-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -446,8 +446,8 @@ async function findPendingAsiacellSession(username){
   if(!pointer||!pointer.stateKey)return null;
   try{
     const stored=await firebaseGetJson(ASIACELL_SESSION_NODE+'/'+String(pointer.stateKey),3000);
-    if(!stored||!stored.encrypted||Number(stored.expiresAt||0)<=Date.now())throw new Error('expired');
-    const plain=decryptSecret(stored.encrypted),state=plain?JSON.parse(plain):null;
+    if(!stored||Number(stored.expiresAt||0)<=Date.now())throw new Error('expired');
+    const state=stored.state&&typeof stored.state==='object'?stored.state:(stored.encrypted?(()=>{try{return JSON.parse(decryptSecret(stored.encrypted)||'null')}catch(_){return null}})():null);
     if(!state||String(state.owner||'').toLowerCase()!==String(username).toLowerCase()||!isAsiacellSafetyCritical(state))throw new Error('stale pointer');
     return {stateKey:String(pointer.stateKey),state};
   }catch(_){await clearAsiacellPendingPointer(username,String(pointer.stateKey));return null;}
@@ -463,8 +463,8 @@ async function loadAsiacellSession(stateKey){
     // A successful SQLite read that returns null is authoritative. Never resurrect a locally cached
     // OTP session after logout/reset deleted it on another Railway instance.
     if(!stored){ASIACELL_SESSIONS.delete(stateKey);return null;}
-    if(typeof stored.encrypted==='string'&&stored.encrypted){
-      const plain=decryptSecret(stored.encrypted);let remote=null;try{remote=plain?JSON.parse(plain):null}catch(_){}
+    if((stored.state&&typeof stored.state==='object')||(typeof stored.encrypted==='string'&&stored.encrypted)){
+      let remote=stored.state&&typeof stored.state==='object'?stored.state:null;if(!remote)try{const plain=decryptSecret(stored.encrypted);remote=plain?JSON.parse(plain):null}catch(_){}
       const remoteAge=Date.now()-Number(remote?.updatedAt||remote?.createdAt||0),remoteCritical=isAsiacellSafetyCritical(remote);
       if(remote&&typeof remote==='object'&&Number(stored.expiresAt||0)>Date.now()&&(remoteCritical||remoteAge<=ASIACELL_SESSION_TTL_MS)){
         // SQLite is authoritative; don't prefer a newer local copy over the persisted transaction state.
@@ -484,13 +484,13 @@ async function loadAsiacellSession(stateKey){
 async function saveAsiacellSession(stateKey,value){
   if(!value||typeof value!=='object')return false;
   value.updatedAt=Date.now();ASIACELL_SESSIONS.set(stateKey,value);
-  if(!telegramEncryptionReady()||(!LOCAL_DATABASE_PRIMARY&&(!FIREBASE_DATABASE_URL||!firebaseServiceAccountConfigured())))return false;
+  if((!LOCAL_DATABASE_PRIMARY&&(!FIREBASE_DATABASE_URL||!firebaseServiceAccountConfigured())))return false;
   try{
     const expiresAt=Date.now()+(isAsiacellSafetyCritical(value)?ASIACELL_CRITICAL_STATE_TTL_MS:ASIACELL_SESSION_TTL_MS);
-    const encrypted=encryptSecret(JSON.stringify(value));
-    await firebaseWriteJson(ASIACELL_SESSION_NODE+'/'+stateKey,{version:1,expiresAt,updatedAt:value.updatedAt,encrypted},5000);
+    const state={...value};
+    await firebaseWriteJson(ASIACELL_SESSION_NODE+'/'+stateKey,{version:2,expiresAt,updatedAt:value.updatedAt,state},5000);
     const check=await firebaseGetJson(ASIACELL_SESSION_NODE+'/'+stateKey,5000);
-    if(!check||check.encrypted!==encrypted||Number(check.expiresAt)!==expiresAt)throw new Error('encrypted session read-back did not match');
+    if(!check||JSON.stringify(check.state)!==JSON.stringify(state)||Number(check.expiresAt)!==expiresAt)throw new Error('plain session read-back did not match');
     if(isAsiacellSafetyCritical(value)){
       if(!await writeAsiacellPendingPointer(value.owner,stateKey,value))throw new Error('pending transfer pointer could not be verified');
     }else{
@@ -498,12 +498,12 @@ async function saveAsiacellSession(stateKey,value){
       await clearAsiacellPendingPointer(value.owner,stateKey);
     }
     return true;
-  }catch(e){console.warn('AsiaCell encrypted-session persistence failed:',String(e.message||e).slice(0,120));return false;}
+  }catch(e){console.warn('AsiaCell session persistence failed:',String(e.message||e).slice(0,120));return false;}
 }
 async function deleteAsiacellSession(stateKey){
   let owner=ASIACELL_SESSIONS.get(stateKey)?.owner||'';
   if(!owner&&(LOCAL_DATABASE_PRIMARY||(FIREBASE_DATABASE_URL&&firebaseServiceAccountConfigured()))){
-    try{const stored=await firebaseGetJson(ASIACELL_SESSION_NODE+'/'+stateKey,2500);const plain=stored?.encrypted?decryptSecret(stored.encrypted):null;owner=plain?String(JSON.parse(plain)?.owner||''):'';}catch(_){}
+    try{const stored=await firebaseGetJson(ASIACELL_SESSION_NODE+'/'+stateKey,2500);let state=stored?.state||null;if(!state&&stored?.encrypted){try{state=JSON.parse(decryptSecret(stored.encrypted)||'null')}catch(_){}}owner=String(state?.owner||'');}catch(_){}
   }
   ASIACELL_SESSIONS.delete(stateKey);
   if(!LOCAL_DATABASE_PRIMARY&&(!FIREBASE_DATABASE_URL||!firebaseServiceAccountConfigured()))return true;
@@ -2734,26 +2734,12 @@ function providerStore(){
     }
     const incomingKey=providerCredentialValue(source);
     const previousKey=providerCredentialValue(prev);
-    const preservedEnvelope=String(source.keyEncrypted||source.encryptedKey||prev.keyEncrypted||prev.encryptedKey||'').trim();
     merged.key=incomingKey||previousKey||'';
     delete merged.encryptedKey;
     delete merged.apiKey;
-    if(merged.key){
-      // A readable key is re-encrypted by providerStorageSnapshot on the next write.
-      delete merged.keyEncrypted;
-      merged.hasKey=true;
-      merged.credentialState='available';
-    }else if(preservedEnvelope){
-      // Never discard an opaque AES-GCM envelope just because this deployment
-      // does not currently have the key needed to decrypt it.
-      merged.keyEncrypted=preservedEnvelope;
-      merged.hasKey=true;
-      merged.credentialState='encrypted-locked';
-    }else{
-      delete merged.keyEncrypted;
-      merged.hasKey=false;
-      if(merged.credentialState!=='missing')merged.credentialState='missing';
-    }
+    delete merged.keyEncrypted;delete merged.encryptedKey;delete merged.secretVersion;
+    if(merged.key){merged.hasKey=true;merged.credentialState='available';}
+    else{merged.hasKey=false;merged.credentialState='missing-reentry-required';}
     merged.requestFormat=normalizeProviderRequestFormatSetting(merged.requestFormat);
     providers[id]={...merged,id:String(merged.id||id)};
   };
@@ -2892,34 +2878,35 @@ function providerFieldText(row,keys,locale='ar'){
   for(const candidate of candidates)for(const key of keys){const text=providerLocalizedText(candidate?.[key],locale);if(text)return text.slice(0,4000);}
   return '';
 }
+function providerTextScriptCounts(value){const text=String(value||'');return {ar:(text.match(/[\u0600-\u06FF]/g)||[]).length,en:(text.match(/[A-Za-z]/g)||[]).length};}
+function providerTextMatchesLocale(value,locale){const {ar,en}=providerTextScriptCounts(value);return locale==='ar'?ar>0&&ar>=en*0.55:en>0&&en>=ar*0.55;}
 function providerOriginalServiceName(row={},locale='ar'){
   const arabicKeys=['name_ar','nameAr','service_name_ar','serviceNameAr','service_name_arabic','serviceNameArabic','title_ar','titleAr','service_title_ar','label_ar','arabic_name','arabicName','ar_name','arName','nameArabic'];
   const englishKeys=['name_en','nameEn','service_name_en','serviceNameEn','service_title_en','title_en','label_en','english_name','englishName','nameEnglish'];
   const genericKeys=['name','service_name','serviceName','title','service_title','serviceTitle','label'];
-  const candidates=locale==='en'?[providerFieldText(row,englishKeys,'en'),providerFieldText(row,genericKeys,'en'),providerFieldText(row,arabicKeys,'ar')]:[providerFieldText(row,arabicKeys,'ar'),providerFieldText(row,genericKeys,'ar')];
-  const generic=/^(?:service|خدمة|service\s*#?\s*\d*|خدمة\s*#?\s*\d*|unknown service|خدمة غير مسماة)$/i;
-  for(const value of candidates){const name=String(value??'').trim().replace(/\s+/g,' ');if(name&&name.length>1&&!generic.test(name))return name.slice(0,240);}
+  const explicit=providerFieldText(row,locale==='en'?englishKeys:arabicKeys,locale);
+  const generic=providerFieldText(row,genericKeys,locale);
+  const alternate=providerFieldText(row,locale==='en'?arabicKeys:englishKeys,locale==='en'?'ar':'en');
+  const candidates=[explicit,generic,alternate];
+  const genericName=/^(?:service|خدمة|service\s*#?\s*\d*|خدمة\s*#?\s*\d*|unknown service|خدمة غير مسماة)$/i;
+  for(const value of candidates){const name=String(value??'').trim().replace(/\s+/g,' ');if(name&&name.length>1&&!genericName.test(name)&&providerTextMatchesLocale(name,locale))return name.slice(0,240);}
   return '';
 }
-function providerOriginalServiceNameEnglish(row={}){
-  const keys=['name_en','nameEn','service_name_en','serviceNameEn','service_title_en','title_en','label_en','english_name','englishName'];
-  const localized=providerFieldText(row,keys,'en');if(localized)return localized.slice(0,240);
-  const generic=providerFieldText(row,['name','service_name','serviceName','title','service_title','serviceTitle','label'],'en');
-  return /[^\x00-\x7F]/.test(generic)?'':generic.slice(0,240);
-}
+function providerOriginalServiceNameEnglish(row={}){return providerOriginalServiceName(row,'en');}
 function providerServiceName(row={},id='',locale='ar'){
   return providerOriginalServiceName(row,locale)||(id?(locale==='en'?'Service #':'خدمة رقم ')+String(id).slice(0,60):(locale==='en'?'Unnamed service':'خدمة غير مسماة'));
 }
 function providerServiceDescription(row={}){
-  const arabicKeys=['description_ar','descriptionAr','desc_ar','descAr','description_arabic','service_description_ar','serviceDescriptionAr','service_desc_ar','details_ar','instructions_ar','note_ar','requirements_ar','شرح','وصف','وصف_الخدمة','شرح_الخدمة'];
-  const genericKeys=['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','serviceDescriptionText','service_description_text','details','serviceDetails','service_details','instructions','note','requirements','info','htmlDescription','descriptionHtml','shortDescription','short_description','longDescription','long_description','publicDescription','public_description','serviceInfo','service_info','how_to_use','howToUse'];
-  return providerFieldText(row,[...arabicKeys,...genericKeys],'ar').slice(0,4000);
+  const keys=['description_ar','descriptionAr','desc_ar','descAr','description_arabic','service_description_ar','serviceDescriptionAr','service_desc_ar','details_ar','instructions_ar','note_ar','requirements_ar','شرح','وصف','وصف_الخدمة','شرح_الخدمة'];
+  const localized=providerFieldText(row,keys,'ar');if(localized&&providerTextMatchesLocale(localized,'ar'))return localized.slice(0,4000);
+  const generic=providerFieldText(row,['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','serviceDescriptionText','service_description_text','details','serviceDetails','service_details','instructions','note','requirements','info','htmlDescription','descriptionHtml','shortDescription','short_description','longDescription','long_description','publicDescription','public_description','serviceInfo','service_info','how_to_use','howToUse'],'ar');
+  return providerTextMatchesLocale(generic,'ar')?generic.slice(0,4000):'';
 }
 function providerServiceDescriptionEnglish(row={}){
   const keys=['description_en','descriptionEn','desc_en','descEn','service_description_en','serviceDescriptionEn','details_en','instructions_en'];
-  const localized=providerFieldText(row,keys,'en');if(localized)return localized.slice(0,4000);
-  const generic=providerFieldText(row,['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','details','serviceDetails','service_details','instructions','note','requirements','info'],'en');
-  return generic.slice(0,4000);
+  const localized=providerFieldText(row,keys,'en');if(localized&&providerTextMatchesLocale(localized,'en'))return localized.slice(0,4000);
+  const generic=providerFieldText(row,['description','desc','serviceDescription','service_description','service_desc','serviceDesc','descriptionText','description_text','details','serviceDetails','service_details','instructions','note','requirements','info','htmlDescription','descriptionHtml','shortDescription','short_description','longDescription','long_description'],'en');
+  return providerTextMatchesLocale(generic,'en')?generic.slice(0,4000):'';
 }
 function providerCategoryValueName(value,locale='ar'){
   if(value===undefined||value===null)return '';
@@ -2981,10 +2968,10 @@ function providerCategoryCatalog(payload,serviceRows=[],locale='ar'){
   const ensure=(name,source={})=>{
     const label=String(name||'').trim(),key=normalizeCatalogLabel(label);if(!key)return null;
     let entry=byKey.get(key);if(!entry){entry={name:label,declaredCount:0,directoryRows:0,normalizedRows:0};byKey.set(key,entry);}
-    const nameArabic=fieldText(source,['name_ar','nameAr','category_name_ar','categoryNameAr','group_name_ar','section_name_ar','title_ar','label_ar','arabic_name','arabicName','ar_name','nameArabic'],'ar');
-    const nameEnglish=fieldText(source,['name_en','nameEn','category_name_en','categoryNameEn','title_en','label_en','english_name','englishName'],'en');
-    const descriptionArabic=fieldText(source,['description_ar','descriptionAr','category_description_ar','categoryDescriptionAr','category_desc_ar','group_description_ar','section_description_ar','وصف','شرح'],'ar')||categoryDesc(source);
-    const descriptionEnglish=fieldText(source,['description_en','descriptionEn','category_description_en','categoryDescriptionEn','category_desc_en','group_description_en','section_description_en'],'en')||categoryDescEn(source);
+    const nameArabic=fieldText(source,['name_ar','nameAr','category_name_ar','categoryNameAr','group_name_ar','section_name_ar','title_ar','label_ar','arabic_name','arabicName','ar_name','nameArabic'],'ar')||(()=>{const v=fieldText(source,['name','title','label','category','category_name','categoryName','group','section','text','value'],'ar');return providerTextMatchesLocale(v,'ar')?v:''})();
+    const nameEnglish=fieldText(source,['name_en','nameEn','category_name_en','categoryNameEn','title_en','label_en','english_name','englishName'],'en')||(()=>{const v=fieldText(source,['name','title','label','category','category_name','categoryName','group','section','text','value'],'en');return providerTextMatchesLocale(v,'en')?v:''})();
+    const descriptionArabic=fieldText(source,['description_ar','descriptionAr','category_description_ar','categoryDescriptionAr','category_desc_ar','group_description_ar','section_description_ar','وصف','شرح'],'ar')||categoryDesc(source)||(()=>{const v=fieldText(source,['description','desc','details','info'],'ar');return providerTextMatchesLocale(v,'ar')?v:''})();
+    const descriptionEnglish=fieldText(source,['description_en','descriptionEn','category_description_en','categoryDescriptionEn','category_desc_en','group_description_en','section_description_en'],'en')||categoryDescEn(source)||(()=>{const v=fieldText(source,['description','desc','details','info'],'en');return providerTextMatchesLocale(v,'en')?v:''})();
     if(nameArabic)entry.nameArabic=nameArabic.slice(0,180);
     if(nameEnglish)entry.nameEnglish=nameEnglish.slice(0,180);
     if(locale==='ar'&&entry.nameArabic)entry.name=entry.nameArabic;
@@ -3830,7 +3817,7 @@ async function apiAsiacell(req,res){
     const amount=Number(inBody.amount||0);
     if(!Number.isInteger(amount) || amount<1000 || amount>10000 || amount%1000!==0) return json(res,422,{error:'المبلغ يجب أن يكون بين 1,000 و10,000 د.ع وبمضاعفات 1,000'});
     s.firebaseUserPath=accountCheck.firebasePath;s.amount=amount;s.step='starting_transfer';s.updatedAt=Date.now();
-    if(!await saveAsiacellSession(stateKey,s)){s.step='amount';delete s.amount;delete s.firebaseUserPath;ASIACELL_SESSIONS.set(stateKey,s);return json(res,503,{error:LOCAL_DATABASE_PRIMARY?'لم يبدأ التحويل. تعذر حفظ جلسة آسياسيل المشفّرة في SQLite المحلية؛ لم نرسل طلب تحويل مالي. تحقق من التخزين الدائم ومفتاح التشفير ثم أعد المحاولة.':'لم يبدأ التحويل. تعذر حفظ جلسة آسياسيل مشفّرة في SQLite، لذلك لم نرسل طلب تحويل مالي. تحقق من رابط قاعدة البيانات وحساب الخدمة ومفتاح التشفير ثم أعد المحاولة.'});}
+    if(!await saveAsiacellSession(stateKey,s)){s.step='amount';delete s.amount;delete s.firebaseUserPath;ASIACELL_SESSIONS.set(stateKey,s);return json(res,503,{error:LOCAL_DATABASE_PRIMARY?'لم يبدأ التحويل. تعذر حفظ جلسة آسياسيل في SQLite المحلية؛ لم نرسل طلب تحويل مالي. تحقق من التخزين الدائم ثم أعد المحاولة.':'لم يبدأ التحويل. تعذر حفظ جلسة آسياسيل في SQLite، لذلك لم نرسل طلب تحويل مالي. تحقق من رابط قاعدة البيانات وحساب الخدمة ثم أعد المحاولة.'});}
     try{
       const d=await acPost(`${ASIACELL_API_BASE}/credit-transfer/start?lang=ar`,s.headers,{amount,receiverMsisdn:FIXED_RECEIVER});
       if(!d.PID) throw new Error(d.message || 'لم يؤكد مزود آسياسيل إنشاء طلب التحويل.');
@@ -3955,16 +3942,16 @@ async function apiSmm(req,res,urlObj){
       if(!activeIds.length&&nextActive)activeIds.push(nextActive);
       const primary=activeIds.includes(nextActive)?nextActive:(activeIds[0]||'');
       if(LOCAL_DATABASE_PRIMARY){
-        if(!providerEncryptionAvailable())throw new Error('اضبط مفتاح تشفير دائم قبل حفظ مفتاح المزود.');
+        
         writeProviderRuntimeState({activeProvider:primary,activeProviders:activeIds,providers,deletedProviderIds:deleted,updatedAt:nowISO()});
         const verify=providerStore().providers?.[id],verifyKey=providerCredentialValue(verify);
-        if(!verify?.url||String(verify.url)!==url||verifyKey.length!==suppliedKey.length||!crypto.timingSafeEqual(Buffer.from(verifyKey,'utf8'),Buffer.from(suppliedKey,'utf8')))throw new Error('لم يتم التحقق من حفظ بيانات المزود ومفتاحه في SQLite.');
+        if(!verify?.url||String(verify.url)!==url||verifyKey.length!==suppliedKey.length||!crypto.timingSafeEqual(Buffer.from(verifyKey,'utf8'),Buffer.from(suppliedKey,'utf8')))throw new Error('لم يتم التحقق من حفظ بيانات المزود ومفتاحه كنص واضح في SQLite.');
         store=providerStore();resolved=getProviderById(id,{allowSingleFallback:false});providerId=resolved.pid||id;prov=resolved.prov||saved;
       }else{
       const k=firebaseSafeKey(id);
       const patch={};
       patch['smmDeletedProviders/'+k]=null;
-      if(!providerEncryptionAvailable())throw new Error('اضبط SADA_ENCRYPTION_KEY ثابتاً في Railway قبل حفظ مفتاح المزود.');
+      
       patch['smmProviders/'+k]={id,name,url,requestFormat:saved.requestFormat,hasKey:true,updatedAt:nowISO()};
       patch['smmProviderSecrets/'+k]=providerSecretEnvelope(id,saved,{url,requestFormat:saved.requestFormat});
       patch.smmActive=primary;
@@ -4011,9 +3998,14 @@ async function apiSmm(req,res,urlObj){
     // Ask the provider for its native Arabic/English catalogue. This is a language
     // request to the provider API, not a machine translation performed by Sada Iraq.
     const upstreamPayload=action==='catalog'?{...payload,action:'services'}:payload;
-    let d;
+    let d,alternateCatalogData=null,alternateCatalogError='';
     if(action==='catalog'||action==='services'){
       d=await providerRequest(prov,{...upstreamPayload,lang:providerLocale,language:providerLocale,locale:providerLocale},30000);
+      if(action==='catalog'){
+        const alternateLocale=providerLocale==='ar'?'en':'ar';
+        try{alternateCatalogData=await providerRequest(prov,{...upstreamPayload,lang:alternateLocale,language:alternateLocale,locale:alternateLocale},18000);}
+        catch(error){alternateCatalogError=String(error?.message||error).slice(0,160);console.warn('[PROVIDER_ALTERNATE_LANGUAGE_FETCH_FAILED]',providerId,alternateLocale,alternateCatalogError);}
+      }
     }else d=await providerRequest(prov,upstreamPayload);
     if(action==='balance'){
       const balance=normalizeProviderBalance(d);
@@ -4022,16 +4014,29 @@ async function apiSmm(req,res,urlObj){
     }
     if(action==='services')return json(res,200,normalizeProviderServices(d,new Map(),providerLocale));
     if(action==='catalog'){
-      const categoryDirectory=providerCategoryCatalog(d,[],providerLocale);
-      const categoryIdMap=new Map(categoryDirectory.filter(x=>x.id).map(x=>[String(x.id),String(providerLocale==='en'?(x.nameEnglish||x.name):(x.nameArabic||x.name))]));
-      const services=normalizeProviderServices(d,categoryIdMap,providerLocale);
-      const categories=providerCategoryCatalog(d,services,providerLocale);
+      const otherLocale=providerLocale==='ar'?'en':'ar';
+      const primaryDirectory=providerCategoryCatalog(d,[],providerLocale),alternateDirectory=alternateCatalogData?providerCategoryCatalog(alternateCatalogData,[],otherLocale):[];
+      const primaryIdMap=new Map(primaryDirectory.filter(x=>x.id).map(x=>[String(x.id),String(providerLocale==='en'?(x.nameEnglish||x.name):(x.nameArabic||x.name))]));
+      const alternateIdMap=new Map(alternateDirectory.filter(x=>x.id).map(x=>[String(x.id),String(otherLocale==='en'?(x.nameEnglish||x.name):(x.nameArabic||x.name))]));
+      const primaryRows=normalizeProviderServices(d,primaryIdMap,providerLocale);
+      const alternateRows=alternateCatalogData?normalizeProviderServices(alternateCatalogData,alternateIdMap,otherLocale):[];
+      const primaryCategories=providerCategoryCatalog(d,primaryRows,providerLocale),alternateCategories=alternateCatalogData?providerCategoryCatalog(alternateCatalogData,alternateRows,otherLocale):[];
+      const categoryKey=(row,index)=>row?.id!==undefined&&row?.id!==null&&String(row.id).trim()?'id:'+String(row.id):'idx:'+index;
+      const categoryMap=new Map();
+      primaryCategories.forEach((row,index)=>categoryMap.set(categoryKey(row,index),{...row}));
+      alternateCategories.forEach((row,index)=>{const key=categoryKey(row,index),prior=categoryMap.get(key)||{};const nameAr=providerLocale==='ar'?(row.nameArabic||''):(prior.nameArabic||row.nameArabic||'');const nameEn=providerLocale==='en'?(row.nameEnglish||''):(prior.nameEnglish||row.nameEnglish||'');const descAr=providerLocale==='ar'?(row.descriptionArabic||''):(prior.descriptionArabic||row.descriptionArabic||'');const descEn=providerLocale==='en'?(row.descriptionEnglish||''):(prior.descriptionEnglish||row.descriptionEnglish||'');categoryMap.set(key,{...prior,...row,id:row.id??prior.id,nameArabic:nameAr,nameEnglish:nameEn,descriptionArabic:descAr,descriptionEnglish:descEn,name:providerLocale==='ar'?(nameAr||prior.name||row.name):(nameEn||prior.name||row.name),description:providerLocale==='ar'?(descAr||prior.description||row.description):(descEn||prior.description||row.description)});});
+      const categories=[...categoryMap.values()];
+      const byServiceId=new Map(primaryRows.map(row=>[String(row.service),{...row}]));
+      for(const alt of alternateRows){const id=String(alt.service||'').trim();if(!id)continue;const prior=byServiceId.get(id)||{};const nameArabic=providerLocale==='ar'?(prior.providerServiceNameArabic||prior.nameArabic||''):(alt.providerServiceNameArabic||alt.nameArabic||'');const nameEnglish=providerLocale==='en'?(prior.providerServiceNameEnglish||prior.nameEnglish||''):(alt.providerServiceNameEnglish||alt.nameEnglish||'');const descriptionArabic=providerLocale==='ar'?(prior.providerDescriptionArabic||prior.descriptionArabic||''):(alt.providerDescriptionArabic||alt.descriptionArabic||'');const descriptionEnglish=providerLocale==='en'?(prior.providerDescriptionEnglish||prior.descriptionEnglish||''):(alt.providerDescriptionEnglish||alt.descriptionEnglish||'');const categoriesArabic=providerLocale==='ar'?(prior.providerCategories||prior.categories||[]):(alt.providerCategories||alt.categories||[]);const categoriesEnglish=providerLocale==='en'?(prior.providerCategories||prior.categories||[]):(alt.providerCategories||alt.categories||[]);const merged={...alt,...prior,service:id,providerServiceNameArabic:nameArabic,providerServiceNameEnglish:nameEnglish,nameArabic,nameEnglish,providerDescriptionArabic:descriptionArabic,providerDescriptionEnglish:descriptionEnglish,descriptionArabic,descriptionEnglish,providerCategoriesArabic:categoriesArabic,providerCategoriesEnglish:categoriesEnglish,providerCategories:providerLocale==='ar'?(categoriesArabic.length?categoriesArabic:categoriesEnglish):(categoriesEnglish.length?categoriesEnglish:categoriesArabic)};merged.categories=merged.providerCategories;merged.category=merged.providerCategories[0]||merged.category||'';merged.name=providerLocale==='ar'?(nameArabic||nameEnglish||prior.name||alt.name):(nameEnglish||nameArabic||prior.name||alt.name);merged.description=providerLocale==='ar'?(descriptionArabic||descriptionEnglish||prior.description||alt.description):(descriptionEnglish||descriptionArabic||prior.description||alt.description);merged.providerDescription=merged.description;byServiceId.set(id,merged);}
+      const services=[...byServiceId.values()];
+      // When the provider returns only one generic field, place it in the language actually detected.
+      for(const row of services){if(!row.providerServiceNameArabic&&providerTextMatchesLocale(row.name,'ar'))row.providerServiceNameArabic=row.name;if(!row.providerServiceNameEnglish&&providerTextMatchesLocale(row.name,'en'))row.providerServiceNameEnglish=row.name;if(!row.providerDescriptionArabic&&providerTextMatchesLocale(row.description,'ar'))row.providerDescriptionArabic=row.description;if(!row.providerDescriptionEnglish&&providerTextMatchesLocale(row.description,'en'))row.providerDescriptionEnglish=row.description;row.nameArabic=row.providerServiceNameArabic||'';row.nameEnglish=row.providerServiceNameEnglish||'';row.descriptionArabic=row.providerDescriptionArabic||'';row.descriptionEnglish=row.providerDescriptionEnglish||'';}
       let descriptionSync={ok:true,matchedServices:0,serviceDescriptionsSaved:0,categoryDescriptionsSaved:0,noDescription:services.length,storage:'sqlite'};
       try{descriptionSync=await persistProviderSupplierDescriptions(providerId,services,categories,{source:'admin-catalog-fetch'});}
       catch(error){descriptionSync={ok:false,error:String(error.message||error).slice(0,200)};}
-      const textOfRows=services.map(x=>String(x.name||'')).join(' ')+' '+categories.map(x=>String(x.name||'')).join(' ');
-      const arabicNamesDetected=/[\u0600-\u06FF]/.test(textOfRows);
-      return json(res,200,{ok:true,providerId,providerName:String(prov.name||providerId),requestedLanguage:providerLocale,arabicNamesDetected,services,categories,descriptionSync,totalServices:services.length,totalCategories:categories.length,truncated:false,loadedAt:nowISO()});
+      const textOfRows=services.map(x=>String(x.providerServiceNameArabic||'')+' '+String(x.providerServiceNameEnglish||'')).join(' ')+' '+categories.map(x=>String(x.nameArabic||'')+' '+String(x.nameEnglish||'')).join(' ');
+      const arabicNamesDetected=/[\u0600-\u06FF]/.test(textOfRows),englishNamesDetected=/[A-Za-z]/.test(textOfRows);
+      return json(res,200,{ok:true,providerId,providerName:String(prov.name||providerId),requestedLanguage:providerLocale,arabicNamesDetected,englishNamesDetected,nativeLanguageFetch:{requested:[providerLocale,...(alternateCatalogData?[otherLocale]:[])],alternateSucceeded:!!alternateCatalogData,alternateError:alternateCatalogError||null},services,categories,descriptionSync,totalServices:services.length,totalCategories:categories.length,truncated:false,loadedAt:nowISO()});
     }
     return json(res,200,d);
   }catch(e){return json(res,502,{error:e.name==='AbortError'?'انتهت مهلة الاتصال بالمزود':String(e.message||'تعذر الاتصال بالمزود'),providerId,providerName:prov.name||providerId});}
@@ -4076,49 +4081,22 @@ function sha256(v){ return crypto.createHash('sha256').update(String(v||'')).dig
 // provider credentials saved by older releases while the operator rotates to SADA_ENCRYPTION_KEY.
 const LEGACY_PROVIDER_ENCRYPTION_SECRET='sadairaq-session-secret-change-me';
 function persistentEncryptionSecret(){
-  // Store a random key with restrictive file permissions beside the local data.
-  // With a Railway Volume it survives redeploys; without one it is intentionally
-  // release-local/temporary and the admin API reports persistent:false. This permits
-  // first-time provider/bot setup without silently claiming durability.
-  const file=path.join(DATA,'.sada-encryption-key');
-  try{
-    fs.mkdirSync(DATA,{recursive:true,mode:0o700});
-    const existing=String(fs.readFileSync(file,'utf8')||'').trim();
-    if(existing.length>=32)return existing;
-  }catch(_){}
-  try{
-    const value=crypto.randomBytes(48).toString('base64url');
-    try{fs.writeFileSync(file,value,{encoding:'utf8',flag:'wx',mode:0o600});if(!DATA_IS_PERSISTENT)console.warn('Temporary encryption key created in release-local storage; configure a Railway Volume to keep integration secrets after redeploy.');return value;}
-    catch(e){if(e&&e.code==='EEXIST'){const existing=String(fs.readFileSync(file,'utf8')||'').trim();if(existing.length>=32)return existing;}throw e;}
-  }catch(e){console.warn('Local encryption key unavailable:',String(e.message||e).slice(0,100));return '';}
+  // Read-only compatibility for old encrypted records. This release never creates
+  // or writes an encryption key; all newly saved database credentials are plain text.
+  try{const file=path.join(DATA,'.sada-encryption-key');const value=String(fs.readFileSync(file,'utf8')||'').trim();return value.length>=32?value:'';}catch(_){return '';}
 }
 function firebaseDerivedEncryptionSecret(){
-  // Purpose-separated legacy key. Keep this derivation available for decryption after
-  // an operator introduces SADA_ENCRYPTION_KEY; otherwise old encrypted provider tokens
-  // could become unreadable during a planned key migration.
-  try{
-    const status=firebaseServiceAccountStatus();
-    if(status?.ok&&status.value?.private_key&&status.value?.project_id){
-      return crypto.createHash('sha512').update('SadaIraq|telegram-token-encryption|v1|'+status.value.project_id+'|'+status.value.private_key).digest('hex');
-    }
-  }catch(_){}
+  try{const status=firebaseServiceAccountStatus();if(status?.ok&&status.value?.private_key&&status.value?.project_id)return crypto.createHash('sha512').update('SadaIraq|legacy-secret-read-only|v1|'+status.value.project_id+'|'+status.value.private_key).digest('hex');}catch(_){}
   return '';
 }
 function preferredEncryptionSecret(){
-  const dedicated=String(process.env.SADA_ENCRYPTION_KEY||'').trim();
-  if(dedicated.length>=32)return dedicated;
-  const sessionSecret=String(process.env.SESSION_SECRET||'').trim();
-  if(sessionSecret.length>=32 && sessionSecret!=='sadairaq-session-secret-change-me')return sessionSecret;
-  // Do not derive encryption keys from the Admin login password: changing an account
-  // password must never make stored integration credentials unreadable.
+  const dedicated=String(process.env.SADA_ENCRYPTION_KEY||'').trim();if(dedicated.length>=32)return dedicated;
+  const sessionSecret=String(process.env.SESSION_SECRET||'').trim();if(sessionSecret.length>=32&&sessionSecret!=='sadairaq-session-secret-change-me')return sessionSecret;
   return firebaseDerivedEncryptionSecret()||persistentEncryptionSecret();
 }
-function telegramEncryptionReady(){return String(preferredEncryptionSecret()||'').length>=32;}
-function apiCipherKey(secret){
-  const chosen=arguments.length?String(secret||''):String(preferredEncryptionSecret()||'');
-  if(chosen.length<32)throw new Error('تعذر التشفير دون مفتاح ثابت بطول 32 حرفاً على الأقل. اضبط SADA_ENCRYPTION_KEY أو SESSION_SECRET أو استخدم Railway Volume دائماً.');
-  return crypto.createHash('sha256').update(chosen).digest();
-}
+function telegramEncryptionReady(){return true;}
+function apiCipherKey(secret){const chosen=String(secret||preferredEncryptionSecret()||'');if(chosen.length<32)throw new Error('لا توجد بيانات اعتماد قديمة قابلة لفك القراءة التلقائية؛ أعد إدخال بيانات الربط.');return crypto.createHash('sha256').update(chosen).digest();}
+
 function encryptionSecretCandidates(){
   const values=[],add=value=>{const secret=String(value||'').trim();if(secret.length>=32&&!values.includes(secret))values.push(secret);};
   // The active key is always first. Previous keys are decrypt-only and can be
@@ -4135,14 +4113,8 @@ function secretEnvelopeUsesActiveKey(blob){
   const b=Buffer.from(String(blob||''),'base64url');if(b.length<28)return false;
   try{const d=crypto.createDecipheriv('aes-256-gcm',apiCipherKey(preferred),b.subarray(0,12));d.setAuthTag(b.subarray(12,28));d.update(b.subarray(28));d.final();return true;}catch(_){return false;}
 }
-function encryptSecret(plain){
-  const stable=String(preferredEncryptionSecret()||'').trim();
-  if(stable.length<32)throw new Error('لا يمكن حفظ السر بأمان دون مفتاح تشفير ثابت؛ لم نستخدم مفتاحاً افتراضياً معروفاً.');
-  const iv=crypto.randomBytes(12), c=crypto.createCipheriv('aes-256-gcm',apiCipherKey(stable),iv);
-  const enc=Buffer.concat([c.update(String(plain||''),'utf8'),c.final()]);
-  const tag=c.getAuthTag();
-  return Buffer.concat([iv,tag,enc]).toString('base64url');
-}
+function encryptSecret(){throw new Error('التشفير متوقف في هذا الإصدار؛ تحفظ بيانات الربط نصاً واضحاً داخل قاعدة البيانات.');}
+
 function decryptSecret(blob){
   const b=Buffer.from(String(blob||''),'base64url'); if(b.length<28)return '';
   const iv=b.subarray(0,12),tag=b.subarray(12,28),enc=b.subarray(28);
@@ -4167,30 +4139,23 @@ function providerCredentialValue(record){
   if(!encrypted)return '';
   try{return usableProviderKey(decryptSecret(encrypted))}catch(_){return ''}
 }
-function providerEncryptionAvailable(){try{return String(preferredEncryptionSecret()||'').trim().length>=32}catch(_){return false}}
+function providerEncryptionAvailable(){return true;}
 function providerSecretEnvelope(id,record,extra={}){
   const key=providerCredentialValue(record);
-  if(!key)throw new Error('مفتاح API للمزود غير موجود أو تعذر فك تشفيره.');
-  if(!providerEncryptionAvailable())throw new Error('لا يمكن حفظ مفتاح المزود بأمان قبل ضبط SADA_ENCRYPTION_KEY أو SESSION_SECRET ثابت أو Railway Volume دائم.');
-  return {id:String(id||record.id||''),name:String(record.name||id||''),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),keyEncrypted:encryptSecret(key),secretVersion:1,updatedAt:nowISO(),...extra};
+  if(!key)throw new Error('مفتاح API للمزود غير موجود أو تعذر استعادته. أدخل مفتاح API الخاص بالمزود ثم احفظه.');
+  return {id:String(id||record.id||''),name:String(record.name||id||''),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key,hasKey:true,credentialState:'available',updatedAt:nowISO(),...extra};
 }
 function providerDiskRecord(record){
-  const clean={...(record||{})};
-  const key=providerCredentialValue(record);
-  const previousEncrypted=String(record?.keyEncrypted||record?.encryptedKey||'').trim();
-  delete clean.key; delete clean.apiKey; delete clean.encryptedKey;
-  if(key){
-    if(!providerEncryptionAvailable())throw new Error('رفض حفظ مفتاح مزود بصيغة نصية: اضبط مفتاح تشفير ثابتاً أولاً.');
-    clean.keyEncrypted=encryptSecret(key);clean.secretVersion=1;clean.hasKey=true;
-  }else if(previousEncrypted){clean.keyEncrypted=previousEncrypted;clean.secretVersion=Number(record?.secretVersion||1);}
-  else{delete clean.keyEncrypted;clean.hasKey=false;}
+  const clean={...(record||{})};const key=providerCredentialValue(record);
+  delete clean.apiKey;delete clean.encryptedKey;delete clean.keyEncrypted;delete clean.secretVersion;
+  if(key){clean.key=key;clean.hasKey=true;clean.credentialState='available';}
+  else{delete clean.key;clean.hasKey=false;clean.credentialState='missing-reentry-required';}
   return clean;
 }
 function providerStorageSnapshot(state){
-  const source=state&&typeof state==='object'?state:{};
-  const providers={};
+  const source=state&&typeof state==='object'?state:{};const providers={};
   for(const [id,record] of Object.entries(source.providers||{}))providers[id]=providerDiskRecord(record);
-  return {...source,providers,storedSecretFormat:'aes-256-gcm-v1'};
+  return {...source,providers,storedSecretFormat:'plaintext-provider-credentials-v1'};
 }
 function writeProviderRuntimeState(state){writeJSON('providers.runtime.json',providerStorageSnapshot(state));}
 function writeProviderLegacyState(state){if(LOCAL_DATABASE_PRIMARY)return {skipped:true,reason:'sqlite-single-provider-store'};return writeJSON('providers.json',providerStorageSnapshot(state));}
@@ -4247,9 +4212,9 @@ if(LOCAL_DATABASE_PRIMARY&&DATABASE_RESTORE_FILE&&!fs.existsSync(LOCAL_DATABASE_
   try{
     if(!fs.existsSync(restorePath))throw new Error('لم يتم العثور على ملف SADA_DATABASE_RESTORE_FILE المحدد.');
     const {restore}=require('./restore-database-backup');
-    const restored=restore({archivePath:restorePath,dataDir:DATA,backupKey:process.env.SADA_DATABASE_BACKUP_KEY,replace:false});
+    const restored=restore({archivePath:restorePath,dataDir:DATA,replace:false});
     console.info('[SQLITE_AUTO_RESTORE_SUCCESS]',JSON.stringify({databasePath:restored.databasePath,restoredFiles:restored.restoredFiles,buildId:restored.buildId}));
-  }catch(error){throw new Error('فشلت الاستعادة التلقائية للنسخة المشفرة؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}
+  }catch(error){throw new Error('فشلت استعادة نسخة ZIP العادية؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}
 }
 if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && !DATA_IS_PERSISTENT){
   // A Railway Volume is strongly recommended for durable SQLite storage, but its
@@ -4270,7 +4235,7 @@ let LOCAL_DB=null;
 try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
 catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعدة SQLite المحلية: '+String(error.message||error));console.warn('[LOCAL_DATABASE_INIT_DEFERRED]',String(error.message||error).slice(0,180));}
 let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
-if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified Sada Iraq ZIP/SQLite backup from the Database admin section. Legacy ZIP.ENC archives still need their original key.');
+if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified plain ZIP/SQLite backup from the Database admin section. Encryption keys are not used by this release.');
 const FIREBASE_ENABLED=!LOCAL_DATABASE_PRIMARY&&!!FIREBASE_DATABASE_URL;
 // Keep older server modules that still call readJSON/writeJSON compatible with SQLite.
 // In local-primary mode, catalog JSON names are migration adapters only; no mirrors are written.
@@ -6094,9 +6059,8 @@ function telegramResultSummary(method,result){
 }
 function readTelegramStoredSecret(settings){
   const tg=settings?.telegram&&typeof settings.telegram==='object'?settings.telegram:{};
-  if(tg.tokenEncrypted){if(!telegramEncryptionReady()&&!String(process.env.TELEGRAM_BOT_TOKEN||'').trim()){console.warn('Stored Telegram token is paused because a local encryption key could not be read or created.');return '';}const plain=decryptSecret(tg.tokenEncrypted);if(plain)return plain;}
-  // Migrate legacy plaintext only when a stable key can protect it at rest.
-  if(tg.token){if(!telegramEncryptionReady()){console.warn('Legacy Telegram token migration paused because an encryption key could not be read or created.');return '';}try{tg.tokenEncrypted=encryptSecret(String(tg.token));delete tg.token;settings.telegram=tg;writeJSON('settings.json',settings);return decryptSecret(tg.tokenEncrypted)||'';}catch(e){console.warn('Telegram token migration failed:',String(e.message||e).slice(0,100));}}
+  if(tg.token){const value=String(tg.token).trim();if(tg.tokenEncrypted){delete tg.tokenEncrypted;settings.telegram=tg;try{writeJSON('settings.json',settings)}catch(_){}}return value;}
+  if(tg.tokenEncrypted){const plain=decryptSecret(tg.tokenEncrypted);if(plain){tg.token=plain;delete tg.tokenEncrypted;settings.telegram=tg;try{writeJSON('settings.json',settings)}catch(error){console.warn('Telegram plaintext migration could not be saved:',String(error.message||error).slice(0,90));}return plain;}}
   return '';
 }
 function telegramConfig(){
@@ -6130,7 +6094,7 @@ async function hydrateTelegramChannelsFromSQLite(){
   if(LOCAL_DATABASE_PRIMARY)return false;
   let any=false;
   try{const remote=await firebaseGetJson('config/telegramChannels',3500);if(remote&&typeof remote==='object'&&!Array.isArray(remote)){TELEGRAM_CHANNELS_REMOTE={activationChat:String(remote.activationChat||''),overdueChat:String(remote.overdueChat||''),adminChat:String(remote.adminChat||''),enabled:remote.enabled!==undefined?remote.enabled:undefined,updatedAt:remote.updatedAt||null};const settings=readJSON('settings.json',{});settings.telegram=settings.telegram||{};if(!process.env.TELEGRAM_ACTIVATION_CHAT_ID&&TELEGRAM_CHANNELS_REMOTE.activationChat&&!settings.telegram.activationChat)settings.telegram.activationChat=TELEGRAM_CHANNELS_REMOTE.activationChat;if(!process.env.TELEGRAM_OVERDUE_CHAT_ID&&TELEGRAM_CHANNELS_REMOTE.overdueChat&&!settings.telegram.overdueChat)settings.telegram.overdueChat=TELEGRAM_CHANNELS_REMOTE.overdueChat;if(!process.env.TELEGRAM_ADMIN_CHAT_ID&&TELEGRAM_CHANNELS_REMOTE.adminChat&&!settings.telegram.adminChat)settings.telegram.adminChat=TELEGRAM_CHANNELS_REMOTE.adminChat;if(process.env.TELEGRAM_NOTIFICATIONS_ENABLED===undefined&&TELEGRAM_CHANNELS_REMOTE.enabled!==undefined)settings.telegram.enabled=TELEGRAM_CHANNELS_REMOTE.enabled;writeJSON('settings.json',settings);any=true}}catch(e){console.warn('Telegram channel hydration skipped:',String(e.message||e).slice(0,120))}
-  try{const secret=await firebaseGetJson('config/telegramSecret',3500);if(secret&&typeof secret.tokenEncrypted==='string'&&secret.tokenEncrypted){const settings=readJSON('settings.json',{});settings.telegram=settings.telegram||{};const localCipher=String(settings.telegram.tokenEncrypted||'');const localPlain=localCipher?decryptSecret(localCipher):'';const remotePlain=decryptSecret(secret.tokenEncrypted);if(remotePlain&&(!localCipher||!localPlain)){settings.telegram.tokenEncrypted=secret.tokenEncrypted;delete settings.telegram.token;writeJSON('settings.json',settings);}any=true;}}catch(e){console.warn('Telegram encrypted secret hydration skipped:',String(e.message||e).slice(0,120))}
+  try{const secret=await firebaseGetJson('config/telegramSecret',3500);const remotePlain=String(secret?.token||'').trim()||(secret?.tokenEncrypted?decryptSecret(secret.tokenEncrypted):'');if(remotePlain){const settings=readJSON('settings.json',{});settings.telegram=settings.telegram||{};if(!settings.telegram.token){settings.telegram.token=remotePlain;}delete settings.telegram.tokenEncrypted;writeJSON('settings.json',settings);any=true;}}catch(e){console.warn('Telegram credential hydration skipped:',String(e.message||e).slice(0,120))}
   return any;
 }
 function telegramLog(entry){
@@ -8265,16 +8229,12 @@ function localDatabaseUserWriteAllowed(who,op,pathname,value){
 }
 function databaseBackupBotConfig(){
   const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?settings.databaseBackupBot:{};
-  let token=String(process.env.SADA_DATABASE_BOT_TOKEN||'').trim();
-  if(!token&&saved.tokenEncrypted)token=decryptSecret(saved.tokenEncrypted);
-  let backupKey=String(process.env.SADA_DATABASE_BACKUP_KEY||'');
-  if(!backupKey&&saved.backupKeyEncrypted)backupKey=decryptSecret(saved.backupKeyEncrypted);
-  if(!backupKey){try{const keyFile=path.join(DATA,'.sada-database-backup-key');const stored=String(fs.readFileSync(keyFile,'utf8')||'').trim();if(stored.length>=24)backupKey=stored;}catch(_){}}
-  // Chat ID is deliberately not accepted from Railway variables or an admin text field.
-  // It is saved only after a time-limited /start CODE pairing in a private chat.
+  let token=String(process.env.SADA_DATABASE_BOT_TOKEN||saved.token||'').trim();
+  if(!token&&saved.tokenEncrypted){const legacy=decryptSecret(saved.tokenEncrypted);if(legacy){token=legacy;saved.token=legacy;delete saved.tokenEncrypted;settings.databaseBackupBot=saved;try{writeJSON('settings.json',settings)}catch(_){}}}
   const chatId=String(saved.chatId||'').trim();
-  return {token,chatId,backupKey,botUsername:String(saved.botUsername||''),tokenConfigured:!!token,chatConfigured:!!chatId,encryptionKeyConfigured:backupKey.length>=24,storedToken:!!saved.tokenEncrypted,storedBackupKey:!!saved.backupKeyEncrypted,updatedAt:saved.updatedAt||null,pairingExpiresAt:saved.pairing?.expiresAt||null};
+  return {token,chatId,botUsername:String(saved.botUsername||''),tokenConfigured:!!token,chatConfigured:!!chatId,plainStorage:true,storedToken:!!saved.token,updatedAt:saved.updatedAt||null,pairingExpiresAt:saved.pairing?.expiresAt||null};
 }
+
 function databaseBotPairCodeDigest(code){return crypto.createHash('sha256').update(String(code||'').trim().toUpperCase()).digest('hex');}
 function telegramBotTokenFingerprint(value){return crypto.createHash('sha256').update(String(value||'').trim()).digest('hex');}
 function maskTelegramBotToken(value){
@@ -8286,7 +8246,7 @@ function maskTelegramBotToken(value){
 let DATABASE_BOT_POLLER=null;
 function databaseBotPairingState(){
   const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?settings.databaseBackupBot:{};
-  let code='';try{code=saved.pairing?.codeEncrypted?decryptSecret(saved.pairing.codeEncrypted):'';}catch(_){}
+  let code=String(saved.pairing?.code||'');if(!code)try{code=saved.pairing?.codeEncrypted?decryptSecret(saved.pairing.codeEncrypted):'';}catch(_){}
   return {codeHash:String(saved.pairing?.codeHash||''),code,expiresAt:String(saved.pairing?.expiresAt||''),botUsername:String(saved.botUsername||'')};
 }
 function createDatabaseBotPoller(){
@@ -8390,22 +8350,15 @@ function buildDatabaseBackupSummary(){
   return summary;
 }
 function buildProviderCredentialsBackup(){
-  const store=providerStore()||{providers:{}};
-  const providers=[];
-  let plaintextRestorable=0,encryptedPreserved=0,missingCredentials=0;
+  const store=providerStore()||{providers:{}};const providers=[];let plaintextRestorable=0,missingCredentials=0;
   for(const [id,record] of Object.entries(store.providers||{})){
-    if(!record||typeof record!=='object')continue;
-    const key=providerCredentialValue(record);
-    const envelope=String(record.keyEncrypted||record.encryptedKey||'').trim();
-    const lockedEnvelope=!key?envelope:'';
-    const credentialState=key?'plaintext-restorable':(lockedEnvelope?'encrypted-envelope-preserved':'missing');
-    if(key)plaintextRestorable++;else if(lockedEnvelope)encryptedPreserved++;else missingCredentials++;
-    const row={id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!(key||lockedEnvelope),credentialState,source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')};
-    if(lockedEnvelope)row.keyEncrypted=lockedEnvelope;
-    providers.push(row);
+    if(!record||typeof record!=='object')continue;const key=providerCredentialValue(record);
+    if(key)plaintextRestorable++;else missingCredentials++;
+    providers.push({id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!key,credentialState:key?'plaintext-restorable':'missing-reentry-required',source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')});
   }
-  return {format:'sada-provider-credentials-v2',createdAt:nowISO(),activeProvider:String(store.activeProvider||''),activeProviders:Array.isArray(store.activeProviders)?store.activeProviders.map(String):[],deletedProviderIds:Array.isArray(store.deletedProviderIds)?store.deletedProviderIds.map(String):[...(store.deletedProviderIds||[])],summary:{plaintextRestorable,encryptedPreserved,missingCredentials},providers};
+  return {format:'sada-provider-credentials-v3-plain',createdAt:nowISO(),activeProvider:String(store.activeProvider||''),activeProviders:Array.isArray(store.activeProviders)?store.activeProviders.map(String):[],deletedProviderIds:Array.isArray(store.deletedProviderIds)?store.deletedProviderIds.map(String):[...(store.deletedProviderIds||[])],summary:{plaintextRestorable,encryptedPreserved:0,missingCredentials},providers};
 }
+
 
 async function createDatabaseBackupAndSend(meta={}){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite غير مهيأة.');
@@ -8432,8 +8385,8 @@ async function createDatabaseBackupAndSend(meta={}){
       'الأرصدة '+fmt(databaseSummary.walletBalanceIQD)+' د.ع | النقاط المجانية '+fmt(databaseSummary.freePoints)+' | التحويلات '+fmt(databaseSummary.transfers)+'\n'+
       'الإشعارات '+fmt(databaseSummary.notifications)+' | الخدمات المعتمدة '+fmt(databaseSummary.services)+' | خدمات المزودين '+fmt(databaseSummary.providerServices)+'\n'+
       'الأقسام '+fmt(databaseSummary.categories)+' | المزودون '+fmt(databaseSummary.providers)+' (نشط '+fmt(databaseSummary.activeProviders)+') | سجل الحركات '+fmt(databaseSummary.transactions)+'\n'+
-      'حالة مفاتيح المزودين: '+fmt(providerCredentials.summary?.plaintextRestorable)+' قابلة للاستعادة كنص | '+fmt(providerCredentials.summary?.encryptedPreserved)+' أغلفة مشفرة محفوظة | '+fmt(providerCredentials.summary?.missingCredentials)+' بلا مفتاح.\n'+
-      'الملف ZIP غير مشفر؛ مفاتيح API التي أمكن فكها موجودة كنص واضح، أما الأغلفة المقفلة فمحفوظة مشفرة وتحتاج مفتاح التشفير الأصلي أو إعادة إدخال API. احفظ الملف في محادثة خاصة جداً ولا تنشره.').slice(0,1000);
+      'حالة مفاتيح المزودين: '+fmt(providerCredentials.summary?.plaintextRestorable)+' مفتاحاً محفوظاً كنص واضح | '+fmt(providerCredentials.summary?.missingCredentials)+' مزود بلا API Key ويحتاج إعادة إدخاله.\n'+
+      'ملف ZIP وقاعدة SQLite غير مشفرين؛ مفاتيح API وتوكنات الربط داخل النسخة نص واضح. أي شخص يحصل على الملف يمكنه استخدام هذه الحسابات؛ احتفظ به في مكان خاص ولا تشاركه.').slice(0,1000);
     fd.append('caption',caption);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
     let response;
@@ -8588,7 +8541,7 @@ async function routeAPI(req,res,urlObj){
     if(!['ar','en'].includes(target))return json(res,422,{ok:false,error:'لغة الترجمة يجب أن تكون ar أو en.'});
     const incoming=Array.isArray(body.items)?body.items:[];
     if(!incoming.length||incoming.length>80)return json(res,422,{ok:false,error:'أرسل من 1 إلى 80 نصاً في كل دفعة.'});
-    const items=incoming.map((row,index)=>({id:String(row?.id??index).slice(0,100),text:String(row?.text??'').trim()})).filter(row=>row.text&&row.text.length<=2400);
+    const items=incoming.map((row,index)=>({id:String(row?.id??index).slice(0,100),text:String(row?.text??'').trim(),sourceLanguage:['ar','en'].includes(String(row?.sourceLanguage||'').toLowerCase())?String(row.sourceLanguage).toLowerCase():''})).filter(row=>row.text&&row.text.length<=2400);
     if(items.length!==incoming.length)return json(res,422,{ok:false,error:'يوجد نص فارغ أو يتجاوز 2400 حرفاً؛ لم تبدأ الترجمة.'});
     const languageOf=value=>{const ar=(String(value).match(/[\u0600-\u06FF]/g)||[]).length,en=(String(value).match(/[A-Za-z]/g)||[]).length;if(ar>en*1.15&&ar>0)return 'ar';if(en>ar*1.15&&en>0)return 'en';return '';};
     const splitChunks=(value,maxBytes=430)=>{const words=String(value).match(/\S+\s*/gu)||[String(value)];const chunks=[];let current='';for(const word of words){if(Buffer.byteLength(current+word,'utf8')<=maxBytes){current+=word;continue;}if(current){chunks.push(current);current='';}if(Buffer.byteLength(word,'utf8')<=maxBytes){current=word;continue;}let part='';for(const char of Array.from(word)){if(Buffer.byteLength(part+char,'utf8')>maxBytes){if(part)chunks.push(part);part=char;}else part+=char;}current=part;}if(current)chunks.push(current);return chunks;};
@@ -8605,8 +8558,9 @@ async function routeAPI(req,res,urlObj){
     for(let index=0;index<items.length;index++){
       const item=items[index],key=crypto.createHash('sha256').update(target+'\n'+item.text.normalize('NFKC')).digest('hex');
       const cached=cache[key];if(cached&&cached.source===item.text&&cached.target===target&&String(cached.translated||'').trim()){output[index]={id:item.id,text:item.text,translated:String(cached.translated),status:'cached',cacheHit:true};cacheHits++;continue;}
-      const detected=languageOf(item.text),hasMixedScripts=/[\u0600-\u06FF]/.test(item.text)&&/[A-Za-z]/.test(item.text);if(detected===target&&!hasMixedScripts){output[index]={id:item.id,text:item.text,translated:item.text,status:'already-target',cacheHit:false};continue;}if(body.cacheOnly===true){output[index]={id:item.id,text:item.text,translated:item.text,status:'miss',cacheHit:false};continue;}
-      const sourceLang=hasMixedScripts?(target==='ar'?'en':'ar'):(detected&&detected!==target?detected:(target==='ar'?'en':'ar'));
+      const detected=languageOf(item.text),hasMixedScripts=/[\u0600-\u06FF]/.test(item.text)&&/[A-Za-z]/.test(item.text);if(detected===target){output[index]={id:item.id,text:item.text,translated:item.text,status:'already-target',cacheHit:false};continue;}if(body.cacheOnly===true){output[index]={id:item.id,text:item.text,translated:item.text,status:'miss',cacheHit:false};continue;}
+      const requestedSource=String(item.sourceLanguage||'').toLowerCase();
+      const sourceLang=requestedSource&&requestedSource!==target?requestedSource:(hasMixedScripts?(target==='ar'?'en':'ar'):(detected&&detected!==target?detected:(target==='ar'?'en':'ar')));
       const prior=pendingByKey.get(key);
       if(prior&&prior.item.text===item.text&&prior.sourceLang===sourceLang){prior.indices.push(index);continue;}
       const task={index,indices:[index],item,key,sourceLang};pending.push(task);pendingByKey.set(key,task);
@@ -8645,25 +8599,22 @@ async function routeAPI(req,res,urlObj){
     const safe=(label,fn,fallback)=>{try{return fn();}catch(error){warnings.push(label+': '+String(error?.message||error).slice(0,130));return fallback;}};
     const dbStatus=safe('قراءة SQLite',()=>LOCAL_DB?.status?.()||{ready:false,nodeCount:0},{ready:false,nodeCount:0});
     const last=safe('آخر نسخة',()=>readJSON('database-backup-status.json',{}),{});
-    const bot=safe('إعدادات بوت النسخ',()=>databaseBackupBotConfig(),{token:'',chatId:'',backupKey:'',tokenConfigured:false,chatConfigured:false,encryptionKeyConfigured:false,storedToken:false,botUsername:''});
+    const bot=safe('إعدادات بوت النسخ',()=>databaseBackupBotConfig(),{token:'',chatId:'',tokenConfigured:false,chatConfigured:false,plainStorage:true,storedToken:false,botUsername:''});
     const pricing=safe('إعدادات الأسعار',()=>localGlobalPricing(),{lastResult:null,intervalMinutes:5,lastAttemptAt:null,lastSuccessAt:null});
     const summary=safe('ملخص البيانات',()=>buildDatabaseBackupSummary(),{});
     const databaseFile=safe('ملف قاعدة البيانات',()=>{const st=fs.statSync(LOCAL_DATABASE_FILE);return {exists:st.isFile(),path:LOCAL_DATABASE_FILE,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};},{exists:false,path:LOCAL_DATABASE_FILE,size:0,updatedAt:null,persistent:DATA_IS_PERSISTENT});
     const volumeProbe=safe('فحص التخزين',()=>{fs.mkdirSync(DATA,{recursive:true});const probe=path.join(DATA,'.sada-volume-probe-'+process.pid);fs.writeFileSync(probe,'ok',{flag:'w',mode:0o600});fs.unlinkSync(probe);return {writable:true,mountPath:PERSISTENT_VOLUME_ROOT||null};},{writable:false,mountPath:PERSISTENT_VOLUME_ROOT||null});
-    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:summary,persistentVolume:DATA_IS_PERSISTENT,volumeProbe,dataDirectory:DATA,databaseFile,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:!!bot.tokenConfigured,chatConfigured:!!bot.chatConfigured,encryptionKeyConfigured:!!bot.encryptionKeyConfigured,storedToken:!!bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null},warnings});
+    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:summary,persistentVolume:DATA_IS_PERSISTENT,volumeProbe,dataDirectory:DATA,databaseFile,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:!!bot.tokenConfigured,chatConfigured:!!bot.chatConfigured,plainStorage:true,storedToken:!!bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null},warnings});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const bot=databaseBackupBotConfig();
-    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:bot.tokenConfigured,tokenMask:maskTelegramBotToken(bot.token),chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,chatLinked:bot.chatConfigured,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt,polling:DATABASE_BOT_POLLER?.status?.()||{active:false}});
+    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:bot.tokenConfigured,tokenMask:maskTelegramBotToken(bot.token),chatConfigured:bot.chatConfigured,plainStorage:true,chatLinked:bot.chatConfigured,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt,polling:DATABASE_BOT_POLLER?.status?.()||{active:false}});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     let b;try{b=await bodyJSON(req,24*1024)}catch(e){return json(res,e.statusCode||400,{ok:false,error:e.message||'الإعدادات غير صالحة.'});}
-    // A Railway Volume is required for durability across redeploys, but must not block
-    // initial verification/pairing. A local random encryption key permits setup when
-    // no Volume exists; the response explicitly marks that save as temporary.
-    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح حماية توكن البوت داخل الخادم غير جاهز (وهذا منفصل عن ملف ZIP غير المشفّر). اربط Railway Volume على /data أو اضبط SADA_ENCRYPTION_KEY بقيمة سرية لا تقل عن 32 حرفاً.'});
+    // New backups and saved integration tokens are deliberately plain; a Railway Volume controls durability only.
     const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};
     let token=String(b.token||'').trim(),tokenChanged=false;
     const envToken=String(process.env.SADA_DATABASE_BOT_TOKEN||'').trim();
@@ -8675,19 +8626,19 @@ async function routeAPI(req,res,urlObj){
       const oldToken=databaseBackupBotConfig().token;
       if(oldToken&&oldToken!==token){tokenChanged=true;delete saved.chatId;delete saved.pairing;delete saved.telegramUpdateOffset;}
       saved.telegramBotTokenFingerprint=telegramBotTokenFingerprint(token);
-      saved.tokenEncrypted=encryptSecret(token);saved.botUsername=String(check.resultInfo?.username||'');
+      saved.token=token;delete saved.tokenEncrypted;delete saved.backupKeyEncrypted;saved.botUsername=String(check.resultInfo?.username||'');
     }else if(!databaseBackupBotConfig().token){
       return json(res,422,{ok:false,error:'أدخل توكن بوت تيليجرام أولاً.'});
     }
     // Ignore/reject client-provided chat IDs: destination can only come from private pairing.
     if(Object.prototype.hasOwnProperty.call(b,'chatId'))return json(res,422,{ok:false,error:'لا تدخل Chat ID يدوياً. استخدم ربط المحادثة الخاصة مع البوت.'});
     // New Telegram snapshots are plain ZIP files. Do not generate or require a backup-encryption key.
-    // A previously configured SADA_DATABASE_BACKUP_KEY remains available only for legacy ZIP.ENC restore.
+    // No backup encryption key exists or is requested in this release.
     saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
     try{writeJSON('settings.json',settings);if(tokenChanged)DATABASE_BOT_POLLER?.reset?.();const reread=databaseBackupBotConfig();if(!reread.tokenConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من حفظ توكن البوت.'});}
     catch(e){return json(res,503,{ok:false,persistent:false,error:'تعذر حفظ إعدادات البوت على التخزين الدائم: '+String(e.message||e).slice(0,140)});}
     const result=databaseBackupBotConfig();startDatabaseBotPolling();
-    return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,backupKeyGenerated:false,backupFormat:'plain-zip',message:'تم التحقق من التوكن وحفظه مشفّراً داخل الخادم فقط. ملفات النسخ المرسلة ZIP عادي غير مشفّر ولا تحتاج مفتاحاً؛ أكمل ربط المحادثة الخاصة.',warning:!DATA_IS_PERSISTENT?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
+    return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,botUsername:result.botUsername,backupFormat:'plain-zip',message:'تم التحقق من التوكن وحفظه في قاعدة البيانات. ملفات النسخ ZIP عادية غير مشفرة ولا تحتاج أي مفتاح؛ أكمل ربط المحادثة الخاصة.',warning:!DATA_IS_PERSISTENT?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
   }
   if(p==='/api/admin/database/bot-pair-start'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8695,7 +8646,7 @@ async function routeAPI(req,res,urlObj){
     const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};
     const pairCode=crypto.randomBytes(4).toString('hex').toUpperCase();
     const expiresAt=new Date(Date.now()+5*60*1000).toISOString();
-    saved.pairing={codeHash:databaseBotPairCodeDigest(pairCode),codeEncrypted:encryptSecret(pairCode),createdAt:nowISO(),expiresAt};saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
+    saved.pairing={codeHash:databaseBotPairCodeDigest(pairCode),code:pairCode,createdAt:nowISO(),expiresAt};saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
     try{writeJSON('settings.json',settings);}catch(e){return json(res,507,{ok:false,error:'تعذر حفظ رمز الربط في قاعدة SQLite الحالية.'});}
     // This is a dedicated backup bot: polling requires webhook mode to be disabled.
     const webhook=await telegramApiRequest(bot.token,'deleteWebhook',{drop_pending_updates:false},8000);
@@ -8747,7 +8698,7 @@ async function routeAPI(req,res,urlObj){
     if(String(req.headers['x-sada-database-restore-confirmation']||'')!=='REPLACE_LOCAL_DATABASE')return json(res,428,{ok:false,error:'يلزم تأكيد استبدال قاعدة SQLite المحلية بالنسخة المرفوعة.'});
     const savedArchiveName=String(req.headers['x-sada-saved-backup-name']||'').trim();
     let filename='backup.zip.enc';try{filename=decodeURIComponent(String(savedArchiveName||req.headers['x-sada-backup-filename']||filename)).slice(0,180)}catch(_){return json(res,400,{ok:false,error:'اسم ملف النسخة غير صالح.'});}
-    if(!/\.(?:zip|enc)(?:\.enc)?$/i.test(filename)||filename!==path.basename(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP أو ZIP.ENC الصادر من بوت صدى العراق.'});
+    if(!/\.zip$/i.test(filename)||filename!==path.basename(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP عادي غير مشفّر صادر من صدى العراق.'});
     if(savedArchiveName&&(!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename)||!DATA_IS_PERSISTENT))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح أو لا يوجد Railway Volume دائم.'});
     // Reserve the restore lock before reading the upload or saved archive so two restores cannot race.
     DATABASE_RESTORE_RUNNING=true;
@@ -8759,19 +8710,19 @@ async function routeAPI(req,res,urlObj){
     }else{
       try{bytes=await bodyBuffer(req,50*1024*1024)}catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,e.statusCode||400,{ok:false,error:e.message||'تعذر قراءة الملف.'});}
     }
-    // Direct plain ZIP restore is independent from Telegram credentials or /start pairing. Older .zip.enc exports still require their original backup key.
-    const bot=databaseBackupBotConfig();const isPlainZip=bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50;const isEncryptedSada=bytes.length>=8&&bytes.subarray(0,8).toString('ascii')==='SADAENC1';if(!isPlainZip&&!isEncryptedSada){DATABASE_RESTORE_RUNNING=false;return json(res,415,{ok:false,error:'صيغة الملف غير معروفة؛ ارفع ملف ZIP الكامل الصادر من صدى العراق. ملفات ZIP من تطبيق آخر لا تحتوي manifest وقاعدة SQLite المطابقين.'});}if(isEncryptedSada&&(!bot.backupKey||bot.backupKey.length<24)){DATABASE_RESTORE_RUNNING=false;return json(res,409,{ok:false,error:'هذه نسخة قديمة ZIP.ENC مشفرة. يلزم مفتاح فك التشفير الأصلي للنسخة القديمة؛ إعادة /start لا تفك تشفيرها.'});}
+    // Restore accepts plain ZIP only; no encryption key is requested or supported.
+    const bot=databaseBackupBotConfig();const isPlainZip=bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50;const isEncryptedSada=bytes.length>=8&&bytes.subarray(0,8).toString('ascii')==='SADAENC1';if(!isPlainZip&&!isEncryptedSada){DATABASE_RESTORE_RUNNING=false;return json(res,415,{ok:false,error:'صيغة الملف غير معروفة؛ ارفع ملف ZIP الكامل الصادر من صدى العراق. ملفات ZIP من تطبيق آخر لا تحتوي manifest وقاعدة SQLite المطابقين.'});}if(isEncryptedSada){DATABASE_RESTORE_RUNNING=false;return json(res,415,{ok:false,error:'هذه نسخة قديمة مشفّرة وغير مدعومة. هذا الإصدار لا يطلب أي مفتاح تشفير؛ أنشئ ملف ZIP عادي غير مشفّر من الخادم القديم ثم ارفعه.'});}
     if(!savedArchiveName){
-      uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip.enc');temporaryUploadPath=true;
+      uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip');temporaryUploadPath=true;
       try{fs.writeFileSync(uploadPath,bytes,{flag:'wx',mode:0o600});}
       catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,507,{ok:false,error:'تعذر حفظ ملف الرفع المؤقت: '+String(e.message||e).slice(0,120)});}
     }
     const validationDir=path.join(tmpDir,'validate-'+crypto.randomBytes(8).toString('hex'));
     let validation=null,preRestorePath='',appliedRestore=null;
-    const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,backupKey:bot.backupKey,botUsername:bot.botUsername};
+    const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,botUsername:bot.botUsername};
     const previousRecoveryMode=LOCAL_DATABASE_RECOVERY_MODE;
     try{
-      validation=restoreDatabaseArchive({archivePath:uploadPath,dataDir:validationDir,backupKey:isPlainZip?'':bot.backupKey,replace:false});
+      validation=restoreDatabaseArchive({archivePath:uploadPath,dataDir:validationDir,replace:false});
       const checkDb=createLocalRtdb({filename:path.join(validationDir,'database','sadairaq.sqlite')});
       const restoredStatus=checkDb.status();
       if(!restoredStatus.nodeCount)throw new Error('النسخة تحتوي قاعدة فارغة؛ أوقفنا الاستعادة.');
@@ -8779,9 +8730,9 @@ async function routeAPI(req,res,urlObj){
       let savedArchive=null;
       if(!savedArchiveName&&DATA_IS_PERSISTENT){
         const archiveDir=path.join(DATA,'backup-archives');fs.mkdirSync(archiveDir,{recursive:true,mode:0o700});
-        const cleanOriginal=filename.normalize('NFKC').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-110)||'database-backup.zip.enc';
+        const cleanOriginal=filename.normalize('NFKC').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-110)||'database-backup.zip';
         const stem=cleanOriginal.replace(/\.(?:zip|enc)(?:\.enc)?$/i,'')||'database-backup';
-        const ext=/\.zip\.enc$/i.test(cleanOriginal)?'.zip.enc':/\.enc$/i.test(cleanOriginal)?'.enc':'.zip';
+        const ext='.zip';
         const archiveName='sada-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+stem+ext;
         const savedPath=path.join(archiveDir,archiveName);fs.copyFileSync(uploadPath,savedPath,fs.constants.COPYFILE_EXCL);try{fs.chmodSync(savedPath,0o600)}catch(_){}
         const savedStat=fs.statSync(savedPath);savedArchive={filename:archiveName,size:savedStat.size,updatedAt:savedStat.mtime.toISOString(),persistent:true};
@@ -8792,7 +8743,7 @@ async function routeAPI(req,res,urlObj){
       LOCAL_DB.backupTo(preRestorePath);
       LOCAL_DB.close();LOCAL_DB=null;
       try{
-        const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,backupKey:isPlainZip?'':bot.backupKey,replace:true});
+        const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,replace:true});
         appliedRestore=restored;
         LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
         migrateLegacyCatalogJsonMirrorsToSQLite();
@@ -8812,7 +8763,7 @@ async function routeAPI(req,res,urlObj){
         let restoredBot=databaseBackupBotConfig();
         if(!restoredBot.token&&currentDatabaseBotConfig.token){
           const restoredSettings=readJSON('settings.json',{});
-          restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),tokenEncrypted:encryptSecret(currentDatabaseBotConfig.token),...(currentDatabaseBotConfig.backupKey?{backupKeyEncrypted:encryptSecret(currentDatabaseBotConfig.backupKey)}:{}),chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};
+          restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),token:currentDatabaseBotConfig.token,chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};delete restoredSettings.databaseBackupBot.tokenEncrypted;delete restoredSettings.databaseBackupBot.backupKeyEncrypted;
           writeJSON('settings.json',restoredSettings);
           restoredBot=databaseBackupBotConfig();
         }
@@ -8820,9 +8771,9 @@ async function routeAPI(req,res,urlObj){
         if(restoredBot.token)startDatabaseBotPolling();
         LOCAL_DATABASE_RECOVERY_MODE=false;
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
-        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),providerCredentialsEncryptedPreserved:Number(restored.providerCredentialsEncryptedPreserved||0),providerCredentialsMissing:Number(restored.providerCredentialsMissing||0),usableProvidersAfterRestore:restoredUsableProviders,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),providerCredentialsEncryptedPreserved:0,providerCredentialsMissing:Number(restored.providerCredentialsMissing||0),usableProvidersAfterRestore:restoredUsableProviders,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
         if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
-        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),providerCredentialsEncryptedPreserved:Number(restored.providerCredentialsEncryptedPreserved||0),providerCredentialsMissing:Number(restored.providerCredentialsMissing||0),usableProvidersAfterRestore:restoredUsableProviders,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(Number(restored.providerCredentialsEncryptedPreserved||0)?'تم الحفاظ على '+Number(restored.providerCredentialsEncryptedPreserved||0)+' غلاف تشفير لمفاتيح مزودين؛ إذا لم يقبل الخادم مفتاح التشفير الحالي فسيطلب إعادة إدخال مفتاح المزود. ':'')+(Number(restored.providerCredentialsMissing||0)?'هناك '+Number(restored.providerCredentialsMissing||0)+' مزود بلا مفتاح قابل للاستعادة ويحتاج إدخال المفتاح من لوحة ربط المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),providerCredentialsEncryptedPreserved:0,providerCredentialsMissing:Number(restored.providerCredentialsMissing||0),usableProvidersAfterRestore:restoredUsableProviders,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+'تم حذف أي أغلفة مفاتيح مشفّرة قديمة من النسخة؛ المزود الذي لا يملك مفتاح API نصياً يحتاج إدخال مفتاحه مرة واحدة من لوحة ربط المزودين. '+(Number(restored.providerCredentialsMissing||0)?'هناك '+Number(restored.providerCredentialsMissing||0)+' مزود بلا مفتاح قابل للاستعادة ويحتاج إدخال المفتاح من لوحة ربط المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         let fullRollbackSucceeded=false;
@@ -10323,7 +10274,7 @@ async function routeAPI(req,res,urlObj){
   // Obsolete remote-tree JSON backup format is retired. SQLite ZIP archives are the supported format.
   if(p==='/api/admin/database/backup'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    return json(res,410,{ok:false,disabled:true,error:'صيغة النسخ القديمة لم تعد مدعومة. استخدم ملف ZIP العادي من بوت تيليجرام أو قسم قاعدة البيانات؛ النسخ القديمة ZIP.ENC فقط قد تحتاج مفتاحها الأصلي.'});
+    return json(res,410,{ok:false,disabled:true,error:'صيغة النسخ القديمة لم تعد مدعومة. استخدم ملف ZIP العادي غير المشفّر من قسم قاعدة البيانات؛ لا يطلب هذا الإصدار أي مفتاح تشفير.'});
   }
   if(false&&p==='/api/admin/database/backup'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -10350,7 +10301,7 @@ async function routeAPI(req,res,urlObj){
   // Old remote-tree JSON restore is retired. Restore only verified SQLite ZIP archives.
   if(p==='/api/admin/database/restore'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    return json(res,410,{ok:false,disabled:true,error:'استعادة النسخ القديمة معطّلة. استخدم ZIP أو ZIP.ENC لاستعادة قاعدة SQLite.'});
+    return json(res,410,{ok:false,disabled:true,error:'استعادة هذا المسار القديم معطّلة. استخدم ملف ZIP العادي غير المشفّر من قسم قاعدة البيانات.'});
   }
   if(false&&p==='/api/admin/database/restore'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -11125,14 +11076,13 @@ async function routeAPI(req,res,urlObj){
     return json(res,200,{ok:true,exists:!!rec,masked:rec?.masked||null,status:rec?(pending?'pending':'active'):'none',activatedAt:rec?.activatedAt||null,expiresAt:pending?new Date(apiKeyUnusedExpiresAt(rec)).toISOString():null,unusedTtlHours:pending?24:null});
   }
   if(p==='/api/user/api-key' && req.method==='POST'){
-    if(!telegramEncryptionReady())return json(res,503,{ok:false,error:'تعذر إنشاء مفتاح API بأمان: لا يتوفر مفتاح تشفير ثابت. اضبط SADA_ENCRYPTION_KEY أو SESSION_SECRET ثابتاً قوياً، أو تحقق من اعتماد SQLite الخادمي والتخزين الدائم.'});
     const wait=rateLimit(req,'auth'); if(wait)return json(res,429,{ok:false,error:'محاولات كثيرة، أعد المحاولة لاحقاً'},{'Retry-After':String(wait)});
     const u=userFromSession(req); if(!u)return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
     await cleanupExpiredUnusedApiKeys();
     const keys=readJSON('api_keys.json',{});
     for(const [h,v] of Object.entries(keys))if(v?.username===u&&!v.revokedAt){v.revokedAt=nowISO();try{await firebaseWriteJson('apiKeys/'+h,v,5000)}catch(e){console.warn('Old API key revoke SQLite sync failed:',String(e.message||e).slice(0,100));}}
     try{const remoteKeys=await firebaseGetJson('apiKeys',7000);if(remoteKeys&&typeof remoteKeys==='object'&&!Array.isArray(remoteKeys)){for(const [h,v] of Object.entries(remoteKeys)){if(v?.username===u&&!v.revokedAt){v.revokedAt=nowISO();await firebaseWriteJson('apiKeys/'+h,v,5000);if(keys[h])keys[h]=v;}}}}catch(e){return json(res,503,{ok:false,error:'تعذر التحقق من مفاتيح API السابقة في SQLite؛ لم يتم إصدار مفتاح جديد حتى لا تبقى مفاتيح قديمة نشطة. أعد المحاولة بعد استعادة اتصال قاعدة البيانات.',code:'api_key_rotation_check_failed'});}
-    const raw=newApiKey(),hash=sha256(raw),createdAt=nowISO(),unusedExpiresAt=new Date(Date.now()+API_KEY_UNUSED_TTL_MS).toISOString(),record={username:u,createdAt,unusedExpiresAt,masked:raw.slice(0,7)+'…'+raw.slice(-4),encrypted:encryptSecret(raw),keyHash:hash,hashAlgorithm:'sha256',version:3,status:'pending',activationState:'pending',scopes:['services','balance','orders:read','orders:create','orders:cancel','orders:refill']};
+    const raw=newApiKey(),hash=sha256(raw),createdAt=nowISO(),unusedExpiresAt=new Date(Date.now()+API_KEY_UNUSED_TTL_MS).toISOString(),record={username:u,createdAt,unusedExpiresAt,masked:raw.slice(0,7)+'…'+raw.slice(-4),plainKey:raw,keyHash:hash,hashAlgorithm:'sha256',version:3,status:'pending',activationState:'pending',scopes:['services','balance','orders:read','orders:create','orders:cancel','orders:refill']};
     try{
       await firebaseWriteJson('apiKeys/'+hash,record,8000);
       const verify=await firebaseGetJson('apiKeys/'+hash,8000);
@@ -11152,8 +11102,7 @@ async function routeAPI(req,res,urlObj){
     const keys=readJSON('api_keys.json',{}); let rec=null;
     try{const remote=await firebaseGetJson('apiKeys',6500);if(remote&&typeof remote==='object'&&!Array.isArray(remote)){for(const [hash,candidate] of Object.entries(remote)){if(!candidate||candidate.username!==u||candidate.revokedAt)continue;if(apiKeyUnusedExpired(candidate)){await deleteExpiredApiKey(hash,candidate,keys);continue;}rec=candidate;keys[hash]=candidate;break;}writeJSON('api_keys.json',keys);}}catch(e){console.warn('API key reveal SQLite lookup failed:',String(e.message||e).slice(0,100));}
     if(!rec){rec=Object.values(keys).find(x=>x&&x.username===u&&!x.revokedAt&&!apiKeyUnusedExpired(x))||null;}
-    if(!rec?.encrypted)return json(res,404,{ok:false,error:'لا يوجد مفتاح API صالح للإظهار'});
-    const raw=decryptSecret(rec.encrypted); if(!raw)return json(res,500,{ok:false,error:'تعذر فك مفتاح API؛ تحقق من ثبات مفتاح التشفير المستخدم عند إنشاء المفتاح.'}); return json(res,200,{ok:true,apiKey:raw});
+    const raw=String(rec?.plainKey||'').trim()||(rec?.encrypted?decryptSecret(rec.encrypted):'');if(!raw)return json(res,404,{ok:false,error:'مفتاح API القديم غير قابل للاستعادة؛ أنشئ مفتاحاً جديداً.'});return json(res,200,{ok:true,apiKey:raw});
   }
 
 
@@ -11601,7 +11550,7 @@ async function routeAPI(req,res,urlObj){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     await hydrateTelegramChannelsFromSQLite().catch(()=>{});
     const cfg=telegramConfig(),storedCfg=readJSON('settings.json',{}).telegram||{};
-    return json(res,200,{ok:true,telegram:{enabled:cfg.enabled,tokenSet:!!cfg.token,tokenSource:cfg.tokenSource,tokenProblem:cfg.tokenEncryptionError?'التوكن المحفوظ مشفّر لكن تعذّر فك تشفيره. تحقق من ثبات SADA_ENCRYPTION_KEY أو SESSION_SECRET نفسه المستخدم عند الحفظ.':'',encryptionReady:telegramEncryptionReady(),durableStorage:DATA_IS_PERSISTENT,tokenFromEnvironment:!!String(process.env.TELEGRAM_BOT_TOKEN||'').trim(),tokenStoredEncrypted:!!storedCfg.tokenEncrypted,chat:cfg.chat||'',activationChat:cfg.activationChat||'',overdueChat:cfg.overdueChat||'',adminChat:cfg.adminChat||'',activationEnvLocked:cfg.activationEnvLocked,overdueEnvLocked:cfg.overdueEnvLocked,adminEnvLocked:cfg.adminEnvLocked,extraChatsCount:(cfg.extraChats||[]).length}});
+    return json(res,200,{ok:true,telegram:{enabled:cfg.enabled,tokenSet:!!cfg.token,tokenSource:cfg.tokenSource,tokenProblem:cfg.tokenEncryptionError?'تعذر قراءة توكن قديم من تنسيق سابق؛ أدخل توكن البوت مجدداً. لا يوجد مفتاح تشفير في هذا الإصدار.':'',encryptionReady:false,plainStorage:true,durableStorage:DATA_IS_PERSISTENT,tokenFromEnvironment:!!String(process.env.TELEGRAM_BOT_TOKEN||'').trim(),tokenStoredEncrypted:false,chat:cfg.chat||'',activationChat:cfg.activationChat||'',overdueChat:cfg.overdueChat||'',adminChat:cfg.adminChat||'',activationEnvLocked:cfg.activationEnvLocked,overdueEnvLocked:cfg.overdueEnvLocked,adminEnvLocked:cfg.adminEnvLocked,extraChatsCount:(cfg.extraChats||[]).length}});
   }
   if(p==='/api/admin/telegram' && req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -11610,21 +11559,20 @@ async function routeAPI(req,res,urlObj){
     const newToken=String(b.token||'').trim();let verifiedBot=null;
     if(newToken){
       if(!validTelegramBotToken(newToken))return json(res,422,{ok:false,error:'صيغة التوكن غير صحيحة. أنشئ توكناً جديداً من BotFather ولا تستخدم التوكن المكشوف سابقاً.'});
-      if(!telegramEncryptionReady())return json(res,503,{ok:false,error:'لم يُحفظ التوكن لحمايته. اضبط SADA_ENCRYPTION_KEY أو SESSION_SECRET ثابتاً قوياً في Railway، أو اربط Volume دائماً، ثم أعد النشر.'});
       const check=await telegramApiRequest(newToken,'getMe',{},7000);
       if(!check.ok){const status=Number(check.status||0);return json(res,status===401||status===404?422:503,{ok:false,error:status===401||status===404?'Telegram رفض التوكن. ألغِ التوكن المكشوف وأنشئ توكناً جديداً من BotFather.':'تعذر التحقق من التوكن عبر Telegram؛ لم يتم حفظه. '+String(check.description||check.error||'تحقق من اتصال الخادم وحاول مجدداً.'),telegramStatus:status||null});}
-      verifiedBot=check.resultInfo||null;tg.tokenEncrypted=encryptSecret(newToken);delete tg.token;
+      verifiedBot=check.resultInfo||null;tg.token=newToken;delete tg.tokenEncrypted;
     }
     const chatUpdates=[['adminChat','adminEnvLocked'],['activationChat','activationEnvLocked'],['overdueChat','overdueEnvLocked']];
     if(b.chat!==undefined&&!telegramConfig().activationEnvLocked){const v=normalizeTelegramChatTarget(b.chat);if(!validTelegramChatTarget(v))return json(res,422,{ok:false,error:'معرّف الوجهة غير صالح. استخدم @اسم_قناة أو رقم Chat ID.'});tg.chat=v;tg.activationChat=v;}
     for(const [field,lock] of chatUpdates){if(b[field]===undefined)continue;const current=telegramConfig();if(current[lock])continue;const value=normalizeTelegramChatTarget(b[field]);if(!validTelegramChatTarget(value))return json(res,422,{ok:false,error:field==='adminChat'?'معرّف حساب الأدمن غير صالح.':'معرّف القناة غير صالح. استخدم @اسم_قناة أو رقم Chat ID.'});tg[field]=value;if(field==='activationChat')tg.chat=value;}
-    if(tg.token&&!tg.tokenEncrypted){if(!telegramEncryptionReady())return json(res,503,{ok:false,error:'التوكن القديم لم يمكن تشفيره بأمان. اضبط مفتاح تشفير ثابتاً في Railway قبل الحفظ.'});tg.tokenEncrypted=encryptSecret(tg.token);delete tg.token;}
+    if(tg.token)delete tg.tokenEncrypted;
     cfg.telegram=tg;writeJSON('settings.json',cfg);
     const channelData={activationChat:tg.activationChat||tg.chat||'',overdueChat:tg.overdueChat||'',adminChat:tg.adminChat||'',enabled:tg.enabled!==false,updatedAt:nowISO()};
-    try{await firebaseWriteJson('config/telegramChannels',channelData,6000);TELEGRAM_CHANNELS_REMOTE=channelData;if(tg.tokenEncrypted)await firebaseWriteJson('config/telegramSecret',{tokenEncrypted:tg.tokenEncrypted,updatedAt:nowISO()},6000);}
+    try{await firebaseWriteJson('config/telegramChannels',channelData,6000);TELEGRAM_CHANNELS_REMOTE=channelData;if(tg.token)await firebaseWriteJson('config/telegramSecret',{token:tg.token,updatedAt:nowISO()},6000);}
     catch(e){return json(res,503,{ok:false,error:'تعذر حفظ إعدادات البوت داخل قاعدة SQLite: '+String(e.message||e).slice(0,120),persistent:false});}
     const durable=!!DATA_IS_PERSISTENT;
-    return json(res,200,{ok:true,persistent:durable,temporaryStorage:!durable,warning:durable?'':'تم حفظ الإعدادات في SQLite الحالية، لكن التخزين مؤقت حتى ربط Railway Volume والتحقق منه.',storageMode:'sqlite-local-primary',verifiedBot,telegram:{enabled:tg.enabled!==false,tokenSet:!!(tg.tokenEncrypted||process.env.TELEGRAM_BOT_TOKEN),tokenSource:tg.tokenEncrypted?'admin-panel':process.env.TELEGRAM_BOT_TOKEN?'railway-variable':'none',chat:tg.activationChat||tg.chat||'',activationChat:tg.activationChat||tg.chat||'',adminChat:tg.adminChat||'',overdueChat:tg.overdueChat||''}});
+    return json(res,200,{ok:true,persistent:durable,temporaryStorage:!durable,warning:durable?'':'تم حفظ الإعدادات في SQLite الحالية، لكن التخزين مؤقت حتى ربط Railway Volume والتحقق منه.',storageMode:'sqlite-local-primary',verifiedBot,telegram:{enabled:tg.enabled!==false,tokenSet:!!(tg.token||process.env.TELEGRAM_BOT_TOKEN),tokenSource:tg.token?'admin-panel':process.env.TELEGRAM_BOT_TOKEN?'railway-variable':'none',chat:tg.activationChat||tg.chat||'',activationChat:tg.activationChat||tg.chat||'',adminChat:tg.adminChat||'',overdueChat:tg.overdueChat||''}});
   }
   if(p==='/api/admin/telegram/test' && req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -11776,23 +11724,23 @@ async function routeAPI(req,res,urlObj){
         if(added>0){const verify=await firebaseGetJson(targetPath,20000);if(!catalogContains(verify,tx.value))throw new Error('تعذر تأكيد استيراد العقدة '+targetPath);}
         report.push({path:targetPath,added});
       }
-      // Provider secret nodes are never bulk-imported as supplied. Each key is decoded
-      // locally, re-encrypted with this deployment's stable key, and read-back verified.
+      // Provider credentials are stored as plain text in the SQLite/provider backup format.
+      // This path mirrors the same no-encryption policy and verifies the exact value after write.
       const sourceSecrets=getObjectPath(catalog,'config/smmProviderSecrets');
       if(sourceSecrets&&typeof sourceSecrets==='object'){
-        if(!providerEncryptionAvailable())throw new Error('اضبط SADA_ENCRYPTION_KEY ثابتاً قبل استيراد أسرار المزودين.');
+        
         for(const [sourceId,sourceSecret] of Object.entries(sourceSecrets)){
           if(!sourceSecret||typeof sourceSecret!=='object')continue;
           const id=String(sourceSecret.id||sourceId).trim(),key=providerCredentialValue(sourceSecret);
           if(!id||!key)throw new Error('تعذر قراءة مفتاح مزود أثناء الاستيراد: '+String(id||sourceId));
           const k=firebaseSafeKey(id),existing=await firebaseGetJson('config/smmProviderSecrets/'+k,8000);
           const existingKey=providerCredentialValue(existing);
-          if(!existing?.keyEncrypted||existingKey!==key||!secretEnvelopeUsesActiveKey(existing.keyEncrypted)){
+          if(!existing?.key||existingKey!==key){
             const meta=getObjectPath(catalog,'config/smmProviders/'+sourceId)||{};
             const envelope=providerSecretEnvelope(id,{...meta,...sourceSecret,key},{url:String(sourceSecret.url||meta.url||''),requestFormat:normalizeProviderRequestFormatSetting(sourceSecret.requestFormat||meta.requestFormat)});
             await firebaseWriteJson('config/smmProviderSecrets/'+k,envelope,10000);
             const check=await firebaseGetJson('config/smmProviderSecrets/'+k,10000),checkKey=providerCredentialValue(check);
-            if(!check?.keyEncrypted||checkKey.length!==key.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(key,'utf8')))throw new Error('تعذر تأكيد استيراد مفتاح المزود المشفر '+id);
+            if(!check?.key||checkKey.length!==key.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(key,'utf8')))throw new Error('تعذر تأكيد حفظ مفتاح المزود كنص واضح '+id);
             report.push({path:'config/smmProviderSecrets/'+k,added:1});
           }
         }
@@ -11804,18 +11752,18 @@ async function routeAPI(req,res,urlObj){
         const k=firebaseSafeKey(legacyId),metaPath='config/smmProviders/'+k,secretPath='config/smmProviderSecrets/'+k;
         let meta=await firebaseGetJson(metaPath,8000),secret=await firebaseGetJson(secretPath,8000),added=0;
         if(!meta){const m={id:legacyId,name:String(legacySmm.name||legacyId),url:String(legacySmm.url),hasKey:true,updatedAt:nowISO()};await firebaseWriteJson(metaPath,m,8000);meta=await firebaseGetJson(metaPath,8000);if(!meta||meta.id!==legacyId)throw new Error('تعذر التحقق من ترحيل مزود config/smm');added++;}
-        if(!providerEncryptionAvailable())throw new Error('لا يمكن استيراد مفاتيح المزودين بأمان قبل ضبط SADA_ENCRYPTION_KEY ثابتاً.');
+        
         const legacyKey=providerCredentialValue(legacySmm);
         if(!legacyKey)throw new Error('مفتاح config/smm غير صالح أو لا يمكن فك تشفيره.');
         const existingKey=providerCredentialValue(secret);
-        if(!secret?.keyEncrypted || existingKey!==legacyKey || !secretEnvelopeUsesActiveKey(secret.keyEncrypted)){
+        if(!secret?.key || existingKey!==legacyKey){
           const envelope=providerSecretEnvelope(legacyId,{...legacySmm,key:legacyKey},{url:String(legacySmm.url),requestFormat:normalizeProviderRequestFormatSetting(legacySmm.requestFormat)});
           await firebaseWriteJson(secretPath,envelope,8000);secret=await firebaseGetJson(secretPath,8000);
           const checkKey=providerCredentialValue(secret);
-          if(!secret?.keyEncrypted||checkKey.length!==legacyKey.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(legacyKey,'utf8')))throw new Error('تعذر التحقق من ترحيل مفتاح config/smm المشفر');added++;
+          if(!secret?.key||checkKey.length!==legacyKey.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(legacyKey,'utf8')))throw new Error('تعذر التحقق من حفظ مفتاح config/smm كنص واضح');added++;
         }
         const active=await firebaseGetJson('config/smmActive',5000);if(!active)await firebaseWriteJson('config/smmActive',legacyId,5000);
-        if(legacySmm.key){await firebaseDeleteJson('config/smm',8000);const removed=await firebaseGetJson('config/smm',5000);if(removed!==null)throw new Error('تعذر حذف config/smm القديم بعد حفظ المفتاح المشفر.');}
+        if(legacySmm.key){await firebaseDeleteJson('config/smm',8000);const removed=await firebaseGetJson('config/smm',5000);if(removed!==null)throw new Error('تعذر حذف config/smm القديم بعد حفظ المفتاح كنص واضح.');}
         report.push({path:'config/smm→'+metaPath+' + '+secretPath,added});
       }
       await Promise.allSettled([hydrateProviderRuntimeFromSQLite(),hydrateApiServicesFromSQLite()]);
@@ -12929,7 +12877,7 @@ async function routeAPI(req,res,urlObj){
       await ensureProviderRuntimeHydrated();
       store=providerStore();
       const safe={};
-      for(const [id,v] of Object.entries(store.providers||{})){const hasKey=!!providerCredentialValue(v),hasEncryptedCredential=!!String(v.keyEncrypted||v.encryptedKey||'').trim();safe[id]={id,name:v.name||id,url:v.url||'',hasUrl:!!String(v.url||'').trim(),hasKey,hasEncryptedCredential,credentialState:hasKey?'available':(hasEncryptedCredential?'encrypted-locked':'missing'),requestFormat:normalizeProviderRequestFormatSetting(v.requestFormat),active:(store.activeProviders||[]).includes(id)};}
+      for(const [id,v] of Object.entries(store.providers||{})){const hasKey=!!providerCredentialValue(v),hasEncryptedCredential=false;safe[id]={id,name:v.name||id,url:v.url||'',hasUrl:!!String(v.url||'').trim(),hasKey,hasEncryptedCredential,credentialState:hasKey?'available':'missing-reentry-required',requestFormat:normalizeProviderRequestFormatSetting(v.requestFormat),active:(store.activeProviders||[]).includes(id)};}
       return json(res,200,{activeProvider:store.activeProvider||'',activeProviders:store.activeProviders||[],providers:safe,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':DATA_STORAGE_MODE,durableStorage:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,source:LOCAL_DATABASE_PRIMARY?'sqlite':'provider-store'});
     }
     const b=await bodyJSON(req); const list=Array.isArray(b.providers)?b.providers:[];
@@ -12975,9 +12923,8 @@ async function routeAPI(req,res,urlObj){
       if(!item||typeof item!=='object')return false;
       const rawId=String(item.id||item.providerId||'').trim();const nid=normalizeProviderId(rawId);if(!nid)return false;
       const storedId=providerIdInStore({providers:out},rawId)||providerIdInStore({providers:out},nid);const prov=storedId?out[storedId]:out[nid];
-      // A restored legacy provider may have intact metadata/encrypted bytes but no decryptable key
-      // because its original SADA_ENCRYPTION_KEY was not supplied. Keep that row visible and locked;
-      // it must not block saving a different provider from the full metadata-only admin list.
+      // A restored provider may have metadata but no readable plain API key. Keep it visible;
+      // it must not block saving another provider from the metadata-only admin list.
       const previousId=providerIdInStore({providers:store.providers||{}},rawId)||providerIdInStore({providers:store.providers||{}},nid);
       const previous=previousId?store.providers[previousId]:null;
       const preservedLockedRecord=!!(previous&&String(previous.url||'').trim()&&!providerCredentialValue(previous)&&String(prov?.url||item.url||item.apiUrl||previous.url||'').trim());
@@ -13006,7 +12953,7 @@ async function routeAPI(req,res,urlObj){
         const verify=providerStore();
         for(const [id,wanted] of Object.entries(incoming)){
           const actual=verify.providers?.[id],actualKey=providerCredentialValue(actual),wantedKey=String(wanted?.key||'');
-          if(!actual?.url||String(actual.url)!==String(wanted.url)||!actualKey||actualKey.length!==wantedKey.length||!crypto.timingSafeEqual(Buffer.from(actualKey,'utf8'),Buffer.from(wantedKey,'utf8')))throw new Error('لم يتم التحقق من حفظ المزود '+String(wanted?.name||id)+' ومفتاحه المشفر في SQLite.');
+          if(!actual?.url||String(actual.url)!==String(wanted.url)||!actualKey||actualKey.length!==wantedKey.length||!crypto.timingSafeEqual(Buffer.from(actualKey,'utf8'),Buffer.from(wantedKey,'utf8')))throw new Error('لم يتم التحقق من حفظ المزود '+String(wanted?.name||id)+' ومفتاحه كنص واضح في SQLite.');
         }
         if(String(verify.activeProvider||'')!==String(active||'')||verify.activeProviders.slice().sort().join('|')!==activeProviders.slice().sort().join('|'))throw new Error('لم يتم التحقق من قائمة المزودين النشطين في SQLite.');
         return json(res,200,{ok:true,count:Object.keys(verify.providers||{}).length,activeProvider:verify.activeProvider,activeProviders:verify.activeProviders,sqliteSynced:true,persistent:DATA_IS_PERSISTENT,durableStorage:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,storageMode:'local-primary',needsClientPersistence:false,warning:!DATA_IS_PERSISTENT?'تم الحفظ في SQLite الحالية، لكن التخزين مؤقت حتى ربط Railway Volume على /data.':'',received:list.length,saved:Object.keys(incoming).length,removed:confirmedReplace?Object.keys(store.providers||{}).filter(id=>!Object.prototype.hasOwnProperty.call(incoming,id)).length:0});
@@ -13017,7 +12964,7 @@ async function routeAPI(req,res,urlObj){
     for(const [id,v] of Object.entries(incoming)){
       const k=firebaseSafeKey(id);
       firebasePatch['smmDeletedProviders/'+k]=null;
-      if(!providerEncryptionAvailable())return json(res,503,{ok:false,persistent:false,sqliteSynced:false,error:'لم يُحفظ مفتاح المزود: اضبط SADA_ENCRYPTION_KEY ثابتاً في Railway أولاً؛ يجب أن يكون مفتاحاً عشوائياً قوياً بطول 32 حرفاً على الأقل ولا تغيّره بعد الحفظ.'});
+      
       firebasePatch['smmProviders/'+k]={id,name:v.name,url:v.url,requestFormat:v.requestFormat,hasKey:true,updatedAt:savedNow};
       firebasePatch['smmProviderSecrets/'+k]=providerSecretEnvelope(id,v,{url:v.url,requestFormat:v.requestFormat});
     }
@@ -13048,7 +12995,7 @@ async function routeAPI(req,res,urlObj){
           ]);
           const wanted=incoming[group.id],savedKey=providerCredentialValue(savedSecret),wantedKey=String(wanted?.key||'');
           const keyMatches=savedKey.length===wantedKey.length&&savedKey.length>0&&crypto.timingSafeEqual(Buffer.from(savedKey,'utf8'),Buffer.from(wantedKey,'utf8'));
-          if(String(savedMeta?.id||'')!==String(group.id)||String(savedSecret?.id||'')!==String(group.id)||!keyMatches||String(savedMeta?.url||'')!==String(wanted?.url||'')||String(savedSecret?.url||'')!==String(wanted?.url||'')||deletedMark===true)throw new Error('لم يتأكد حفظ بيانات المزود '+String(wanted?.name||group.id)+' ومفتاحه في SQLite.');
+          if(String(savedMeta?.id||'')!==String(group.id)||String(savedSecret?.id||'')!==String(group.id)||!keyMatches||String(savedMeta?.url||'')!==String(wanted?.url||'')||String(savedSecret?.url||'')!==String(wanted?.url||'')||deletedMark===true)throw new Error('لم يتأكد حفظ بيانات المزود '+String(wanted?.name||group.id)+' ومفتاحه كنص واضح في SQLite.');
         }else{
           const [meta,secret,deleted]=await Promise.all([
             firebaseGetJson('config/smmProviders/'+group.k,8000),
@@ -13101,7 +13048,7 @@ async function routeAPI(req,res,urlObj){
     const dbInfo=firebaseDatabaseDiagnosticInfo();
     const health={ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,deferredRuntimeScriptCount,deferredRuntimeConsistent,versionFile,buildFile,deploymentConsistent,dataStorageMode:DATA_STORAGE_MODE,databaseMode:LOCAL_DATABASE_PRIMARY?'sqlite-local-primary':'firebase-primary',databaseRecoveryMode:LOCAL_DATABASE_RECOVERY_MODE,localDatabase:LOCAL_DB?{engine:'sqlite',ready:LOCAL_DB.status().ready,nodeCount:LOCAL_DB.status().nodeCount,revision:LOCAL_DB.status().revision}:null,firebaseUrlConfigured:false,firebaseDatabaseSource:'disabled-local-only',firebaseServerAuthConfigured:false,firebaseDatabaseDriver:'disabled',priceGuard:PRICE_GUARD_ENABLED,securityPatch:'1.6.92',providerCount:Object.keys(providerStore().providers||{}).length,time:new Date().toISOString(),node:process.version};
     // Keep operational configuration details private; only an authenticated admin can inspect them.
-    if(isAdmin(req)){const credentialStatus=LOCAL_DATABASE_PRIMARY?{ok:false,code:'disabled-local-primary',source:'disabled',message:'SQLite هي قاعدة البيانات الوحيدة؛ الاتصال الخارجي غير مستخدم.'}:firebaseServiceAccountStatus();health.firebaseDatabase=LOCAL_DATABASE_PRIMARY?{enabled:false,source:'disabled-local-primary'}:{host:dbInfo.host,source:dbInfo.source,databaseProjectHint:dbInfo.databaseProjectHint,serviceAccountProjectId:dbInfo.serviceAccountProjectId||null,configuredWebProjectId:dbInfo.configuredWebProjectId||null,serviceAccountProjectMatch:dbInfo.serviceAccountProjectMatch};health.securityConfig={sessionSecretConfigured:!!String(process.env.SESSION_SECRET||'').trim(),sessionSigningKeySource:SESSION_SECRET_SOURCE,sessionSigningKeyStable:['environment','firebase-service-credential','firebase-database-secret','admin-password-hash-env','sada-encryption-key','bundled-admin-auth-hash'].includes(SESSION_SECRET_SOURCE)||(DATA_IS_PERSISTENT&&['persistent-file','created-file'].includes(SESSION_SECRET_SOURCE)),dedicatedEncryptionKeyConfigured:!!String(process.env.SADA_ENCRYPTION_KEY||'').trim(),stableEncryptionAvailable:telegramEncryptionReady(),firebaseConfigured:false,firebaseServiceAccountConfigured:false,firebaseCredentialStatus:{ok:!LOCAL_DATABASE_PRIMARY&&credentialStatus.ok,code:credentialStatus.code,source:credentialStatus.source,message:credentialStatus.message},firebaseDatabaseSecretConfigured:false,firebaseAuthAvailable:false,emailServiceConfigured:!!(String(process.env.RESEND_API_KEY||'').trim()&&String(process.env.RESEND_FROM_EMAIL||process.env.EMAIL_FROM||'').trim()),telegramTokenFromEnvironment:!!String(process.env.TELEGRAM_BOT_TOKEN||'').trim(),adminPasswordFromEnvironment:!!(String(process.env.ADMIN_PASSWORD||'').trim()||String(process.env.ADMIN_PASSWORD_HASH||'').trim()),adminPasswordConfigured:adminPasswordConfigured()};}
+    if(isAdmin(req)){const credentialStatus=LOCAL_DATABASE_PRIMARY?{ok:false,code:'disabled-local-primary',source:'disabled',message:'SQLite هي قاعدة البيانات الوحيدة؛ الاتصال الخارجي غير مستخدم.'}:firebaseServiceAccountStatus();health.firebaseDatabase=LOCAL_DATABASE_PRIMARY?{enabled:false,source:'disabled-local-primary'}:{host:dbInfo.host,source:dbInfo.source,databaseProjectHint:dbInfo.databaseProjectHint,serviceAccountProjectId:dbInfo.serviceAccountProjectId||null,configuredWebProjectId:dbInfo.configuredWebProjectId||null,serviceAccountProjectMatch:dbInfo.serviceAccountProjectMatch};health.securityConfig={sessionSecretConfigured:!!String(process.env.SESSION_SECRET||'').trim(),sessionSigningKeySource:SESSION_SECRET_SOURCE,sessionSigningKeyStable:['environment','firebase-service-credential','firebase-database-secret','admin-password-hash-env','sada-encryption-key','bundled-admin-auth-hash'].includes(SESSION_SECRET_SOURCE)||(DATA_IS_PERSISTENT&&['persistent-file','created-file'].includes(SESSION_SECRET_SOURCE)),dedicatedEncryptionKeyConfigured:false,stableEncryptionAvailable:false,plainCredentialStorage:true,firebaseConfigured:false,firebaseServiceAccountConfigured:false,firebaseCredentialStatus:{ok:!LOCAL_DATABASE_PRIMARY&&credentialStatus.ok,code:credentialStatus.code,source:credentialStatus.source,message:credentialStatus.message},firebaseDatabaseSecretConfigured:false,firebaseAuthAvailable:false,emailServiceConfigured:!!(String(process.env.RESEND_API_KEY||'').trim()&&String(process.env.RESEND_FROM_EMAIL||process.env.EMAIL_FROM||'').trim()),telegramTokenFromEnvironment:!!String(process.env.TELEGRAM_BOT_TOKEN||'').trim(),adminPasswordFromEnvironment:!!(String(process.env.ADMIN_PASSWORD||'').trim()||String(process.env.ADMIN_PASSWORD_HASH||'').trim()),adminPasswordConfigured:adminPasswordConfigured()};}
     return json(res,200,health);
   }
   return json(res,404,{error:'API endpoint not found'});
@@ -13215,16 +13162,16 @@ async function hydrateProviderRuntimeFromSQLite(){
     const urlRaw=String(prev.url||secret.url||meta.url||'').trim();
     const key=providerCredentialValue(prev)||providerCredentialValue(secret)||providerCredentialValue(meta);
     const name=String(meta.name||secret.name||prev.name||id).trim();
-    // Keep recoverable metadata visible even when an old backup no longer has the
-    // encryption key needed to unlock its API secret. Never invent a usable key.
+    // Keep provider metadata visible when an old encrypted API secret cannot be read automatically.
+    // New releases never ask for an encryption key; the administrator can re-enter only that provider API key.
     if(!urlRaw&&!name)continue;
     let url=urlRaw; if(urlRaw){try{url=normalizeProviderApiUrl(urlRaw)}catch(_){}}
-    const encrypted=String(secret.keyEncrypted||secret.encryptedKey||meta.keyEncrypted||meta.encryptedKey||prev.keyEncrypted||prev.encryptedKey||'').trim();
+
     const {key:discardPlain,keyEncrypted:discardCipher,encryptedKey:discardCipher2,apiKey:discardApi,...secretMeta}=secret;
     const merged={...prev,...meta,...secretMeta,id,name,url,requestFormat:normalizeProviderRequestFormatSetting(meta.requestFormat||secret.requestFormat||prev.requestFormat)};
-    delete merged.key; delete merged.apiKey; delete merged.encryptedKey;
-    if(key)merged.key=key;
-    else if(encrypted){merged.keyEncrypted=encrypted;merged.secretVersion=Number(secret.secretVersion||meta.secretVersion||prev.secretVersion||1);}
+    delete merged.apiKey;delete merged.encryptedKey;delete merged.keyEncrypted;delete merged.secretVersion;
+    if(key)merged.key=key;else delete merged.key;
+    merged.hasKey=!!key;merged.credentialState=key?'available':'missing-reentry-required';
     providers[id]=merged;
     if(prevKey && prevKey!==id) delete providers[prevKey];
   }
@@ -13262,12 +13209,12 @@ async function hydrateProviderRuntimeFromSQLite(){
         if(usableProviderKey(prov.key)&&providerEncryptionAvailable()){
           const stored=remoteSecrets[k]||Object.values(remoteSecrets).find(v=>String(v?.id||'')===String(id))||null;
           const storedKey=providerCredentialValue(stored);
-          if(!stored || !stored.keyEncrypted || storedKey!==String(prov.key) || !secretEnvelopeUsesActiveKey(stored.keyEncrypted)){
+          if(!stored || storedKey!==String(prov.key)){
             const envelope=providerSecretEnvelope(id,prov,{url:String(prov.url||''),requestFormat:normalizeProviderRequestFormatSetting(prov.requestFormat)});
             await firebaseWriteJson('config/smmProviderSecrets/'+k,envelope,8000);
             const check=await firebaseGetJson('config/smmProviderSecrets/'+k,8000);
             const checkKey=providerCredentialValue(check),wanted=String(prov.key);
-            if(!check?.keyEncrypted||checkKey.length!==wanted.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(wanted,'utf8')))throw new Error('لم يتم التحقق من ترحيل مفتاح المزود المشفر');
+            if(!check?.key||checkKey.length!==wanted.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(wanted,'utf8')))throw new Error('لم يتم التحقق من حفظ مفتاح المزود كنص واضح');
           }
         }
       }catch(e){console.warn('Local provider backfill not confirmed for '+String(id)+': '+String(e.message||e).slice(0,100));}
@@ -13277,17 +13224,17 @@ async function hydrateProviderRuntimeFromSQLite(){
         const legacyId=normalizeProviderId(legacySmm.id||legacySmm.providerId||'legacy-provider')||'legacy-provider';
         let check=await firebaseGetJson('config/smmProviderSecrets/'+firebaseSafeKey(legacyId),8000);
         const checkKey=providerCredentialValue(check),wanted=providerCredentialValue(legacySmm);
-        if(check?.keyEncrypted&&checkKey.length===wanted.length&&crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(wanted,'utf8'))){
-          if(!secretEnvelopeUsesActiveKey(check.keyEncrypted)){
-            const envelope=providerSecretEnvelope(legacyId,legacySmm,{url:String(legacySmm.url||''),requestFormat:normalizeProviderRequestFormatSetting(legacySmm.requestFormat)});
-            await firebaseWriteJson('config/smmProviderSecrets/'+firebaseSafeKey(legacyId),envelope,8000);
+        if(wanted){
+          if(!check?.key||checkKey.length!==wanted.length||!crypto.timingSafeEqual(Buffer.from(checkKey,'utf8'),Buffer.from(wanted,'utf8'))){
+            const plainRecord=providerSecretEnvelope(legacyId,legacySmm,{url:String(legacySmm.url||''),requestFormat:normalizeProviderRequestFormatSetting(legacySmm.requestFormat)});
+            await firebaseWriteJson('config/smmProviderSecrets/'+firebaseSafeKey(legacyId),plainRecord,8000);
             check=await firebaseGetJson('config/smmProviderSecrets/'+firebaseSafeKey(legacyId),8000);
             const migratedKey=providerCredentialValue(check);
-            if(!check?.keyEncrypted||!secretEnvelopeUsesActiveKey(check.keyEncrypted)||migratedKey.length!==wanted.length||!crypto.timingSafeEqual(Buffer.from(migratedKey,'utf8'),Buffer.from(wanted,'utf8')))throw new Error('تعذر تأكيد إعادة تشفير سجل المزود القديم بالمفتاح الحالي.');
+            if(!check?.key||migratedKey.length!==wanted.length||!crypto.timingSafeEqual(Buffer.from(migratedKey,'utf8'),Buffer.from(wanted,'utf8')))throw new Error('تعذر تأكيد حفظ سجل المزود القديم كنص واضح.');
           }
           await firebaseDeleteJson('config/smm',8000);
           const removed=await firebaseGetJson('config/smm',5000);
-          if(removed!==null)throw new Error('تعذر حذف سجل config/smm القديم بعد ترحيل المفتاح المشفر.');
+          if(removed!==null)throw new Error('تعذر حذف سجل config/smm القديم بعد حفظ المفتاح كنص واضح.');
         }
       }catch(e){console.warn('[LEGACY_PROVIDER_SECRET_CLEANUP_PENDING]',String(e.message||e).slice(0,140));}
     }
@@ -13319,16 +13266,7 @@ function readBundledLegacySeedArchive(){
   const archivePath=path.join(ROOT,LEGACY_SEED_ARCHIVE_RELATIVE);
   if(fs.existsSync(archivePath))return {zipBytes:fs.readFileSync(archivePath),sourceFile:'database/SadaIraq_Database_Export.zip',encrypted:false};
   const encryptedPath=path.join(ROOT,LEGACY_SEED_ENCRYPTED_FILE);
-  if(fs.existsSync(encryptedPath)){
-    const keyText=String(process.env.SADA_LEGACY_SEED_KEY||'').trim();
-    if(!keyText)throw Object.assign(new Error('النسخة القديمة مشفرة وتحتاج SADA_LEGACY_SEED_KEY.'),{code:'SEED_KEY_MISSING'});
-    let key;try{key=Buffer.from(keyText,'base64url')}catch(_){key=Buffer.alloc(0)}
-    if(key.length!==32)throw new Error('SADA_LEGACY_SEED_KEY غير صالحة.');
-    const box=fs.readFileSync(encryptedPath);if(box.length<36||box.subarray(0,8).toString('ascii')!=='SADAENC1')throw new Error('تنسيق النسخة المشفرة غير صالح.');
-    const iv=box.subarray(8,20),tag=box.subarray(20,36),body=box.subarray(36);
-    try{const d=crypto.createDecipheriv('aes-256-gcm',key,iv);d.setAuthTag(tag);return {zipBytes:Buffer.concat([d.update(body),d.final()]),sourceFile:'base44-legacy-seed.enc',encrypted:true};}
-    catch(_){throw new Error('تعذر فك قاعدة البيانات المشفرة. تحقق من المفتاح.');}
-  }
+  if(fs.existsSync(encryptedPath)){throw new Error('ملف قاعدة البيانات المضمّن مشفّر من إصدار قديم وغير مدعوم. هذا الإصدار لا يطلب مفاتيح تشفير؛ أرفق قاعدة ZIP عادية غير مشفّرة.');}
   throw new Error('ملف قاعدة البيانات المضمّن غير موجود داخل حزمة المشروع.');
 }
 function parseBundledLegacyArchive(){
@@ -13354,7 +13292,7 @@ async function runBundledLegacySeedBootstrap(){
   try{
     const archivePath=path.join(ROOT,LEGACY_SEED_ARCHIVE_RELATIVE),encryptedPath=path.join(ROOT,LEGACY_SEED_ENCRYPTED_FILE);
     if(!fs.existsSync(archivePath)&&!fs.existsSync(encryptedPath)){updateStatus({status:'not-included',error:'ملف قاعدة البيانات غير موجود داخل هذا الإصدار.'});return;}
-    if(!fs.existsSync(archivePath)&&!String(process.env.SADA_LEGACY_SEED_KEY||'').trim()){updateStatus({status:'waiting-for-key',error:'النسخة المشفرة القديمة تحتاج SADA_LEGACY_SEED_KEY. ارفع إصدار قاعدة البيانات الجديدة لتعمل دون مفتاح منفصل.',needsVariable:'SADA_LEGACY_SEED_KEY'});return;}
+    if(!fs.existsSync(archivePath)){updateStatus({status:'encrypted-legacy-not-supported',error:'ملف البذرة القديم مشفّر ولا يتم طلب أي مفتاح في هذا الإصدار. استخدم ملف ZIP عادي غير مشفّر للاستعادة.'});return;}
     let state=null,remoteUsersIndex=null,remoteTx=null,remoteOrders=null,remoteUsers=null;
     try{[state,remoteUsersIndex,remoteTx,remoteOrders,remoteUsers]=await Promise.all([firebaseGetJson(LEGACY_IMPORT_STATE_REMOTE_PATH,7000),firebaseGetJson(LEGACY_USERS_REMOTE_PATH,7000),firebaseGetJson(LEGACY_TRANSACTIONS_REMOTE_PATH,7000),firebaseGetJson('orders',18000),firebaseGetJson('users',18000)])}
     catch(e){updateStatus({status:'firebase-unavailable',error:String(e.message||e).slice(0,160)});return;}
@@ -13792,7 +13730,7 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
     if(stableSources.includes(SESSION_SECRET_SOURCE)||stableFile)console.warn('SECURITY NOTICE: SESSION_SECRET is not set; a stable session-signing source is active ('+SESSION_SECRET_SOURCE+'). Set SESSION_SECRET explicitly for independent key management.');
     else console.warn('SECURITY WARNING: configure a long random SESSION_SECRET and persistent storage; current source is not guaranteed to survive a redeploy ('+SESSION_SECRET_SOURCE+').');
   }
-  if(!process.env.SADA_ENCRYPTION_KEY && !telegramEncryptionReady()) console.warn('SECURITY WARNING: could not create a stable encryption key; set a strong fixed SESSION_SECRET or attach persistent Railway storage.');
+  // Database files and new credential records are intentionally unencrypted in this release.
   // Bind HTTP before any remote SQLite hydration so saved sessions respond immediately.
   Promise.allSettled([hydrateProviderRuntimeFromSQLite(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
     // The bundled Base44 dump was removed from this release. Only the explicitly configured SQLite is used.
