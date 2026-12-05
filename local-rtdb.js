@@ -131,7 +131,12 @@ function createLocalRtdb(options = {}) {
     const prefix = p ? p + '/' : '';
     // Use an indexed lexical prefix range. substr(path,1,?) prevents SQLite from using
     // the path index and makes a per-user snapshot read scan every node in a large database.
-    const rows = p ? selectTree.all(p, prefix, prefix + '\uFFFF') : selectAll.all();
+    // '/' is the final character of the subtree prefix. Using prefix + U+FFFF
+    // as an upper bound drops keys whose first character is supplementary Unicode
+    // (for example an emoji), because SQLite's BINARY order is UTF-8 byte order.
+    // Replacing the separator with its ASCII successor gives a strict upper bound
+    // for every descendant while preserving the indexed range scan.
+    const rows = p ? selectTree.all(p, prefix, p + '0') : selectAll.all();
     return buildFromRows(rows, p);
   }
   function deleteWithin(pathname) {

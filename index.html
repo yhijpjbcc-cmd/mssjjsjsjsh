@@ -3241,7 +3241,7 @@ html[data-sada-language] #pg-order #svc-info-box .sada-order-description-text,ht
       <div class="sb-link" id="snav-api" onclick="nav('api');closeSB()"><i class="fas fa-plug"></i><span>API</span><span class="sada-nav-sticker" aria-hidden="true">⚡</span></div>
       <div class="sb-link" id="snav-wallet" onclick="nav('wallet');closeSB()"><i class="fas fa-wallet"></i><span>شحن الرصيد</span><span class="sada-nav-sticker" aria-hidden="true">💳</span></div>
       <!-- Legacy sidebar support link removed; WhatsApp support remains available from the account and order dialogs. -->
-      <div class="sb-link" id="snav-converter" onclick="nav('converter');closeSB()"><i class="fas fa-arrows-rotate"></i><span>محول العملات</span><span class="sada-nav-sticker" aria-hidden="true">💱</span></div>
+      <div class="sb-link" id="snav-converter" onclick="nav('converter');closeSB()"><i class="fas fa-arrows-rotate"></i><span>تحويل الدولار إلى الدينار</span><span class="sada-nav-sticker" aria-label="الدولار الأمريكي إلى الدينار العراقي">🇺🇸 🇮🇶</span></div>
       <!-- Admin always visible in drawer, hidden if not admin via JS -->
       <div class="sb-link" id="snav-admin" onclick="nav('admin');closeSB()" style="display:none" title="أدمن"><i class="fas fa-sliders"></i><span>الإدارة</span><span class="sada-nav-sticker" aria-hidden="true">🛡️</span><span class="sbn sbn-r" id="adm-badge" style="display:none">!</span></div>
     </div>
@@ -3527,6 +3527,7 @@ html[data-sada-language] #pg-order #svc-info-box .sada-order-description-text,ht
       <!-- WALLET PAGE -->
       <div id="pg-wallet" class="pg">
         <div class="pg-hd"><h1>المحفظة والشحن</h1><p>رصيدك بالدولار — الشحن عبر آسياسيل وزين العراق وماستر كارد وطرق دفع دولية</p></div>
+        <button type="button" class="btn bs2 btn-w" style="max-width:760px;margin:0 auto 12px;display:flex;align-items:center;justify-content:center;gap:9px" onclick="nav('converter')"><span aria-hidden="true">🇺🇸 ⇄ 🇮🇶</span><i class="fas fa-calculator" aria-hidden="true"></i> حاسبة الدولار الأمريكي إلى الدينار العراقي</button>
         <div class="sadairaq-rate sadairaq-fixed-rate" style="display:none !important">
           <div style="width:100%">
             <strong>سعر الصرف الثابت للشحن</strong>
@@ -3578,45 +3579,20 @@ html[data-sada-language] #pg-order #svc-info-box .sada-order-description-text,ht
         <div style="max-width:760px;margin:0 auto 20px;color:var(--t2);font-size:10.5px;line-height:1.7">الشحن عبر آسياسيل يحتاج رمز SMS ورمز تأكيد التحويل الصادرين من آسياسيل. لا تخزن رموز التحقق داخل الموقع.</div>
       </div>
 
-      <!-- CONVERTER PAGE -->
+      <!-- CONVERTER PAGE: fixed user-provided USD/IQD rate; independent from recharge pricing -->
       <div id="pg-converter" class="pg">
-        <div class="pg-hd"><h1>محول العملات</h1><p>حول بين العملات بأسعار لحظية</p></div>
-        <div class="card" style="max-width:480px;margin:0 auto">
-          <div class="fld">
-            <label>من عملة</label>
-            <div class="cdd" id="cv-from-cdd">
-              <button class="cdd-trigger" id="cv-from-btn" onclick="toggleCDD('cv-from-cdd',event)" style="width:100%">
-                <span id="cv-from-flag" style="font-size:18px">🇮🇶</span>
-                <span id="cv-from-code" style="font-weight:800">IQD</span>
-                <i class="fas fa-chevron-down cdd-arrow"></i>
-              </button>
-              <div class="cdd-menu" id="cv-from-menu"></div>
-            </div>
-          </div>
-          <div class="fld">
-            <label>المبلغ</label>
-            <input class="inp" type="number" id="cv-amount" value="100" min="0" oninput="calcConvert()" placeholder="0">
-          </div>
-          <div style="text-align:center;margin:10px 0">
-            <button class="btn bs2" onclick="swapConvert()" style="border-radius:50%;width:36px;height:36px;padding:0"><i class="fas fa-arrows-up-down"></i></button>
-          </div>
-          <div class="fld">
-            <label>إلى عملة</label>
-            <div class="cdd" id="cv-to-cdd">
-              <button class="cdd-trigger" id="cv-to-btn" onclick="toggleCDD('cv-to-cdd',event)" style="width:100%">
-                <span id="cv-to-flag" style="font-size:18px">🇺🇸</span>
-                <span id="cv-to-code" style="font-weight:800">USD</span>
-                <i class="fas fa-chevron-down cdd-arrow"></i>
-              </button>
-              <div class="cdd-menu" id="cv-to-menu"></div>
-            </div>
-          </div>
-          <div id="cv-result" style="text-align:center;padding:18px 0;font-size:24px;font-weight:800;color:var(--blue)">—</div>
-          <div id="cv-rate-info" style="text-align:center;font-size:11px;color:var(--t2);margin-bottom:6px"></div>
+        <div class="pg-hd"><h1>تحويل الدولار إلى الدينار</h1><p>حاسبة واضحة بسعر الصرف الذي حدده صاحب المشروع</p></div>
+        <div class="card" style="max-width:560px;margin:0 auto;padding:18px">
+          <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:14px;font-size:15px;font-weight:800"><span>🇺🇸 الدولار الأمريكي (USD)</span><i class="fas fa-arrow-left" aria-hidden="true"></i><span>🇮🇶 الدينار العراقي (IQD)</span></div>
+          <div class="fld"><label for="cv-amount">المبلغ بالدولار الأمريكي</label><input class="inp" type="number" id="cv-amount" value="1" min="0" step="any" inputmode="decimal" oninput="calcConvert()" placeholder="أدخل المبلغ بالدولار"></div>
+          <div id="cv-result" aria-live="polite" style="text-align:center;padding:14px 0 8px;font-size:25px;font-weight:900;color:var(--blue)">—</div>
+          <div id="cv-rate-info" style="text-align:center;font-size:12px;color:var(--t2);margin-bottom:8px">سعر الصرف: 1 USD ≈ 1,667 IQD</div>
         </div>
-        <div class="card" style="max-width:480px;margin:12px auto">
-          <div style="font-size:12px;font-weight:700;color:var(--t1);margin-bottom:10px"><i class="fas fa-table-cells"></i> جدول العملات (مقابل IQD)</div>
-          <div id="cv-table"></div>
+        <div class="card" style="max-width:560px;margin:12px auto;padding:16px">
+          <div style="font-size:13px;font-weight:800;color:var(--t1);margin-bottom:10px"><i class="fas fa-table-cells" aria-hidden="true"></i> أمثلة سعر الصرف (تقريبية)</div>
+          <div id="cv-table" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px">
+            <div>🇺🇸 1 USD <b>🇮🇶 1,667 IQD</b></div><div>🇺🇸 2 USD <b>🇮🇶 3,333 IQD</b></div><div>🇺🇸 3 USD <b>🇮🇶 5,000 IQD</b></div><div>🇺🇸 4 USD <b>🇮🇶 6,667 IQD</b></div><div>🇺🇸 5 USD <b>🇮🇶 8,333 IQD</b></div><div>🇺🇸 6 USD <b>🇮🇶 10,000 IQD</b></div><div>🇺🇸 7 USD <b>🇮🇶 11,667 IQD</b></div><div>🇺🇸 8 USD <b>🇮🇶 13,333 IQD</b></div><div>🇺🇸 9 USD <b>🇮🇶 15,000 IQD</b></div><div>🇺🇸 10 USD <b>🇮🇶 16,667 IQD</b></div>
+          </div>
         </div>
       </div>
 
@@ -5395,63 +5371,17 @@ function safeWhatsAppHref(raw){const fallback='https://wa.me/9647762267959';try{
 function openSafeWhatsApp(raw){const href=safeWhatsAppHref(raw);const w=window.open(href,'_blank','noopener,noreferrer');if(w)w.opener=null;return !!w}
 async function openWA(){let raw=CFG.settings?.waUrl||'https://wa.me/9647762267959';try{const w=window.open('about:blank','_blank');if(w)w.opener=null;const r=await fetch('/api/settings',{credentials:'include',cache:'no-store'});const d=await r.json().catch(()=>({}));raw=d?.settings?.waUrl||raw;CFG.settings.waUrl=raw;const href=safeWhatsAppHref(raw);if(w)w.location.replace(href);else window.location.assign(href)}catch(_){openSafeWhatsApp(raw)}}
 
-// ── CURRENCY CONVERTER ────────────────────────────────────
-var CV_FROM = "IQD", CV_TO = "USD";
-function buildCvDD(menuId, codeId, flagId, stateKey) {
-  var menu = document.getElementById(menuId); if(!menu) return;
-  menu.replaceChildren();
-  var sw=mk("div"); sw.className="cdd-search-wrap";
-  var si=mk("input"); si.className="cdd-search-input"; si.placeholder="ابحث...";
-  si.addEventListener("input",function(){var q=si.value.toLowerCase();menu.querySelectorAll(".cdd-option").forEach(function(o){o.style.display=o.textContent.toLowerCase().includes(q)?"":"none";});});
-  sw.appendChild(si); menu.appendChild(sw);
-  CFG.curs.forEach(function(cur){
-    var sel=(stateKey==="from"?CV_FROM:CV_TO);
-    var opt=mk("div","cdd-option"+(cur.c===sel?" selected":""));
-    var flag=mk("span","",String(cur.f??""));flag.style.fontSize="16px";var code=mk("strong","",String(cur.c??""));code.style.margin="0 6px";var name=mk("span","",String(cur.n??""));name.style.cssText="color:var(--t2);font-size:11px";opt.append(flag,code,name);
-    opt.addEventListener("click",function(){
-      if(stateKey==="from"){CV_FROM=String(cur.c);document.getElementById(flagId).textContent=String(cur.f??"");document.getElementById(codeId).textContent=String(cur.c??"");}
-      else{CV_TO=String(cur.c);document.getElementById(flagId).textContent=String(cur.f??"");document.getElementById(codeId).textContent=String(cur.c??"");}
-      menu.querySelectorAll(".cdd-option").forEach(function(o){o.classList.remove("selected");}); opt.classList.add("selected");
-      closeAllCDD(); calcConvert();
-    });
-    menu.appendChild(opt);
-  });
-}
+// ── USD TO IQD FIXED-RATE CONVERTER (not tied to wallet/recharge configuration) ──
+const SADA_USD_IQD_RATE = 50000 / 30; // User's approximate list rounds 30 USD to 50,000 IQD.
 function calcConvert(){
-  var amt=parseFloat(document.getElementById("cv-amount")?document.getElementById("cv-amount").value:0)||0;
-  var from=CFG.curs.find(function(c){return c.c===CV_FROM;})||{r:1};
-  var to=CFG.curs.find(function(c){return c.c===CV_TO;})||{r:1};
-  var result=(amt*from.r)/to.r;
-  var res=document.getElementById("cv-result"); if(res)res.textContent=result.toLocaleString("ar-EG",{maximumFractionDigits:4})+" "+CV_TO;
-  var ri=document.getElementById("cv-rate-info"); if(ri)ri.textContent="1 "+CV_FROM+" = "+(from.r/to.r).toFixed(4)+" "+CV_TO;
+  var field=document.getElementById("cv-amount");
+  var amount=field?Number(field.value):0;
+  var result=document.getElementById("cv-result");
+  if(!Number.isFinite(amount)||amount<0){if(result)result.textContent="أدخل مبلغاً صحيحاً بالدولار";return;}
+  var rounded=Math.round(amount*SADA_USD_IQD_RATE);
+  if(result)result.textContent=rounded.toLocaleString("en-US")+" IQD 🇮🇶";
 }
-function swapConvert(){
-  var tmp=CV_FROM;CV_FROM=CV_TO;CV_TO=tmp;
-  var ff=CFG.curs.find(function(c){return c.c===CV_FROM;})||{f:"\uD83C\uDFF3\uFE0F"};
-  var tf=CFG.curs.find(function(c){return c.c===CV_TO;})||{f:"\uD83C\uDFF3\uFE0F"};
-  var a=document.getElementById("cv-from-flag");if(a)a.textContent=ff.f;
-  var b=document.getElementById("cv-from-code");if(b)b.textContent=CV_FROM;
-  var c2=document.getElementById("cv-to-flag");if(c2)c2.textContent=tf.f;
-  var d=document.getElementById("cv-to-code");if(d)d.textContent=CV_TO;
-  calcConvert();
-}
-function buildCvTable(){
-  var tbl=document.getElementById("cv-table");if(!tbl)return;tbl.innerHTML="";
-  CFG.curs.forEach(function(cur){
-    var row=mk("div");row.style.cssText="display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bd)";
-    var l=mk("div");l.style.cssText="display:flex;align-items:center;gap:8px";
-    var flag=mk("span","",String(cur.f??""));flag.style.fontSize="16px";var code=mk("span","",String(cur.c??""));code.style.cssText="font-weight:700;font-size:12px";var name=mk("span","",String(cur.n??""));name.style.cssText="font-size:10px;color:var(--t2)";l.append(flag,code,name);
-    var r=mk("div");r.style.cssText="font-weight:800;font-size:12px;color:var(--blue)";
-    r.textContent=(cur.r>=1?cur.r.toFixed(2):cur.r.toFixed(4))+" IQD";
-    row.appendChild(l);row.appendChild(r);tbl.appendChild(row);
-  });
-}
-function initConverter(){
-  buildCvDD("cv-from-menu","cv-from-code","cv-from-flag","from");
-  buildCvDD("cv-to-menu","cv-to-code","cv-to-flag","to");
-  calcConvert();
-  buildCvTable();
-}
+function initConverter(){calcConvert();}
 
 
 // ── NOTIFICATIONS ─────────────────────────────────────────
@@ -6141,7 +6071,7 @@ window.SadaIraqAPI = window.SadaIraqAPI || {version:'4.0',buildId:'SADA-4.0-R21.
 
 <style id="sadairaq-v3-overrides">
 /* صدى العراق — تحسينات الواجهة المطلوبة */
-#snav-converter, #pg-converter, #sb-cur-cdd { display:none !important; }
+#sb-cur-cdd { display:none !important; }
 .sadairaq-fixed-rate { margin:12px auto; padding:14px 16px; background:linear-gradient(135deg,rgba(48,221,199,.06),rgba(91,164,255,.06)); border:1px solid rgba(91,164,255,.18); border-radius:14px; }
 .sadairaq-fixed-rate strong { display:block; font-size:13px; color:var(--t0); margin-bottom:10px; }
 .rate-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
@@ -17332,7 +17262,7 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
  const fold=v=>clean(v).toLowerCase().normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/[ًٌٍَُِّْـ]/g,'').replace(/[\s._-]+/g,' ');
  const serviceList=()=>Array.isArray(window.ALL_SVCS_ARR)?window.ALL_SVCS_ARR:(window.ALL_CATS&&typeof window.ALL_CATS==='object'?Object.values(window.ALL_CATS).flat():[]);
  const canonicalOrderStatus=v=>{const raw=fold(v);if(!raw)return '';if(/partial|partially|جزئي|مكتمل جزئ/.test(raw))return 'partial';if(/refund|استرد|مسترد/.test(raw))return 'refunded';if(/cancel|canceled|cancelled|الغاء|ملغي|ملغى|ملغيه|ملغاه|الغيت/.test(raw))return 'cancelled';if(/fail|error|rejected|فشل|فاشل|خطا|مرفوض/.test(raw))return 'failed';if(/complete|completed|finished|done|مكتمل|اكتمال|تم التنفيذ|منجز/.test(raw))return 'completed';if(/process|progress|running|in progress|قيد التنفيذ|جاري التنفيذ|جار التنفيذ|تحت التنفيذ/.test(raw))return 'processing';if(/queue|pending|wait|hold|awaiting|waiting|انتظار|معلق|قيد الانتظار|بانتظار/.test(raw))return 'pending';if(/unknown|غير معروف|غير متاح/.test(raw))return 'unknown';return '';};
- const statusOf=o=>{if(o?.serviceKind==='manual_support')return 'pending';const providerRaw=[o?.providerStatus,o?.provider_status,o?.smmStatus].find(v=>v!==undefined&&v!==null&&String(v).trim()!=='');const providerStatus=canonicalOrderStatus(providerRaw);const saved=canonicalOrderStatus(o?.status||o?.orderStatus||o?.state||o?.statusText);const hasProvider=!!(o?.providerId&&(o?.providerOrderId||o?.smmpartyOrderId||o?.provider_order_id));const providerConfirmed=o?.providerStatusConfirmed===true;if(providerConfirmed){const confirmed=providerStatus||saved;if(confirmed&&confirmed!=='unknown')return confirmed;}if(hasProvider)return 'awaiting_provider';return saved||'unknown';};
+ const statusOf=o=>{if(o?.serviceKind==='manual_support')return 'pending';const providerRaw=[o?.providerStatus,o?.provider_status,o?.smmStatus].find(v=>v!==undefined&&v!==null&&String(v).trim()!=='');const providerStatus=canonicalOrderStatus(providerRaw);const saved=canonicalOrderStatus(o?.status||o?.orderStatus||o?.state||o?.statusText);const hasProvider=o?.providerBacked===true||!!(o?.providerId&&(o?.providerOrderId||o?.smmpartyOrderId||o?.provider_order_id));const providerConfirmed=o?.providerStatusConfirmed===true;if(providerConfirmed){const confirmed=providerStatus||saved;if(confirmed&&confirmed!=='unknown')return confirmed;}if(hasProvider)return 'awaiting_provider';return saved||'unknown';};
  const STATUS={completed:['مكتمل','completed','✓'],processing:['جارٍ التنفيذ','processing','⟳'],pending:['قيد الانتظار','pending','◷'],awaiting_provider:['بانتظار تأكيد المزود','awaiting_provider','…'],unknown:['حالة المزود غير متاحة','unknown','?'],failed:['فاشل','failed','×'],cancelled:['ملغي','cancelled','⊘'],refunded:['مسترد','refunded','↶'],partial:['مكتمل جزئياً','partial','◐']};
  const tone=status=>status==='completed'?'completed':status==='pending'||status==='awaiting_provider'?'pending':status==='processing'?'processing':status==='refunded'?'refunded':status==='partial'?'processing':status;
  const money=o=>{const raw=o.chargeUsd??o.totalUsd??o.amountUSD??o.amountUsd??(Number(o.total||o.price||0)/1250);const n=Number(raw);return '$'+(Number.isFinite(n)?n:0).toFixed(2)};
@@ -17463,7 +17393,7 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
  function scheduleProviderAutoRefresh1605(rows){
   const terminal=new Set(['completed','partial','cancelled','failed','refunded']);
   const active=(Array.isArray(rows)?rows:[]).some(o=>{
-   if(!o||!o.providerId||!(o.providerOrderId||o.smmpartyOrderId||o.provider_order_id))return false;
+   if(!o||!(o.providerBacked===true||o.providerId&& (o.providerOrderId||o.smmpartyOrderId||o.provider_order_id)))return false;
    const rawProvider=String(o.providerStatus||o.status||'pending').trim().toLowerCase().replace(/[\s_-]+/g,' ');
    const rawSite=String(o.status||'pending').trim().toLowerCase().replace(/[\s_-]+/g,' ');
    const providerCanonical=typeof canonicalOrderStatus==='function'?canonicalOrderStatus(rawProvider):rawProvider;
@@ -19325,7 +19255,7 @@ window.SADA1637_UI_FIXES={version:'1.6.87',openAsiaCell:openWizard,polishOrderFo
      rows=rows.filter(o=>{if(filter==='all')return true;const st=normStatus(o.status||o.providerStatus);if(filter==='pending')return st==='pending'||st==='unknown';if(filter==='processing')return st==='processing';return true});
      rows.sort((a,b)=>(Date.parse(b.createdAt||0)||0)-(Date.parse(a.createdAt||0)||0));list.replaceChildren();
      const stats=$('ord-stats');if(!rows.length){if(stats)stats.style.display='none';const empty=document.createElement('div');empty.className='empty';empty.textContent=filter==='all'?'لا توجد طلبات حتى الآن':'لا توجد طلبات بهذه الحالة';list.appendChild(empty);if(data.warning){const w=document.createElement('p');w.className='sada55-order-warning';w.textContent=data.warning;list.appendChild(w)}return}
-     const displayedStatus=o=>{const hasProvider=!!(o?.providerId&&(o?.providerOrderId||o?.smmpartyOrderId||o?.provider_order_id));if(hasProvider&&o.providerStatusConfirmed!==true)return 'awaiting_provider';return normStatus(o.providerStatusConfirmed===true?(o.providerStatus||o.status):(o.status||o.providerStatus));};
+     const displayedStatus=o=>{const hasProvider=o?.providerBacked===true||!!(o?.providerId&&(o?.providerOrderId||o?.smmpartyOrderId||o?.provider_order_id));if(hasProvider&&o.providerStatusConfirmed!==true)return 'awaiting_provider';return normStatus(o.providerStatusConfirmed===true?(o.providerStatus||o.status):(o.status||o.providerStatus));};
      const totalCount=rows.length,done=rows.filter(o=>displayedStatus(o)==='completed').length,spent=rows.reduce((n,o)=>n+priceUsd(o),0);if(stats){stats.style.display='grid';if($('os-tot'))$('os-tot').textContent=totalCount.toLocaleString('ar-IQ');if($('os-dn'))$('os-dn').textContent=done.toLocaleString('ar-IQ');if($('os-sp'))$('os-sp').textContent='$'+spent.toFixed(2)}
      for(const o of rows){
        const st=displayedStatus(o);const card=document.createElement('article');card.className='sada55-order-card';
@@ -20883,13 +20813,24 @@ function cleanCatalogBulkImportUI(){
    // Suppliers occasionally double-escape HTML; decode a bounded number of times before stripping tags.
    for(let i=0;i<3;i++){const next=decode(value);if(next===value)break;value=next;}
    value=value.replace(/<\s*(script|style)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,' ')
-     .replace(/<\s*br\s*\/?\s*>/gi,'\n').replace(/<\s*\/\s*(p|div|section|article|h[1-6]|tr|ul|ol|table)\s*>/gi,'\n')
-     .replace(/<\s*li\b[^>]*>/gi,'\n• ').replace(/<\s*\/li\s*>/gi,'\n')
-     .replace(/<\s*(p|div|section|article|h[1-6])\b[^>]*>/gi,'\n').replace(/<[^>]*>/g,' ')
-     .replace(/\r/g,'').replace(/[\t\f\v ]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{3,}/g,'\n\n').trim();
-   const paragraphs=value.split(/\n\s*\n|\n+/).map(part=>part.trim()).filter(Boolean);
+     .replace(/<\s*br\s*\/?\s*>/gi,'\n\n').replace(/<\s*\/\s*(p|div|section|article|h[1-6]|tr|ul|ol|table)\s*>/gi,'\n\n')
+     .replace(/<\s*li\b[^>]*>/gi,'• ').replace(/<\s*\/li\s*>/gi,'\n')
+     .replace(/<\s*(p|div|section|article|h[1-6]|ul|ol)\b[^>]*>/gi,'\n\n').replace(/<[^>]*>/g,' ')
+     .replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,'')
+     .replace(/\r/g,'').replace(/[\t\f\v \u00a0]+/g,' ').replace(/ *\n */g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+   const ornamentEdges=/^[\s*~_=|•·●○◉◎◦▪▫■□◆◇♦♢★☆✦✧✩✪✫✬✭✮✯✰❖─━═–—\-#]+|[\s*~_=|·●○◉◎◦▪▫■□◆◇♦♢★☆✦✧✩✪✫✬✭✮✯✰❖─━═–—\-#]+$/gu;
    const seen=new Set(),out=[];
-   for(const paragraph of paragraphs){
+   for(const block of value.split(/\n\s*\n+/)){
+     const lines=[];
+     for(let line of block.split('\n')){
+       line=line.trim();if(!line)continue;
+       const listItem=/^(?:•|▪|◦|[-*])\s+/.test(line);
+       line=line.replace(/^(?:\p{Extended_Pictographic}\uFE0F?\s*){2,}/u,'').replace(/(?:\s*\p{Extended_Pictographic}\uFE0F?){2,}$/u,'').replace(ornamentEdges,'').trim();
+       if(!/[\p{L}\p{N}]/u.test(line))continue;
+       line=line.replace(/^[•▪◦]\s*/,'').trim();if(!line)continue;
+       lines.push((listItem?'• ':'')+line);
+     }
+     const paragraph=lines.join('\n').trim();
      const key=paragraph.normalize('NFKC').toLocaleLowerCase().replace(/[\s\u200f\u200e]+/g,' ').trim();
      if(!key||seen.has(key))continue;seen.add(key);out.push(paragraph);
    }
@@ -21051,7 +20992,7 @@ window.showOrderDetail=function(order){
  const rawStatus=o.providerStatusConfirmed===true?(o.providerStatus||o.smmStatus||o.provider_status||o.status):(o.statusText||o.status||o.state||'pending');
  const normalizedStatus=typeof normalizeOrderStatusForDetail==='function'?normalizeOrderStatusForDetail(rawStatus):String(rawStatus||'').toLowerCase().replace(/[\s_-]+/g,' ');
  const statusMap={pending:'قيد الانتظار',processing:'قيد التنفيذ',completed:'مكتمل',partial:'مكتمل جزئياً',cancelled:'ملغي',failed:'تعذّر التنفيذ',refunded:'مسترد',delayed:'متأخر',unknown:'بانتظار تأكيد الحالة'};
- const waitingForProvider=!!(o.providerId&&(o.providerOrderId||o.smmpartyOrderId||o.provider_order_id))&&o.providerStatusConfirmed!==true;
+ const waitingForProvider=(o.providerBacked===true||!!(o.providerId&&(o.providerOrderId||o.smmpartyOrderId||o.provider_order_id)))&&o.providerStatusConfirmed!==true;
  const status=waitingForProvider?'بانتظار تأكيد المزود':(statusMap[normalizedStatus]||String(o.statusText||o.status||'قيد التحقق'));
  const tone=waitingForProvider?'waiting':(normalizedStatus==='completed'?'success':(['failed','cancelled'].includes(normalizedStatus)?'danger':'waiting'));
  const formatNumber=value=>Number(value).toLocaleString('ar-IQ',{maximumFractionDigits:2});
@@ -23478,8 +23419,8 @@ html body :not(i):not(.fas):not(.far):not(.fab):not(svg):not(path):not(.fa):not(
       // Merge only the provider being saved. The server retains the other SQLite rows;
       // resending every masked/locked row used to make one unreadable old key block new saves.
       const record={id,name:verified.name,url:verified.url,requestFormat:verified.requestFormat,hasKey:true};if(verified.key)record.key=verified.key;
-      const current=await providerRequest('/api/providers',{method:'GET'});const active=[...new Set([...(current.activeProviders||[]).map(String),id])];const saved=await providerRequest('/api/providers',{method:'POST',body:JSON.stringify({mode:'merge',providers:[record],activeProvider:id,activeProviders:active,restoreDeleted:true})});if(saved.ok!==true||saved.sqliteSynced!==true)throw new Error(saved.error||'لم يتم تأكيد حفظ اسم المزود والرابط والمفتاح داخل SQLite.');const readback=await providerRequest('/api/providers',{method:'GET'});const savedRow=readback.providers?.[id];if(!savedRow||savedRow.hasKey!==true||String(savedRow.url||'')!==String(verified.url||'')||!(readback.activeProviders||[]).map(String).includes(id))throw new Error('استجاب الحفظ، لكن فحص القراءة اللاحق لم يجد المزود والمفتاح ضمن المزودين النشطين؛ لم نعلن نجاح الربط.');
-      providerFormVerified=null;$('sada-r2189-provider-key').value='';const verifiedBalance=verified.diagnostics?.balance||{};const balanceSummary=verifiedBalance.ok?' الرصيد الأخير '+Number(verifiedBalance.balance).toFixed(4)+' '+String(verifiedBalance.currency||'USD')+'.':' لم يرجع المزود رصيداً في الفحص، لكن الاتصال والمفتاح تم التحقق منهما.';providerMessage('sada-r2189-provider-form-status','✅ تم حفظ وربط '+verified.name+' بنجاح في SQLite.'+balanceSummary+' يمكنك الآن إضافة خدماته.'+(saved.durableStorage?'':' تنبيه: التخزين مؤقت حتى ربط Railway Volume على /data.'),saved.durableStorage?'ok':'warn');
+      const current=await providerRequest('/api/providers',{method:'GET'});const active=[...new Set([...(current.activeProviders||[]).map(String),id])];const saved=await providerRequest('/api/providers',{method:'POST',body:JSON.stringify({mode:'merge',providers:[record],activeProvider:id,activeProviders:active,restoreDeleted:true})});if(saved.ok!==true||saved.sqliteSynced!==true)throw new Error(saved.error||'لم يتم تأكيد حفظ اسم المزود والرابط والمفتاح داخل SQLite.');const canonicalId=String(saved.providerIdMap?.[id]||saved.activeProvider||id);const readback=await providerRequest('/api/providers',{method:'GET'});const savedRow=readback.providers?.[canonicalId];if(!savedRow||savedRow.hasKey!==true||String(savedRow.url||'')!==String(verified.url||'')||!(readback.activeProviders||[]).map(String).includes(canonicalId))throw new Error('استجاب الحفظ، لكن فحص القراءة اللاحق لم يجد اتصال المزود ومفتاحه ضمن المزودين النشطين؛ لم نعلن نجاح الربط.');
+      providerFormVerified=null;$('sada-r2189-provider-key').value='';const verifiedBalance=verified.diagnostics?.balance||{};const balanceSummary=verifiedBalance.ok?' الرصيد الأخير '+Number(verifiedBalance.balance).toFixed(4)+' '+String(verifiedBalance.currency||'USD')+'.':' لم يرجع المزود رصيداً في الفحص، لكن الاتصال والمفتاح تم التحقق منهما.';const reused=saved.duplicatesReused?' الاتصال مطابق لاتصال محفوظ مسبقاً، لذلك أُعيد استخدامه ولم يُنشأ اتصال مكرر.':'';providerMessage('sada-r2189-provider-form-status','✅ تم حفظ وربط '+verified.name+' بنجاح في SQLite.'+reused+balanceSummary+' يمكنك الآن إضافة خدماته.'+(saved.durableStorage?'':' تنبيه: التخزين مؤقت حتى ربط Railway Volume على /data.'),saved.durableStorage?'ok':'warn');
       await loadProviderPanel();try{await window.loadSmmProviders?.();}catch(_){}
     }catch(e){providerMessage('sada-r2189-provider-form-status','فشل حفظ المزود: '+e.message,'error');}finally{button.disabled=false;button.textContent='حفظ المزود وربطه';}
   }
