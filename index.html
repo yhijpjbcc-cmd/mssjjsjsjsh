@@ -16905,19 +16905,22 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>{pinSupportAndFinance();refreshStats()},{once:true});else{pinSupportAndFinance();refreshStats()}
   setInterval(()=>{try{pinSupportAndFinance();refreshStats();if($('adm-panel')?.classList.contains('on')&&window.CU?.role==='admin')addUserFinanceButtons()}catch(_){}},60000);
   window.SADA_V1600_FINAL={version:'1.6.87',features:['server-only-order-submission','no-browser-wallet-debits','server-backed-wallet-adjustments','server-backed-user-balance-refresh','telegram-fallback-diagnostics','pinned-support-inbox','hosting-file-service-catalog']};
-  // Global Arabic/English switch. Only public UI/catalog text is translated; account data and messages stay untouched.
+  // Global Arabic/English switch. R25.7: the switch is INSTANT (served from a local + server cache), the rest of the
+  // text is filled in the background and committed batch by batch. It never waits for the network and never rolls back.
   let sadaLangOriginals=new WeakMap(),sadaLangProcessed=new WeakMap(),sadaAttrOriginals=new WeakMap(),sadaAttrProcessed=new WeakMap();
-  let sadaLang='ar',sadaLangApplying=false,sadaLangWarned=false,sadaLangObserver=null,sadaLangEpoch=0,sadaLangRescanPending=false,sadaLangRunPromise=null,sadaLangTransitionLock=false;
+  let sadaLang='ar',sadaLangWarned=false,sadaLangObserver=null,sadaLangEpoch=0,sadaLangRescanPending=false,sadaLangRunPromise=null,sadaLangTransitionLock=false,sadaLangFramePending=false,sadaLangLastRun=0,sadaLangUserTouched=false,sadaLangProviders={azure:false,google:false,mymemory:true};
+  let sadaLangRetryCount=0,sadaLangPersistTimer=0,sadaLangPrefetchTimer=0,sadaLangRetryTimer=0,sadaLangMemTimer=0,sadaLangActive=0,sadaLangQueue=[];
   const sadaLangRestorableNodes=[],sadaLangRestorableAttrs=[];
+  const sadaLangQueued=new Set(),sadaLangFailedAt=new Map();
+  const SADA_LANG_MEM_KEY='sada_lang_mem_v3',SADA_LANG_MEM_LIMIT=4000,sadaLangMem={ar:new Map(),en:new Map()};
   const sadaLangIsArabic=value=>/[\u0600-\u06FF]/.test(String(value||''));
   const sadaLangIsEnglish=value=>/[A-Za-z]/.test(String(value||''));
   const sadaLangSensitive='input:not([type=\"button\"]):not([type=\"submit\"]):not([type=\"reset\"]),textarea,script,style,noscript,code,pre,[contenteditable=\"true\"],[data-sada-no-translate],.tb-bal-badge,.sada-wallet-chip,.sada-user-name,.sada-username,.username,.user-name,.user-email,.sada-order-id,.sada-order-number,.sada-chat-message,.chat-message,.support-message,#sada-r2179-db-token';
-  function sadaLangTargetEligible(value,target){const text=String(value||'').trim();if(text.length<2||text.length>12000||/^\d+(?:[.,]\d+)?$/.test(text)||/^(?:https?:\/\/|www\.)/i.test(text)||/[\w.+-]+@[\w.-]+\.[A-Z]{2,}/i.test(text))return false;const ar=sadaLangIsArabic(text),en=sadaLangIsEnglish(text);return target==='ar'?en:ar;}
+  function sadaLangTargetEligible(value,target){const text=String(value||'').trim();if(text.length<2||text.length>12000||/^\d+(?:[.,]\d+)?$/.test(text)||/^(?:https?:\/\/|www\.)/i.test(text)||/[\w.+-]+@[\w.-]+\.[A-Z]{2,}/i.test(text))return false;const ar=sadaLangIsArabic(text),en=sadaLangIsEnglish(text);if(target==='en')return ar;if(!en)return false;const arabicLetters=(text.match(/[\u0600-\u06FF]/g)||[]).length,latinLetters=(text.match(/[A-Za-z]/g)||[]).length;return !(arabicLetters>latinLetters*1.15);}
   function sadaLangVisible(el,allowFormAttributes=false){if(!el||el.closest('[data-sada-private]'))return false;const sensitive=el.closest(sadaLangSensitive);if(sensitive&&!(allowFormAttributes&&sensitive===el&&el.matches('input,textarea')))return false;return true;}
   function sadaLangTextEligible(node,target){if(!node||node.nodeType!==Node.TEXT_NODE||!node.parentElement||!sadaLangVisible(node.parentElement))return false;return sadaLangTargetEligible(node.nodeValue,target);}
   function sadaLangSetButtons(){
     // The language controls keep their original markup, icon, position, colors, and enabled state.
-    // The transition lock in sadaLangChoose prevents overlapping changes without altering the buttons.
     for(const id of ['sada-global-language-toggle','sada-auth-language-toggle']){
       const button=$(id);if(!button)continue;
       const label=sadaLang==='ar'?'تغيير لغة الموقع إلى الإنجليزية':'Switch website language to Arabic';
@@ -16925,114 +16928,128 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
       button.title=label;
     }
   }
-  async function sadaLangRequest(items,target){
+  // ---- local translation memory (survives reloads; makes every repeat switch instant) ----
+  function sadaLangMemLoad(){try{const raw=JSON.parse(localStorage.getItem(SADA_LANG_MEM_KEY)||'{}');for(const target of ['ar','en'])for(const pair of (Array.isArray(raw[target])?raw[target]:[]))if(Array.isArray(pair)&&typeof pair[0]==='string'&&typeof pair[1]==='string'&&pair[1].trim())sadaLangMem[target].set(pair[0],pair[1]);}catch(_){}}
+  function sadaLangMemSave(){clearTimeout(sadaLangMemTimer);sadaLangMemTimer=setTimeout(()=>{try{const out={};for(const target of ['ar','en'])out[target]=[...sadaLangMem[target].entries()].slice(-SADA_LANG_MEM_LIMIT);localStorage.setItem(SADA_LANG_MEM_KEY,JSON.stringify(out));}catch(_){try{localStorage.removeItem(SADA_LANG_MEM_KEY);}catch(__){}}},1200);}
+  function sadaLangMemSet(target,source,translated){const map=sadaLangMem[target];map.delete(source);map.set(source,translated);if(map.size>SADA_LANG_MEM_LIMIT*1.25){let drop=map.size-SADA_LANG_MEM_LIMIT;for(const key of map.keys()){map.delete(key);if(--drop<=0)break;}}}
+  // ---- network: server cache first, providers only for what is missing ----
+  async function sadaLangRequest(items,target,cacheOnly){
     const chunkText=(value,limit=1400)=>{const source=String(value||''),chunks=[];let current='';for(const token of (source.match(/\S+\s*/gu)||[source])){if(current&&current.length+token.length>limit){chunks.push(current);current='';}if(token.length<=limit){current+=token;continue;}let part='';for(const character of Array.from(token)){if(part.length+character.length>limit){if(part)chunks.push(part);part=character;}else part+=character;}current+=part;}if(current)chunks.push(current);return chunks.length?chunks:[source];};
     const prepared=[];for(const item of items){const pieces=chunkText(item.text);for(let index=0;index<pieces.length;index++)prepared.push({id:String(item.id)+'__'+index,text:pieces[index],parentId:String(item.id),part:index,total:pieces.length});}
-    const preparedById=new Map(prepared.map(part=>[part.id,part]));const translatedById=new Map();let translatedCount=0,cacheHits=0,untranslatedCount=0,quotaLimited=false,availableProviders={azure:false,google:false,mymemory:true};const failed=new Set();
-    for(let offset=0;offset<prepared.length;offset+=80){const batch=prepared.slice(offset,offset+80);const response=await fetch('/api/translate/text',{method:'POST',credentials:'include',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetLanguage:target,items:batch.map(({id,text})=>({id,text}))})});const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||('HTTP '+response.status));if(data.availableProviders)availableProviders={...availableProviders,...data.availableProviders};for(const row of data.results||[]){const part=preparedById.get(String(row.id));if(!part)continue;const list=translatedById.get(part.parentId)||[];list[part.part]=String(row.translated||row.text||'');translatedById.set(part.parentId,list);if(!['translated','cached','already-target'].includes(String(row.status||'')))failed.add(part.parentId);if(row.status==='translated')translatedCount++;if(row.status==='cached')cacheHits++;if(['unavailable','quota-limited'].includes(String(row.status||'')))untranslatedCount++;}quotaLimited=quotaLimited||data.quotaLimited===true;}
+    const preparedById=new Map(prepared.map(part=>[part.id,part]));const translatedById=new Map();let availableProviders={azure:false,google:false,mymemory:true};const failed=new Set();
+    const groups=[];let group=[],chars=0;for(const part of prepared){if(group.length&&(group.length>=80||chars+part.text.length>20000)){groups.push(group);group=[];chars=0;}group.push(part);chars+=part.text.length;}if(group.length)groups.push(group);
+    for(const batch of groups){const response=await fetch('/api/translate/text',{method:'POST',credentials:'include',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({targetLanguage:target,cacheOnly:cacheOnly===true,items:batch.map(({id,text})=>({id,text}))})});const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.error||('HTTP '+response.status));if(data.availableProviders)availableProviders={...availableProviders,...data.availableProviders};for(const row of data.results||[]){const part=preparedById.get(String(row.id));if(!part)continue;const list=translatedById.get(part.parentId)||[];list[part.part]=String(row.translated||row.text||'');translatedById.set(part.parentId,list);if(!['translated','cached','already-target'].includes(String(row.status||'')))failed.add(part.parentId);}}
     const expectedParts=new Map(prepared.map(part=>[part.parentId,part.total]));
-    const results=items.map(item=>{const id=String(item.id),parts=translatedById.get(id)||[],expected=Number(expectedParts.get(id)||0),complete=expected>0&&parts.length===expected&&Array.from({length:expected},(_,index)=>parts[index]).every(value=>typeof value==='string'&&value.trim())&&!failed.has(id);return {id,text:String(item.text),translated:complete?parts.join(''):String(item.text),status:complete?'translated':'unavailable',cacheHit:false};});
-    return {ok:true,targetLanguage:target,provider:'server-configured',results,translatedCount,cacheHits,untranslatedCount,quotaLimited,availableProviders};
+    const results=items.map(item=>{const id=String(item.id),parts=translatedById.get(id)||[],expected=Number(expectedParts.get(id)||0),complete=expected>0&&parts.length===expected&&Array.from({length:expected},(_,index)=>parts[index]).every(value=>typeof value==='string'&&value.trim())&&!failed.has(id);return {id,text:String(item.text),translated:complete?parts.join(''):String(item.text),status:complete?'translated':'unavailable'};});
+    return {ok:true,targetLanguage:target,results,availableProviders};
   }
-  function sadaLangRestore(){for(const [node,original] of sadaLangRestorableNodes){if(!node?.isConnected)continue;const applied=sadaLangProcessed.get(node);if(applied&&node.nodeValue===applied.translated)node.nodeValue=original;}for(const [el,name,original] of sadaLangRestorableAttrs){if(!el?.isConnected)continue;const applied=sadaAttrProcessed.get(el)?.get(name);if(applied&&el.getAttribute(name)===applied.translated)el.setAttribute(name,original);}sadaLangOriginals=new WeakMap();sadaLangProcessed=new WeakMap();sadaAttrOriginals=new WeakMap();sadaAttrProcessed=new WeakMap();sadaLangRestorableNodes.length=0;sadaLangRestorableAttrs.length=0;}
-  async function sadaLangScanOnce(){
-    if(sadaLangApplying){sadaLangRescanPending=true;return;}
-    if(document.hidden){sadaLangRescanPending=true;return;}
-    sadaLangApplying=true;const target=sadaLang,epoch=sadaLangEpoch;let misses=0,availableTranslationProviders=null;
+  function sadaLangEnqueue(target,sources,cacheOnly){
+    const now=Date.now();let added=0;
+    for(const source of sources){
+      const key=target+'\n'+(cacheOnly?'c':'t')+'\n'+source;
+      if(sadaLangMem[target].has(source)||sadaLangQueued.has(key))continue;
+      const failedAt=sadaLangFailedAt.get(key)||0;if(failedAt&&now-failedAt<(cacheOnly?600000:45000))continue;
+      sadaLangQueued.add(key);sadaLangQueue.push({key,target,text:source,cacheOnly:cacheOnly===true});added++;
+    }
+    if(added)sadaLangPump();
+  }
+  function sadaLangPump(){
+    while(sadaLangActive<3&&sadaLangQueue.length){
+      const liveIndex=sadaLangQueue.findIndex(item=>!item.cacheOnly&&item.target===sadaLang),head=liveIndex>=0?sadaLangQueue[liveIndex]:sadaLangQueue[0];
+      const batch=[];let chars=0;for(const item of sadaLangQueue){if(item.target!==head.target||item.cacheOnly!==head.cacheOnly)continue;if(batch.length>=40||(batch.length&&chars+item.text.length>16000))break;batch.push(item);chars+=item.text.length;}
+      const chosen=new Set(batch);sadaLangQueue=sadaLangQueue.filter(item=>!chosen.has(item));
+      sadaLangActive++;sadaLangRunBatch(batch).catch(()=>{}).finally(()=>{sadaLangActive--;sadaLangPump();});
+    }
+  }
+  async function sadaLangRunBatch(batch){
+    const target=batch[0].target,cacheOnly=batch[0].cacheOnly;let failures=0,filled=0;
     try{
-      const jobs=[],byText=new Map();
-      const addTarget=(kind,targetNode,original,name)=>{
-        const source=String(original||'').trim();if(!source)return;
-        let job=byText.get(source);
-        if(!job){job={id:'g'+jobs.length,text:source,targets:[]};byText.set(source,job);jobs.push(job);}
-        job.targets.push({kind,target:targetNode,name,original});
-      };
-      const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;
-      while((node=walker.nextNode())){
-        if(!sadaLangTextEligible(node,target))continue;
-        let original=sadaLangOriginals.get(node),prior=sadaLangProcessed.get(node);
-        if(original===undefined||(prior&&node.nodeValue!==original&&node.nodeValue!==prior.translated)){
-          original=node.nodeValue;sadaLangOriginals.set(node,original);sadaLangRestorableNodes.push([node,original]);sadaLangProcessed.delete(node);prior=null;
-        }
-        if(prior?.target===target&&prior.original===original)continue;
-        addTarget('text',node,original,'');
-      }
-      const elements=document.body.querySelectorAll('[placeholder],[title],[aria-label],[alt],input[type=button][value],input[type=submit][value],input[type=reset][value]');
-      for(const el of elements){
-        if(!sadaLangVisible(el,true))continue;
-        for(const name of ['placeholder','title','aria-label','alt','value']){
-          if(name==='value'&&!el.matches('input[type=button],input[type=submit],input[type=reset]'))continue;
-          const current=el.getAttribute(name),originals=sadaAttrOriginals.get(el)||new Map(),processed=sadaAttrProcessed.get(el)||new Map(),prior=processed.get(name);
-          let original=originals.get(name);
-          if(!current||!sadaLangTargetEligible(current,target))continue;
-          if(original===undefined||(prior&&current!==original&&current!==prior.translated)){
-            original=current;originals.set(name,original);sadaLangRestorableAttrs.push([el,name,original]);processed.delete(name);
-          }
-          sadaAttrOriginals.set(el,originals);sadaAttrProcessed.set(el,processed);
-          if(prior?.target===target&&prior.original===original)continue;
-          addTarget('attr',el,original,name);
-        }
-      }
-      // Stage every translated text/attribute first. Commit the DOM only after all batches
-      // succeed, so the user never sees a half-Arabic / half-English screen during a switch.
-      const staged=[];
-      for(let offset=0;offset<jobs.length;offset+=80){
-        if(epoch!==sadaLangEpoch)break;
-        const batch=jobs.slice(offset,offset+80);
-        try{
-          const d=await sadaLangRequest(batch.map(job=>({id:job.id,text:job.text})),target);
-          availableTranslationProviders=d.availableProviders||availableTranslationProviders;
-          if(epoch!==sadaLangEpoch)break;
-          const map=new Map((d.results||[]).map(row=>[String(row.id),row]));
-          for(const job of batch){
-            const row=map.get(job.id);
-            if(!row||!['translated','cached','already-target'].includes(row.status)||!String(row.translated||'').trim()){misses++;continue;}
-            for(const item of job.targets){
-              const current=item.kind==='text'?item.target.nodeValue:item.target.getAttribute(item.name);
-              if(current!==item.original)continue;
-              const leading=String(item.original).match(/^\s*/)[0],trailing=String(item.original).match(/\s*$/)[0];
-              staged.push({item,translated:leading+String(row.translated).trim()+trailing});
-            }
-          }
-        }catch(error){misses+=batch.length;console.warn('[SADA_LANGUAGE_TRANSLATION_BATCH_FAILED]',String(error.message||error).slice(0,140));break;}
-      }
-      if(epoch!==sadaLangEpoch)return {ok:false,superseded:true,misses};
-      if(misses){
-        if(!sadaLangWarned&&epoch===sadaLangEpoch){sadaLangWarned=true;const primaryReady=availableTranslationProviders?.azure===true||availableTranslationProviders?.google===true;const message=primaryReady?'تعذر إكمال الترجمة من خدمة الترجمة المهيأة. بقي الموقع بلغته السابقة؛ افحص اتصال خدمة الترجمة وحصتها ثم أعد المحاولة.':'لم يكتمل تبديل اللغة: لم يُضبط مزود ترجمة رئيسي على الخادم، كما تعذر الاحتياطي المجاني. أضف SADA_GOOGLE_TRANSLATE_API_KEY أو SADA_AZURE_TRANSLATOR_KEY مع SADA_AZURE_TRANSLATOR_REGION في Railway ثم أعد المحاولة.';window.toast?.(message,'err');}
-        return {ok:false,misses};
-      }
-      for(const change of staged){
-        const {item,translated}=change;
-        if(!item.target?.isConnected)continue;
-        const current=item.kind==='text'?item.target.nodeValue:item.target.getAttribute(item.name);
-        if(current!==item.original)continue;
-        if(item.kind==='text'){
-          item.target.nodeValue=translated;sadaLangProcessed.set(item.target,{target,original:item.original,translated});
-        }else{
-          item.target.setAttribute(item.name,translated);let processed=sadaAttrProcessed.get(item.target);
-          if(!processed){processed=new Map();sadaAttrProcessed.set(item.target,processed);}
-          processed.set(item.name,{target,original:item.original,translated});
-        }
-      }
-      return {ok:true,translated:staged.length,misses:0};
-    }finally{sadaLangApplying=false;}
+      const data=await sadaLangRequest(batch.map((item,index)=>({id:'b'+index,text:item.text})),target,cacheOnly);
+      if(data.availableProviders)sadaLangProviders={...sadaLangProviders,...data.availableProviders};
+      const byId=new Map((data.results||[]).map(row=>[String(row.id),row]));
+      batch.forEach((item,index)=>{const row=byId.get('b'+index);if(row&&row.status==='translated'&&String(row.translated||'').trim()){sadaLangMemSet(target,item.text,String(row.translated).trim());filled++;}else{failures++;sadaLangFailedAt.set(item.key,Date.now());}});
+    }catch(error){failures+=batch.length;for(const item of batch)sadaLangFailedAt.set(item.key,Date.now());console.warn('[SADA_LANGUAGE_TRANSLATION_BATCH_FAILED]',String(error.message||error).slice(0,140));}
+    finally{for(const item of batch)sadaLangQueued.delete(item.key);}
+    if(filled){sadaLangMemSave();if(target===sadaLang)sadaLangScheduleRefresh();}
+    if(failures&&!cacheOnly&&target===sadaLang){sadaLangNotifyPartial();if(sadaLangRetryCount<4){sadaLangRetryCount++;clearTimeout(sadaLangRetryTimer);sadaLangRetryTimer=setTimeout(()=>sadaLangScheduleRefresh(),50000);}}
   }
-  function sadaLangScan(){
-    if(document.hidden){sadaLangRescanPending=true;return Promise.resolve(false);}
-    sadaLangRescanPending=true;
-    if(sadaLangRunPromise)return sadaLangRunPromise;
-    const run=(async()=>{
-      let passes=0,allOk=true;
-      while(sadaLangRescanPending&&passes<6){
-        sadaLangRescanPending=false;passes++;
-        const result=await sadaLangScanOnce();
-        if(result&&result.ok===false){allOk=false;break;}
+  function sadaLangNotifyPartial(){
+    if(sadaLangWarned)return;sadaLangWarned=true;
+    const admin=window.CU?.role==='admin',primaryReady=sadaLangProviders.azure===true||sadaLangProviders.google===true;
+    window.toast?.(admin&&!primaryReady?'بعض النصوص لم تُترجم بعد لأن مزود الترجمة المجاني محدود. أضف SADA_GOOGLE_TRANSLATE_API_KEY أو SADA_AZURE_TRANSLATOR_KEY في Railway لتحويل فوري كامل.':'جارٍ إكمال ترجمة باقي النصوص وستظهر تلقائياً.','inf');
+  }
+  // ---- DOM pass: commit everything already known immediately, report what is still missing ----
+  function sadaLangRestore(){for(const [node,original] of sadaLangRestorableNodes){if(!node?.isConnected)continue;const applied=sadaLangProcessed.get(node);if(applied&&node.nodeValue===applied.translated)node.nodeValue=original;}for(const [el,name,original] of sadaLangRestorableAttrs){if(!el?.isConnected)continue;const applied=sadaAttrProcessed.get(el)?.get(name);if(applied&&el.getAttribute(name)===applied.translated)el.setAttribute(name,original);}sadaLangOriginals=new WeakMap();sadaLangProcessed=new WeakMap();sadaAttrOriginals=new WeakMap();sadaAttrProcessed=new WeakMap();sadaLangRestorableNodes.length=0;sadaLangRestorableAttrs.length=0;}
+  function sadaLangCommit(entry,translated,target){
+    const leading=String(entry.original).match(/^\s*/)[0],trailing=String(entry.original).match(/\s*$/)[0],value=leading+String(translated).trim()+trailing;
+    if(entry.kind==='text'){const node=entry.target;if(!node?.isConnected||node.nodeValue!==entry.original)return false;node.nodeValue=value;sadaLangProcessed.set(node,{target,original:entry.original,translated:value});return true;}
+    const el=entry.target;if(!el?.isConnected||el.getAttribute(entry.name)!==entry.original)return false;el.setAttribute(entry.name,value);let processed=sadaAttrProcessed.get(el);if(!processed){processed=new Map();sadaAttrProcessed.set(el,processed);}processed.set(entry.name,{target,original:entry.original,translated:value});return true;
+  }
+  function sadaLangPass(target,options={}){
+    const dry=options.dryRun===true,entries=[];
+    const addEntry=(kind,targetNode,original,name)=>{const source=String(original||'').trim();if(!source)return;entries.push({kind,target:targetNode,name,original,source});};
+    const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;
+    while((node=walker.nextNode())){
+      if(!sadaLangTextEligible(node,target))continue;
+      let original=sadaLangOriginals.get(node),prior=sadaLangProcessed.get(node);
+      if(dry&&prior&&node.nodeValue===prior.translated)continue;
+      if(original===undefined||(prior&&node.nodeValue!==original&&node.nodeValue!==prior.translated)){
+        original=node.nodeValue;
+        if(!dry){sadaLangOriginals.set(node,original);sadaLangRestorableNodes.push([node,original]);sadaLangProcessed.delete(node);}
+        prior=null;
       }
-      if(sadaLangRescanPending&&allOk){setTimeout(()=>sadaLangScan().catch(()=>{}),80);}
-      return allOk;
-    })();
-    sadaLangRunPromise=run.finally(()=>{sadaLangRunPromise=null;});
-    return sadaLangRunPromise;
+      if(prior?.target===target&&prior.original===original)continue;
+      addEntry('text',node,original,'');
+    }
+    const elements=document.body.querySelectorAll('[placeholder],[title],[aria-label],[alt],input[type=button][value],input[type=submit][value],input[type=reset][value]');
+    for(const el of elements){
+      if(!sadaLangVisible(el,true))continue;
+      for(const name of ['placeholder','title','aria-label','alt','value']){
+        if(name==='value'&&!el.matches('input[type=button],input[type=submit],input[type=reset]'))continue;
+        const current=el.getAttribute(name),originals=sadaAttrOriginals.get(el)||new Map(),processed=sadaAttrProcessed.get(el)||new Map(),prior=processed.get(name);
+        let original=originals.get(name);
+        if(!current||!sadaLangTargetEligible(current,target))continue;
+        if(dry&&prior&&current===prior.translated)continue;
+        if(original===undefined||(prior&&current!==original&&current!==prior.translated)){
+          original=current;
+          if(!dry){originals.set(name,original);sadaLangRestorableAttrs.push([el,name,original]);processed.delete(name);}
+        }
+        if(!dry){sadaAttrOriginals.set(el,originals);sadaAttrProcessed.set(el,processed);}
+        if(prior?.target===target&&prior.original===original)continue;
+        addEntry('attr',el,original,name);
+      }
+    }
+    const misses=new Set();let committed=0;
+    for(const entry of entries){
+      const hit=sadaLangMem[target].get(entry.source);
+      if(!hit){misses.add(entry.source);continue;}
+      if(!dry&&sadaLangCommit(entry,hit,target))committed++;
+    }
+    return {committed,misses:[...misses],total:entries.length};
+  }
+  function sadaLangRefresh(){
+    if(document.hidden){sadaLangRescanPending=true;return {committed:0,misses:[],total:0};}
+    sadaLangRescanPending=false;sadaLangLastRun=Date.now();
+    const target=sadaLang,result=sadaLangPass(target);
+    if(result.misses.length)sadaLangEnqueue(target,result.misses,false);
+    return result;
+  }
+  function sadaLangScheduleRefresh(){
+    if(sadaLangFramePending)return;sadaLangFramePending=true;
+    const run=()=>{sadaLangFramePending=false;try{sadaLangRefresh();}catch(error){console.warn('[SADA_LANGUAGE_SCAN_FAILED]',String(error.message||error).slice(0,140));}};
+    const wait=Math.max(0,90-(Date.now()-sadaLangLastRun));
+    if(wait>0)setTimeout(run,wait);else if(typeof requestAnimationFrame==='function'&&!document.hidden)requestAnimationFrame(run);else setTimeout(run,0);
+  }
+  function sadaLangScan(){sadaLangScheduleRefresh();return Promise.resolve(true);}
+  // Quietly warm the OTHER language from the server cache, so the next tap on the button is instant.
+  function sadaLangPrefetch(){
+    if(document.hidden)return;const other=sadaLang==='ar'?'en':'ar';
+    const result=sadaLangPass(other,{dryRun:true});
+    if(result.misses.length)sadaLangEnqueue(other,result.misses.slice(0,600),true);
+  }
+  function sadaLangSchedulePrefetch(delay){
+    clearTimeout(sadaLangPrefetchTimer);
+    sadaLangPrefetchTimer=setTimeout(()=>{const run=()=>{try{sadaLangPrefetch();}catch(_){}};if(typeof requestIdleCallback==='function')requestIdleCallback(run,{timeout:4000});else run();},Math.max(200,Number(delay)||2000));
   }
   function sadaLangCaptureViewport(){
     const x=window.scrollX||0,y=window.scrollY||0,probeX=Math.max(1,Math.min(window.innerWidth-1,Math.round(window.innerWidth*.5))),probeY=Math.max(1,Math.min(window.innerHeight-1,Math.round(window.innerHeight*.22)));
@@ -17051,35 +17068,18 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
     // Preserve the original page direction. Only update the language metadata and translated text.
     document.documentElement.lang=language;document.documentElement.dataset.sadaLanguage=language;
   }
+  // Applies the language synchronously (same tick as the tap): restore originals, then commit every known translation.
   async function sadaLangApply(language,options={}){
-    if(sadaLangTransitionLock)return false;
-    const target=String(language)==='en'?'en':'ar',previous=sadaLang,epoch=++sadaLangEpoch,viewport=options.viewport||sadaLangCaptureViewport();
-    sadaLangTransitionLock=true;sadaLangSetButtons();
-    try{
-      if(sadaLangRunPromise)await sadaLangRunPromise.catch(()=>false);
-      if(epoch!==sadaLangEpoch)return false;
-      sadaLang=target;
-      sadaLangWarned=false;sadaLangRestore();
-      const complete=await sadaLangScan();
-      if(epoch!==sadaLangEpoch)return false;
-      if(!complete){
-        sadaLang=previous;
-        // No staged text was committed. Rebuild the prior locale from the saved originals.
-        const restored=await sadaLangScan().catch(()=>false);
-        sadaLangSetDocument(previous);
-        if(!restored)console.warn('[SADA_LANGUAGE_ROLLBACK_INCOMPLETE]');
-        return false;
-      }
-      sadaLang=target;sadaLangSetDocument(target);
-      try{localStorage.setItem('sada_ui_language',target);}catch(_){}
-      sadaLangRestoreViewport(viewport);
-      return true;
-    }catch(error){
-      sadaLang=previous;sadaLangSetDocument(previous);
-      console.warn('[SADA_LANGUAGE_APPLY_FAILED]',String(error.message||error).slice(0,140));
-      window.toast?.('تعذر إكمال تبديل اللغة. لم نغيّر لغة الصفحة.','err');
-      return false;
-    }finally{if(epoch===sadaLangEpoch){sadaLangTransitionLock=false;sadaLangSetButtons();}}
+    const target=String(language)==='en'?'en':'ar';
+    if(target===sadaLang&&options.force!==true){sadaLangRefresh();return true;}
+    const epoch=++sadaLangEpoch,viewport=options.viewport||sadaLangCaptureViewport();
+    sadaLang=target;sadaLangWarned=false;sadaLangRescanPending=false;sadaLangRetryCount=0;
+    sadaLangRestore();sadaLangSetDocument(target);
+    try{localStorage.setItem('sada_ui_language',target);}catch(_){}
+    sadaLangSetButtons();
+    try{sadaLangRefresh();}catch(error){console.warn('[SADA_LANGUAGE_APPLY_FAILED]',String(error.message||error).slice(0,140));}
+    if(epoch===sadaLangEpoch){sadaLangRestoreViewport(viewport);sadaLangSchedulePrefetch(2500);}
+    return true;
   }
   async function sadaLangPersist(language){
     const response=await fetch('/api/user/preferences/language',{method:'POST',credentials:'include',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({language})});
@@ -17088,26 +17088,21 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
     if(!response.ok||!data.ok||data.saved!==true||String(data.language||'')!==language)throw new Error(data.error||('HTTP '+response.status));
     return {guest:false,saved:true};
   }
+  // The account preference is saved in SQLite in the background; the screen never waits for it.
+  function sadaLangSchedulePersist(){
+    clearTimeout(sadaLangPersistTimer);
+    sadaLangPersistTimer=setTimeout(async()=>{
+      const language=sadaLang;
+      try{await sadaLangPersist(language);}
+      catch(error){console.warn('[SADA_LANGUAGE_PERSIST_FAILED]',String(error.message||error).slice(0,120));setTimeout(()=>{if(language===sadaLang)sadaLangPersist(language).catch(()=>{});},6000);}
+    },350);
+  }
   async function sadaLangChoose(language){
-    if(sadaLangTransitionLock)return false;
-    const target=String(language)==='en'?'en':'ar';if(target===sadaLang)return true;
-    sadaLangTransitionLock=true;sadaLangSetButtons();
-    try{
-      const persistence=await sadaLangPersist(target);
-      // Authenticated accounts must be saved in SQLite before the screen changes.
-      // Guests may select a temporary browser preference; it is migrated after login.
-      if(!persistence.guest&&!persistence.saved)throw new Error('لم يؤكد الخادم حفظ اللغة.');
-      sadaLangTransitionLock=false;sadaLangSetButtons();
-      const changed=await sadaLangApply(target);
-      if(!changed){
-        if(!persistence.guest){try{await sadaLangPersist(sadaLang)}catch(_){}}
-        return false;
-      }
-      return true;
-    }catch(error){
-      window.toast?.('لم يتم تغيير اللغة لأن حفظ الاختيار في قاعدة البيانات لم ينجح: '+String(error.message||error).slice(0,120),'err');
-      return false;
-    }finally{sadaLangTransitionLock=false;sadaLangSetButtons();}
+    const target=String(language)==='en'?'en':'ar';sadaLangUserTouched=true;
+    if(target===sadaLang){sadaLangSchedulePersist();return true;}
+    const applied=await sadaLangApply(target);
+    sadaLangSchedulePersist();
+    return applied;
   }
   async function sadaLangLoadPreference(){
     let fallback='ar',hasLocal=false;try{const local=localStorage.getItem('sada_ui_language');hasLocal=local==='ar'||local==='en';fallback=local==='en'?'en':'ar';}catch(_){}
@@ -17131,7 +17126,7 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
       try{
         const response=await fetch('/api/user/preferences/language',{method:'GET',credentials:'include',cache:'no-store',headers:{'Accept':'application/json'}}),data=await response.json().catch(()=>({}));
         if(!response.ok||!data.ok||!data.authenticated)return false;
-        if(data.saved&&['ar','en'].includes(String(data.language))){
+        if(data.saved&&['ar','en'].includes(String(data.language))&&!sadaLangUserTouched){
           sadaLangAccountOwner=accountKey;
           if(String(data.language)!==sadaLang)await sadaLangApply(String(data.language));
           else try{localStorage.setItem('sada_ui_language',sadaLang)}catch(_){}
@@ -17145,36 +17140,38 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
   }
   function sadaLangBind(){
     try{sadaLang=localStorage.getItem('sada_ui_language')==='en'?'en':'ar';}catch(_){sadaLang='ar';}
-    sadaLangSetDocument(sadaLang);
+    sadaLangMemLoad();sadaLangSetDocument(sadaLang);
     for(const id of ['sada-global-language-toggle','sada-auth-language-toggle']){
       const button=$(id);if(!button||button.dataset.sadaLanguageBound==='1')continue;
       button.dataset.sadaLanguageBound='1';
       button.addEventListener('click',()=>{sadaLangChoose(sadaLang==='ar'?'en':'ar').catch(()=>{});});
     }
     sadaLangSetButtons();
+    try{sadaLangRefresh();}catch(_){}
+    sadaLangSchedulePrefetch(1500);
     sadaLangLoadPreference().then(language=>{
-      if(language!==sadaLang||!sadaLangRunPromise)sadaLangApply(language).catch(()=>{});
-      else sadaLangScan().catch(()=>{});
-    }).catch(()=>sadaLangApply(sadaLang).catch(()=>{}));
+      if(!sadaLangUserTouched&&language!==sadaLang)sadaLangApply(language).catch(()=>{});
+      else if(sadaLangUserTouched)sadaLangSchedulePersist();
+    }).catch(()=>{});
     if(!sadaLangObserver&&document.body){
       sadaLangObserver=new MutationObserver(records=>{
         const relevant=records.some(record=>record.type==='childList'||record.type==='characterData'||(record.type==='attributes'&&['placeholder','title','aria-label','alt','value'].includes(record.attributeName)));
         if(!relevant)return;
-        if(sadaLangApplying){sadaLangRescanPending=true;return;}
+        sadaLangScheduleRefresh();sadaLangSchedulePrefetch(2500);
         clearTimeout(sadaLangBind._timer);
-        sadaLangBind._timer=setTimeout(()=>{sadaLangScan().catch(error=>console.warn('[SADA_LANGUAGE_SCAN_FAILED]',String(error.message||error).slice(0,140)));sadaLangEnsureAccountPreference().catch(()=>{});},160);
+        sadaLangBind._timer=setTimeout(()=>{sadaLangEnsureAccountPreference().catch(()=>{});},300);
       });
       sadaLangObserver.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['placeholder','title','aria-label','alt','value']});
-      document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(sadaLangRescanPending||sadaLang==='en')){sadaLangScan().catch(()=>{});}});
+      document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(sadaLangRescanPending||sadaLang==='en')){sadaLangScheduleRefresh();}});
     }
     const priorNav=window.nav;
     if(typeof priorNav==='function'&&!priorNav.__sadaLanguageWrapped){
-      const wrapped=function(){const out=priorNav.apply(this,arguments);setTimeout(()=>sadaLangScan().catch(()=>{}),100);return out;};
+      const wrapped=function(){const out=priorNav.apply(this,arguments);sadaLangScheduleRefresh();setTimeout(()=>sadaLangScheduleRefresh(),120);return out;};
       wrapped.__sadaLanguageWrapped=true;window.nav=wrapped;
     }
     const priorAdminNav=window.admNavTo;
     if(typeof priorAdminNav==='function'&&!priorAdminNav.__sadaLanguageWrapped){
-      const wrapped=function(){const out=priorAdminNav.apply(this,arguments);setTimeout(()=>sadaLangScan().catch(()=>{}),100);return out;};
+      const wrapped=function(){const out=priorAdminNav.apply(this,arguments);sadaLangScheduleRefresh();setTimeout(()=>sadaLangScheduleRefresh(),120);return out;};
       wrapped.__sadaLanguageWrapped=true;window.admNavTo=wrapped;
     }
     const priorLaunch=window.launchApp;
@@ -17182,7 +17179,7 @@ window.SADA_V1599_FIXES={version:'1.6.87',features:['telegram-stable-server-deri
       const wrapped=function(){const out=priorLaunch.apply(this,arguments);setTimeout(()=>sadaLangEnsureAccountPreference().catch(()=>{}),180);return out;};
       wrapped.__sadaLanguageAccountWrapped=true;window.launchApp=wrapped;
     }
-    window.SADA_LANGUAGE={get:()=>sadaLang,set:sadaLangChoose,scan:sadaLangScan,syncAccount:sadaLangEnsureAccountPreference,isBusy:()=>sadaLangTransitionLock,cache:'SQLite translations root',preference:'SQLite per-account userPreferences',provider:'Azure Translator / Google Cloud Translation / MyMemory fallback',dailyQuotaNote:'Translation cache and per-account language preference are stored in SQLite.'};
+    window.SADA_LANGUAGE={get:()=>sadaLang,set:sadaLangChoose,scan:sadaLangScan,syncAccount:sadaLangEnsureAccountPreference,isBusy:()=>sadaLangActive>0||sadaLangQueue.length>0,cache:'Browser memory + SQLite translations root',preference:'SQLite per-account userPreferences',provider:'Azure Translator / Google Cloud Translation / MyMemory fallback',dailyQuotaNote:'Instant switch from cache; missing strings are translated in the background and the whole catalog is pre-translated on the server.'};
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',sadaLangBind,{once:true});else sadaLangBind();
 })();</script>

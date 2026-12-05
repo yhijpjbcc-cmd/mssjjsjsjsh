@@ -9,6 +9,7 @@ const { mergeBackupPreservingExisting, buildCatalogSnapshotRestoreState, mergeDe
 const { createLocalRtdb } = require('./local-rtdb');
 const { makeZipArchive } = require('./database-backup');
 const { translateTextSegment } = require('./translation-providers');
+const { createCatalogTranslationPrewarm, collectCatalogStrings } = require('./catalog-translation-prewarm');
 const { createProviderServiceIdentityIndex } = require('./service-catalog-identity');
 const { restore: restoreDatabaseArchive, rollbackRestore: rollbackDatabaseRestore, finalizeRestore: finalizeDatabaseRestore, recoverInterruptedRestores } = require('./restore-database-backup');
 const { createTelegramBotPoller } = require('./telegram-bot-polling');
@@ -524,7 +525,7 @@ async function releaseAsiacellOperationLock(lock){
   if(!lock?.path||!lock.owner)return;
   try{await firebaseTransaction(lock.path,current=>current&&current.owner===lock.owner?{write:true,value:null,result:{released:true}}:{write:false,result:{released:false}},4000,4)}catch(_){/* The lease expires automatically; never retry a money-moving provider call here. */}
 }
-const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:180}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
+const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:900}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
 // SECURITY (1.6.29-p1): the left-most X-Forwarded-For value is chosen by the caller and let attackers reset every
 // rate limit (login, register, API) by changing it. Railway's proxy appends the real client IP on the right, so
 // use the TRUSTED_PROXY_HOPS-th value from the right (default 1). TRUSTED_PROXY_HOPS=0 restores the legacy behaviour.
@@ -714,10 +715,31 @@ function withCatalogMutationLock(fn){
 const CATALOG_SNAPSHOT_CACHE = new Map();
 const CATALOG_SNAPSHOT_IN_FLIGHT = new Map();
 let CATALOG_SNAPSHOT_EPOCH = 0;
+let CATALOG_TRANSLATION_PREWARM = null;
+function catalogTranslationPrewarm(){
+  if(!CATALOG_TRANSLATION_PREWARM){
+    CATALOG_TRANSLATION_PREWARM=createCatalogTranslationPrewarm({
+      readJSON,writeJSON,translateTextSegment,
+      collect:()=>{
+        const services={},meta={};
+        const rows={...catalogObject(readJSON('services.json',{})),...catalogObject(readAdminFreeServices()),...catalogObject(readAdminManualServices())};
+        for(const [key,row] of Object.entries(rows)){const projected=publicCatalogServiceRow(row,key);if(projected)services[key]=projected;}
+        const categories=catalogObject(readJSON('category_meta.json',{}));
+        for(const [key,row] of Object.entries(categories)){const projected=publicCategoryMetaRow(row,key);if(projected)meta[key]=projected;}
+        return collectCatalogStrings({services,categoryMeta:meta});
+      },
+      env:process.env,fetchImpl:fetch,now:nowISO
+    });
+  }
+  return CATALOG_TRANSLATION_PREWARM;
+}
 function invalidateCatalogSnapshotCache(){
   CATALOG_SNAPSHOT_EPOCH++;
   CATALOG_SNAPSHOT_CACHE.clear();
   CATALOG_SNAPSHOT_IN_FLIGHT.clear();
+  // Any catalog change (provider import, restore, rename) pre-translates new names/categories/descriptions
+  // in both languages in the background so the language switch stays instant.
+  if(process.env.NODE_ENV!=='test'){try{catalogTranslationPrewarm().schedule(8000);}catch(_){}}
 }
 function catalogPathSpec(rawPath){
   const parts=String(rawPath||'').split('/').filter(Boolean).map(x=>String(x));
@@ -8527,6 +8549,13 @@ async function routeAPI(req,res,urlObj){
       return json(res,503,{ok:false,authenticated:true,error:'تعذر تأكيد حفظ اللغة في قاعدة البيانات المركزية؛ لم نطبّق التغيير.'});
     }
   }
+  if(p==='/api/admin/translations/prewarm'&&(req.method==='GET'||req.method==='POST')){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const prewarm=catalogTranslationPrewarm();
+    if(req.method==='GET')return json(res,200,{ok:true,...prewarm.status()});
+    const result=await prewarm.run({force:true,limit:600});
+    return json(res,result.ok===false?503:200,{...result,status:prewarm.status()});
+  }
   if(p==='/api/translate/text'&&req.method==='POST'){
     const retryAfter=rateLimit(req,'translation');
     if(retryAfter)return json(res,429,{ok:false,code:'translation_rate_limited',error:'تم تجاوز عدد طلبات الترجمة المؤقت. انتظر قليلاً ثم أعد المحاولة.',retryAfterSeconds:retryAfter});
@@ -8552,7 +8581,7 @@ async function routeAPI(req,res,urlObj){
     for(let index=0;index<items.length;index++){
       const item=items[index],key=crypto.createHash('sha256').update(target+'\n'+item.text.normalize('NFKC')).digest('hex');
       const cached=cache[key];if(cached&&cached.source===item.text&&cached.target===target&&String(cached.translated||'').trim()){output[index]={id:item.id,text:item.text,translated:String(cached.translated),status:'cached',cacheHit:true};cacheHits++;continue;}
-      const detected=languageOf(item.text),hasMixedScripts=/[\u0600-\u06FF]/.test(item.text)&&/[A-Za-z]/.test(item.text);if(detected===target&&!hasMixedScripts){output[index]={id:item.id,text:item.text,translated:item.text,status:'already-target',cacheHit:false};continue;}
+      const detected=languageOf(item.text),hasMixedScripts=/[\u0600-\u06FF]/.test(item.text)&&/[A-Za-z]/.test(item.text);if(detected===target&&!hasMixedScripts){output[index]={id:item.id,text:item.text,translated:item.text,status:'already-target',cacheHit:false};continue;}if(body.cacheOnly===true){output[index]={id:item.id,text:item.text,translated:item.text,status:'miss',cacheHit:false};continue;}
       const sourceLang=hasMixedScripts?(target==='ar'?'en':'ar'):(detected&&detected!==target?detected:(target==='ar'?'en':'ar'));
       const prior=pendingByKey.get(key);
       if(prior&&prior.item.text===item.text&&prior.sourceLang===sourceLang){prior.indices.push(index);continue;}
@@ -8566,7 +8595,7 @@ async function routeAPI(req,res,urlObj){
     }};
     await Promise.all(Array.from({length:Math.min(4,pending.length)},()=>worker()));
     let cachePersisted=true;
-    if(changed){const keys=Object.keys(cache);if(keys.length>12000){for(const key of keys.slice(0,keys.length-12000))delete cache[key];}try{writeJSON('translations.json',cache);cachePersisted=true;}catch(error){cachePersisted=false;console.warn('[TRANSLATION_CACHE_WRITE_FAILED]',String(error.message||error).slice(0,140));}}
+    if(changed){const keys=Object.keys(cache);if(keys.length>40000){for(const key of keys.slice(0,keys.length-40000))delete cache[key];}try{writeJSON('translations.json',cache);cachePersisted=true;}catch(error){cachePersisted=false;console.warn('[TRANSLATION_CACHE_WRITE_FAILED]',String(error.message||error).slice(0,140));}}
     const safeResults=output.map((row,index)=>row||({id:items[index].id,text:items[index].text,translated:items[index].text,status:'unavailable',cacheHit:false}));
     const finalTranslatedCount=safeResults.filter(row=>row.status==='translated').length,finalCacheHits=safeResults.filter(row=>row.status==='cached').length,finalUntranslatedCount=safeResults.filter(row=>['unavailable','quota-limited'].includes(row.status)).length;
     return json(res,200,{ok:true,targetLanguage:target,provider:[...usedTranslationProviders].join('+')||'sqlite-cache',availableProviders:{azure:!!(process.env.SADA_AZURE_TRANSLATOR_KEY&&process.env.SADA_AZURE_TRANSLATOR_REGION),google:!!process.env.SADA_GOOGLE_TRANSLATE_API_KEY,mymemory:true},results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,cachePersisted,notice:untranslatedCount?'تعذر ترجمة بعض النصوص؛ لم يتم اعتماد تبديل جزئي للغة. تحقق من إعداد مزود ترجمة موثوق ثم أعد المحاولة.':''});
@@ -13744,6 +13773,8 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   Promise.allSettled([hydrateProviderRuntimeFromSQLite(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
     // The bundled Base44 dump was removed from this release. Only the explicitly configured SQLite is used.
     if(process.env.NODE_ENV!=='test'){
+      setTimeout(()=>{catalogTranslationPrewarm().run().catch(()=>{});},25_000).unref?.();
+      setInterval(()=>{catalogTranslationPrewarm().run().catch(()=>{});},15*60*1000).unref?.();
       setTimeout(()=>{runRecentOrderCacheSync().catch(()=>{});runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},2500).unref();
       setInterval(()=>{runRecentOrderCacheSync().catch(()=>{});},RECENT_ORDER_CACHE_SYNC_INTERVAL_MS).unref();
       setInterval(()=>{runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},60*1000).unref();
