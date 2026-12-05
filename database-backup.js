@@ -111,9 +111,9 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
     encrypted: false,
     database: databaseStatus || {},
     summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
-    contents: ['database/sadairaq.sqlite', 'data/*', ...(providerCredentials ? ['secrets/provider-credentials.json (plaintext API credentials)'] : [])],
-    providerCredentials: providerCredentials ? { included: true, format: String(providerCredentials.format || 'sada-provider-credentials-v1'), count: Array.isArray(providerCredentials.providers) ? providerCredentials.providers.length : 0, storage: 'plaintext-inside-unencrypted-zip' } : { included: false },
-    securityWarning: providerCredentials ? 'This ZIP contains provider API credentials in plaintext. Anyone who obtains the file may use those provider accounts. Store it privately and never publish or forward it.' : 'No provider credential sidecar is included.',
+    contents: ['database/sadairaq.sqlite', 'data/*', ...(providerCredentials ? ['secrets/provider-credentials.json (plaintext API credentials and/or encrypted credential envelopes)'] : [])],
+    providerCredentials: providerCredentials ? { included: true, format: String(providerCredentials.format || 'sada-provider-credentials-v1'), count: Array.isArray(providerCredentials.providers) ? providerCredentials.providers.length : 0, storage: 'plaintext-keys-plus-preserved-encrypted-envelopes-inside-unencrypted-zip', summary: providerCredentials.summary || {} } : { included: false },
+    securityWarning: providerCredentials ? 'This ZIP may contain provider API credentials in plaintext as well as encrypted credential envelopes. Anyone who obtains plaintext keys may use those provider accounts. Store it privately and never publish or forward it.' : 'No provider credential sidecar is included.',
     excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
@@ -125,7 +125,7 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
     ...collectDataFiles(dataDir, { singleSourceCatalog })
   ];
   const zip = zipBuffer(entries);
-  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false, providerCredentialsIncluded: !!providerCredentials, providerCredentialCount: Array.isArray(providerCredentials?.providers) ? providerCredentials.providers.length : 0 };
+  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false, providerCredentialsIncluded: !!providerCredentials, providerCredentialCount: Array.isArray(providerCredentials?.providers) ? providerCredentials.providers.length : 0, providerCredentialSummary: providerCredentials?.summary || {} };
 }
 
 function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, backupKey, singleSourceCatalog = false }) {

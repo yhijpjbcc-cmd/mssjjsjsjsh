@@ -345,7 +345,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2734,8 +2734,26 @@ function providerStore(){
     }
     const incomingKey=providerCredentialValue(source);
     const previousKey=providerCredentialValue(prev);
+    const preservedEnvelope=String(source.keyEncrypted||source.encryptedKey||prev.keyEncrypted||prev.encryptedKey||'').trim();
     merged.key=incomingKey||previousKey||'';
-    delete merged.keyEncrypted; delete merged.encryptedKey; delete merged.apiKey;
+    delete merged.encryptedKey;
+    delete merged.apiKey;
+    if(merged.key){
+      // A readable key is re-encrypted by providerStorageSnapshot on the next write.
+      delete merged.keyEncrypted;
+      merged.hasKey=true;
+      merged.credentialState='available';
+    }else if(preservedEnvelope){
+      // Never discard an opaque AES-GCM envelope just because this deployment
+      // does not currently have the key needed to decrypt it.
+      merged.keyEncrypted=preservedEnvelope;
+      merged.hasKey=true;
+      merged.credentialState='encrypted-locked';
+    }else{
+      delete merged.keyEncrypted;
+      merged.hasKey=false;
+      if(merged.credentialState!=='missing')merged.credentialState='missing';
+    }
     merged.requestFormat=normalizeProviderRequestFormatSetting(merged.requestFormat);
     providers[id]={...merged,id:String(merged.id||id)};
   };
@@ -8374,14 +8392,19 @@ function buildDatabaseBackupSummary(){
 function buildProviderCredentialsBackup(){
   const store=providerStore()||{providers:{}};
   const providers=[];
+  let plaintextRestorable=0,encryptedPreserved=0,missingCredentials=0;
   for(const [id,record] of Object.entries(store.providers||{})){
     if(!record||typeof record!=='object')continue;
     const key=providerCredentialValue(record);
-    const expectedSecret=record.hasKey===true||!!String(record.keyEncrypted||record.encryptedKey||'').trim()||!!usableProviderKey(record.key||record.apiKey);
-    if(expectedSecret&&!key)throw new Error('تعذر فك مفتاح المزود «'+String(record.name||id).slice(0,80)+'»؛ لم ننشئ نسخة ناقصة. استعد مفتاح SADA_ENCRYPTION_KEY الأصلي أو أعد إدخال مفتاح المزود ثم أنشئ النسخة.');
-    providers.push({id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!key,source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')});
+    const envelope=String(record.keyEncrypted||record.encryptedKey||'').trim();
+    const lockedEnvelope=!key?envelope:'';
+    const credentialState=key?'plaintext-restorable':(lockedEnvelope?'encrypted-envelope-preserved':'missing');
+    if(key)plaintextRestorable++;else if(lockedEnvelope)encryptedPreserved++;else missingCredentials++;
+    const row={id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!(key||lockedEnvelope),credentialState,source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')};
+    if(lockedEnvelope)row.keyEncrypted=lockedEnvelope;
+    providers.push(row);
   }
-  return {format:'sada-provider-credentials-v1',createdAt:nowISO(),activeProvider:String(store.activeProvider||''),activeProviders:Array.isArray(store.activeProviders)?store.activeProviders.map(String):[],deletedProviderIds:Array.isArray(store.deletedProviderIds)?store.deletedProviderIds.map(String):[...(store.deletedProviderIds||[])],providers};
+  return {format:'sada-provider-credentials-v2',createdAt:nowISO(),activeProvider:String(store.activeProvider||''),activeProviders:Array.isArray(store.activeProviders)?store.activeProviders.map(String):[],deletedProviderIds:Array.isArray(store.deletedProviderIds)?store.deletedProviderIds.map(String):[...(store.deletedProviderIds||[])],summary:{plaintextRestorable,encryptedPreserved,missingCredentials},providers};
 }
 
 async function createDatabaseBackupAndSend(meta={}){
@@ -8409,7 +8432,8 @@ async function createDatabaseBackupAndSend(meta={}){
       'الأرصدة '+fmt(databaseSummary.walletBalanceIQD)+' د.ع | النقاط المجانية '+fmt(databaseSummary.freePoints)+' | التحويلات '+fmt(databaseSummary.transfers)+'\n'+
       'الإشعارات '+fmt(databaseSummary.notifications)+' | الخدمات المعتمدة '+fmt(databaseSummary.services)+' | خدمات المزودين '+fmt(databaseSummary.providerServices)+'\n'+
       'الأقسام '+fmt(databaseSummary.categories)+' | المزودون '+fmt(databaseSummary.providers)+' (نشط '+fmt(databaseSummary.activeProviders)+') | سجل الحركات '+fmt(databaseSummary.transactions)+'\n'+
-      'الملف ZIP غير مشفر ويحتوي مفاتيح API للمزودين كنص واضح داخل secrets/provider-credentials.json لسهولة الاستعادة. احفظه في محادثة خاصة جداً ولا تشاركه أو تنشره؛ من يحصل عليه يستطيع استخدام مفاتيح المزودين.').slice(0,1000);
+      'حالة مفاتيح المزودين: '+fmt(providerCredentials.summary?.plaintextRestorable)+' قابلة للاستعادة كنص | '+fmt(providerCredentials.summary?.encryptedPreserved)+' أغلفة مشفرة محفوظة | '+fmt(providerCredentials.summary?.missingCredentials)+' بلا مفتاح.\n'+
+      'الملف ZIP غير مشفر؛ مفاتيح API التي أمكن فكها موجودة كنص واضح، أما الأغلفة المقفلة فمحفوظة مشفرة وتحتاج مفتاح التشفير الأصلي أو إعادة إدخال API. احفظ الملف في محادثة خاصة جداً ولا تنشره.').slice(0,1000);
     fd.append('caption',caption);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
     let response;
@@ -8796,9 +8820,9 @@ async function routeAPI(req,res,urlObj){
         if(restoredBot.token)startDatabaseBotPolling();
         LOCAL_DATABASE_RECOVERY_MODE=false;
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
-        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),providerCredentialsEncryptedPreserved:Number(restored.providerCredentialsEncryptedPreserved||0),providerCredentialsMissing:Number(restored.providerCredentialsMissing||0),usableProvidersAfterRestore:restoredUsableProviders,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
         if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
-        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),providerCredentialsEncryptedPreserved:Number(restored.providerCredentialsEncryptedPreserved||0),providerCredentialsMissing:Number(restored.providerCredentialsMissing||0),usableProvidersAfterRestore:restoredUsableProviders,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(Number(restored.providerCredentialsEncryptedPreserved||0)?'تم الحفاظ على '+Number(restored.providerCredentialsEncryptedPreserved||0)+' غلاف تشفير لمفاتيح مزودين؛ إذا لم يقبل الخادم مفتاح التشفير الحالي فسيطلب إعادة إدخال مفتاح المزود. ':'')+(Number(restored.providerCredentialsMissing||0)?'هناك '+Number(restored.providerCredentialsMissing||0)+' مزود بلا مفتاح قابل للاستعادة ويحتاج إدخال المفتاح من لوحة ربط المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         let fullRollbackSucceeded=false;
@@ -12905,7 +12929,7 @@ async function routeAPI(req,res,urlObj){
       await ensureProviderRuntimeHydrated();
       store=providerStore();
       const safe={};
-      for(const [id,v] of Object.entries(store.providers||{})) safe[id]={id,name:v.name||id,url:v.url||'',hasUrl:!!String(v.url||'').trim(),hasKey:!!providerCredentialValue(v),requestFormat:normalizeProviderRequestFormatSetting(v.requestFormat),active:(store.activeProviders||[]).includes(id)};
+      for(const [id,v] of Object.entries(store.providers||{})){const hasKey=!!providerCredentialValue(v),hasEncryptedCredential=!!String(v.keyEncrypted||v.encryptedKey||'').trim();safe[id]={id,name:v.name||id,url:v.url||'',hasUrl:!!String(v.url||'').trim(),hasKey,hasEncryptedCredential,credentialState:hasKey?'available':(hasEncryptedCredential?'encrypted-locked':'missing'),requestFormat:normalizeProviderRequestFormatSetting(v.requestFormat),active:(store.activeProviders||[]).includes(id)};}
       return json(res,200,{activeProvider:store.activeProvider||'',activeProviders:store.activeProviders||[],providers:safe,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':DATA_STORAGE_MODE,durableStorage:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,source:LOCAL_DATABASE_PRIMARY?'sqlite':'provider-store'});
     }
     const b=await bodyJSON(req); const list=Array.isArray(b.providers)?b.providers:[];

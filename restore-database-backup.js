@@ -192,9 +192,11 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
   let payload;
   try { payload = JSON.parse(Buffer.from(sidecarBytes).toString('utf8')); }
   catch { throw new Error('ملف مفاتيح المزودين داخل النسخة غير صالح JSON.'); }
-  if (!payload || payload.format !== 'sada-provider-credentials-v1' || !Array.isArray(payload.providers) || payload.providers.length > 500) {
+  const supportedFormats = new Set(['sada-provider-credentials-v1', 'sada-provider-credentials-v2']);
+  if (!payload || !supportedFormats.has(String(payload.format || '')) || !Array.isArray(payload.providers) || payload.providers.length > 500) {
     throw new Error('صيغة ملف مفاتيح المزودين غير مدعومة أو عدد المزودين غير صالح.');
   }
+  const isV2 = payload.format === 'sada-provider-credentials-v2';
   const providerIdIsSafe = value => /^[A-Za-z0-9_-]{1,96}$/.test(String(value || ''));
   const deletedProviderIds = Array.isArray(payload.deletedProviderIds) ? [...new Set(payload.deletedProviderIds.map(String))] : [];
   if (deletedProviderIds.some(id => !providerIdIsSafe(id))) throw new Error('قائمة المزودين المحذوفين تحتوي معرّفاً غير صالح.');
@@ -207,41 +209,59 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
     const name = String(raw.name || id).trim().slice(0, 160);
     const url = String(raw.url || '').trim().slice(0, 2048);
     const key = String(raw.key || '').trim();
+    const keyEncrypted = String(raw.keyEncrypted || raw.encryptedKey || '').trim();
     if (!providerIdIsSafe(id) || seen.has(id)) throw new Error('معرّف مزود مكرر أو غير صالح داخل ملف المفاتيح.');
-    if (raw.hasKey === true && !key) throw new Error('النسخة تعلن وجود مفتاح للمزود '+id+' لكن المفتاح غير موجود؛ أوقفنا الاستعادة دون إخفاء النقص.');
+    if (raw.hasKey === true && !key && !keyEncrypted && !isV2) throw new Error('النسخة تعلن وجود مفتاح للمزود '+id+' لكن المفتاح غير موجود؛ أوقفنا الاستعادة دون إخفاء النقص.');
     if (key.length > 4096) throw new Error('مفتاح المزود '+id+' يتجاوز الحجم المسموح.');
+    if (keyEncrypted && (keyEncrypted.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(keyEncrypted))) throw new Error('الغلاف المشفر لمفتاح المزود '+id+' غير صالح.');
     if (url) {
       let parsed; try { parsed = new URL(url); } catch { throw new Error('رابط API للمزود '+id+' غير صالح في النسخة.'); }
       if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('رابط API للمزود '+id+' غير مسموح.');
     }
     seen.add(id);
-    normalizedProviders.push({ id, name, url, key, hasKey: !!key, requestFormat: ['json','form','auto'].includes(String(raw.requestFormat||'').toLowerCase()) ? String(raw.requestFormat).toLowerCase() : 'auto', source: String(raw.source||'backup').slice(0,40), updatedAt: String(raw.updatedAt||'') });
+    normalizedProviders.push({ id, name, url, key, keyEncrypted, hasKey: !!(key || keyEncrypted), credentialState: key ? 'plaintext-restorable' : (keyEncrypted ? 'encrypted-envelope-preserved' : 'missing'), requestFormat: ['json','form','auto'].includes(String(raw.requestFormat||'').toLowerCase()) ? String(raw.requestFormat).toLowerCase() : 'auto', source: String(raw.source||'backup').slice(0,40), updatedAt: String(raw.updatedAt||'') });
   }
   const { createLocalRtdb } = require('./local-rtdb');
   const db = createLocalRtdb({ filename: databasePath });
-  let restored = 0;
+  let restored = 0, encryptedPreserved = 0, missingCredentials = 0;
   try {
     const prior = db.get('providers/runtime');
     const runtime = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {};
     const providers = runtime.providers && typeof runtime.providers === 'object' && !Array.isArray(runtime.providers) ? { ...runtime.providers } : {};
     for (const provider of normalizedProviders) {
       const previous = providers[provider.id] && typeof providers[provider.id] === 'object' ? providers[provider.id] : {};
-      const merged = { ...previous, id: provider.id, name: provider.name || previous.name || provider.id, url: provider.url || previous.url || '', requestFormat: provider.requestFormat, source: provider.source || previous.source || 'backup', restoredFromPlainBackup: true, hasKey: provider.hasKey };
+      const merged = { ...previous, id: provider.id, name: provider.name || previous.name || provider.id, url: provider.url || previous.url || '', requestFormat: provider.requestFormat, source: provider.source || previous.source || 'backup', hasKey: provider.hasKey, credentialState: provider.credentialState };
       if (provider.key) {
         merged.key = provider.key;
         delete merged.keyEncrypted;
         delete merged.encryptedKey;
         delete merged.apiKey;
+        merged.restoredFromPlainBackup = true;
+        restored++;
+      } else if (provider.keyEncrypted) {
+        // Preserve an encrypted envelope byte-for-byte when the archive host no longer
+        // has the original encryption key. The admin can re-enter the provider key later.
+        delete merged.key;
+        delete merged.apiKey;
+        delete merged.encryptedKey;
+        merged.keyEncrypted = provider.keyEncrypted;
+        merged.hasKey = true;
+        merged.credentialState = 'encrypted-envelope-preserved';
+        merged.restoredFromPlainBackup = false;
+        encryptedPreserved++;
       } else {
         delete merged.key;
-        // Keep any previously encrypted envelope only when this sidecar has no key.
-        if (!merged.keyEncrypted && previous.encryptedKey) merged.keyEncrypted = previous.encryptedKey;
+        delete merged.apiKey;
+        delete merged.encryptedKey;
+        if (!merged.keyEncrypted) merged.hasKey = false;
+        merged.credentialState = merged.keyEncrypted ? 'encrypted-envelope-preserved' : 'missing';
+        if (merged.keyEncrypted) encryptedPreserved++;
+        else missingCredentials++;
       }
       providers[provider.id] = merged;
-      if (provider.key) restored++;
     }
     const activeCandidate = Array.isArray(payload.activeProviders) ? payload.activeProviders.map(String) : [];
-    const activeProviders = activeCandidate.filter(id => providers[id] && providers[id].url && providers[id].key && !deleted.has(id));
+    const activeProviders = activeCandidate.filter(id => providers[id] && providers[id].url && (providers[id].key || providers[id].keyEncrypted) && !deleted.has(id));
     const requestedActive = String(payload.activeProvider || '').trim();
     const activeProvider = activeProviders.includes(requestedActive) ? requestedActive : (activeProviders[0] || '');
     const next = {
@@ -250,14 +270,13 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
       activeProviders,
       providers,
       deletedProviderIds,
-      storedSecretFormat: 'plaintext-provider-backup-restore-pending-rewrap',
+      storedSecretFormat: 'provider-credential-sidecar-v2',
       providerCredentialsRestoredAt: new Date().toISOString()
     };
     db.set('providers/runtime', next);
-    // This staged DB is copied as a single file; checkpoint all sidecar writes into the main DB file.
     db._db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   } finally { db.close(); }
-  return { restored, providerCount: normalizedProviders.length };
+  return { restored, encryptedPreserved, missingCredentials, providerCount: normalizedProviders.length };
 }
 
 function restore({ archivePath, dataDir, backupKey, replace = false }) {
@@ -285,7 +304,7 @@ function restore({ archivePath, dataDir, backupKey, replace = false }) {
     const stagedDb = path.join(staging, 'sadairaq.sqlite');
     fs.writeFileSync(stagedDb, database, { mode: 0o600, flag: 'wx' });
     const providerSidecar = entries.get('secrets/provider-credentials.json');
-    const providerRestore = providerSidecar ? applyProviderCredentialSidecar(stagedDb, providerSidecar) : { restored: 0, providerCount: 0 };
+    const providerRestore = providerSidecar ? applyProviderCredentialSidecar(stagedDb, providerSidecar) : { restored: 0, encryptedPreserved: 0, missingCredentials: 0, providerCount: 0 };
     const check = new DatabaseSync(stagedDb, { readOnly: true });
     try {
       const integrity = check.prepare('PRAGMA integrity_check').get();
@@ -362,7 +381,7 @@ function restore({ archivePath, dataDir, backupKey, replace = false }) {
       }
       throw applyError;
     }
-    return { ok: true, buildId: manifest.buildId, createdAt: manifest.createdAt, databasePath: dbTarget, restoredFiles, skippedFiles, skippedSensitiveFiles: (entries.skippedSensitiveFiles || []).slice(), providerCredentialsIncluded: !!providerSidecar, providerCredentialsRestored: Number(providerRestore.restored || 0), restoredProviderCount: Number(providerRestore.providerCount || 0), replace, rollbackToken: rollbackToken || null };
+    return { ok: true, buildId: manifest.buildId, createdAt: manifest.createdAt, databasePath: dbTarget, restoredFiles, skippedFiles, skippedSensitiveFiles: (entries.skippedSensitiveFiles || []).slice(), providerCredentialsIncluded: !!providerSidecar, providerCredentialsRestored: Number(providerRestore.restored || 0), providerCredentialsEncryptedPreserved: Number(providerRestore.encryptedPreserved || 0), providerCredentialsMissing: Number(providerRestore.missingCredentials || 0), restoredProviderCount: Number(providerRestore.providerCount || 0), replace, rollbackToken: rollbackToken || null };
   } finally { try { fs.rmSync(staging, { recursive: true, force: true }); } catch {} }
 }
 if (require.main === module) {
