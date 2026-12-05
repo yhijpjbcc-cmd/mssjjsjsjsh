@@ -110,7 +110,7 @@ function createTelegramBotPoller(options = {}) {
       return { handled: true, kind: 'link-rejected' };
     }
 
-    const confirmation = await sendPrivate(chat.id, '✅ تم ربط بوت النسخ الاحتياطي الخاص بصدى العراق بنجاح. سيستخدم هذا الحساب هذه المحادثة الخاصة لإرسال ملفات ZIP عادية غير مشفّرة خارجياً. تحتوي الملفات بيانات حساسة؛ لا تشاركها ولا تنشر رابطها.', tokenOverride);
+    const confirmation = await sendPrivate(chat.id, '✅ تم ربط بوت النسخ الاحتياطي الخاص بصدى العراق بنجاح. سيستخدم هذا الحساب هذه المحادثة لإرسال النسخ الاحتياطية المشفّرة.', tokenOverride);
     if (confirmation.ok) {
       await markConfirmation({ chatId: String(chat.id), messageId: confirmation.result?.message_id || null });
     }

@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 
 const CRC_TABLE = (() => {
@@ -57,15 +58,20 @@ function zipBuffer(entries) {
   eocd.writeUInt32LE(centralDirectory.length, 12); eocd.writeUInt32LE(offset, 16); eocd.writeUInt16LE(0, 20);
   return Buffer.concat([...localParts, centralDirectory, eocd]);
 }
-function encryptBackup(){
-  throw new Error('التشفير معطّل نهائياً في هذا الإصدار. استخدم makeZipArchive لإنشاء ZIP عادي غير مشفّر.');
+function encryptBackup(zip, secret) {
+  const password = String(secret || '');
+  if (password.length < 24) throw new Error('مفتاح تشفير النسخ الاحتياطية SADA_DATABASE_BACKUP_KEY مطلوب ويجب أن يكون 24 حرفاً على الأقل.');
+  const key = crypto.scryptSync(password, 'SadaIraq|database-backup|v1', 32);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(zip), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from('SADAENC1', 'ascii'), iv, tag, encrypted]);
 }
 function collectDataFiles(dataDir, options = {}) {
   const excludeNames = new Set([
     'sadairaq.sqlite', 'sadairaq.sqlite-wal', 'sadairaq.sqlite-shm',
-    'firebase-service-account.json', 'firebase-connection.json',
-    '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env', '.env.local', '.env.production',
-    'id_rsa', 'id_ed25519', 'private-key.pem'
+    'firebase-service-account.json', 'firebase-connection.json'
   ]);
   // When SQLite is the declared source of truth, catalog roots are already inside
   // sadairaq.sqlite and must not be duplicated as separate JSON files in the archive.
@@ -82,7 +88,7 @@ function collectDataFiles(dataDir, options = {}) {
       const stat = fs.lstatSync(full);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) walk(full, rel);
-      else if (stat.isFile() && !excludeNames.has(name.toLowerCase()) && !/^\.env(?:\.|$)/i.test(name) && !/\.(?:tmp|lock|zip|enc|pem|p12|pfx)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
+      else if (stat.isFile() && !excludeNames.has(name) && !/\.(?:tmp|lock|zip|enc)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
         files.push({ name: 'data/' + rel, data: fs.readFileSync(full) });
       }
     }
@@ -91,7 +97,7 @@ function collectDataFiles(dataDir, options = {}) {
   return files;
 }
 
-function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false, providerCredentials = null }) {
+function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false }) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   const manifest = {
@@ -103,25 +109,44 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
     encrypted: false,
     database: databaseStatus || {},
     summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
-    contents: ['database/sadairaq.sqlite', 'data/*', ...(providerCredentials ? ['secrets/provider-credentials.json (plain-text provider API credentials)'] : [])],
-    providerCredentials: providerCredentials ? { included: true, format: String(providerCredentials.format || 'sada-provider-credentials-v1'), count: Array.isArray(providerCredentials.providers) ? providerCredentials.providers.length : 0, storage: 'plaintext-provider-api-credentials-inside-unencrypted-zip', summary: providerCredentials.summary || {} } : { included: false },
-    securityWarning: providerCredentials ? 'This ZIP and its SQLite database are not encrypted. Provider API keys and bot tokens may be stored as readable text. Anyone who obtains the file may use those credentials. Store it privately and rotate any credential if the archive is exposed.' : 'No provider credential sidecar is included.',
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    contents: ['database/sadairaq.sqlite', 'data/*'],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
   };
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
     { name: 'database/sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
-    ...(providerCredentials ? [{ name: 'secrets/provider-credentials.json', data: Buffer.from(JSON.stringify(providerCredentials, null, 2), 'utf8') }] : []),
     ...collectDataFiles(dataDir, { singleSourceCatalog })
   ];
   const zip = zipBuffer(entries);
-  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false, providerCredentialsIncluded: !!providerCredentials, providerCredentialCount: Array.isArray(providerCredentials?.providers) ? providerCredentials.providers.length : 0, providerCredentialSummary: providerCredentials?.summary || {} };
+  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false };
 }
 
-function makeEncryptedArchive(){ throw new Error('إنشاء النسخ المشفرة متوقف نهائياً. أنشئ نسخة ZIP عادية غير مشفرة عبر makeZipArchive.'); }
-
+function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, backupKey, singleSourceCatalog = false }) {
+  const now = new Date();
+  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const manifest = {
+    product: 'Sada Iraq',
+    archiveVersion: 1,
+    createdAt: now.toISOString(),
+    buildId: String(buildId || ''),
+    database: databaseStatus || {},
+    summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
+    contents: ['database/sadairaq.sqlite', 'data/*'],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
+    restore: 'فك تشفير الأرشيف أولاً، ثم استخرج database/sadairaq.sqlite وضعه داخل مجلد database في Railway Volume. انسخ ملفات مجلد data/ إلى مسار البيانات نفسه بعد أخذ نسخة من الملفات الحالية.'
+  };
+  const entries = [
+    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
+    { name: 'database/sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
+    ...collectDataFiles(dataDir, { singleSourceCatalog })
+  ];
+  const zip = zipBuffer(entries);
+  const encrypted = encryptBackup(zip, backupKey);
+  return { buffer: encrypted, filename: `SadaIraq_Database_${stamp}.zip.enc`, zipBytes: zip.length, encryptedBytes: encrypted.length, fileCount: entries.length, manifest };
+}
 async function runPredeployBackup(){
   let configuredBase=String(process.env.SADA_PREDEPLOY_BACKUP_URL||'').trim();
   const publicDomain=String(process.env.RAILWAY_PUBLIC_DOMAIN||'').trim();
