@@ -71,7 +71,9 @@ function encryptBackup(zip, secret) {
 function collectDataFiles(dataDir, options = {}) {
   const excludeNames = new Set([
     'sadairaq.sqlite', 'sadairaq.sqlite-wal', 'sadairaq.sqlite-shm',
-    'firebase-service-account.json', 'firebase-connection.json'
+    'firebase-service-account.json', 'firebase-connection.json',
+    '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env', '.env.local', '.env.production',
+    'id_rsa', 'id_ed25519', 'private-key.pem'
   ]);
   // When SQLite is the declared source of truth, catalog roots are already inside
   // sadairaq.sqlite and must not be duplicated as separate JSON files in the archive.
@@ -88,7 +90,7 @@ function collectDataFiles(dataDir, options = {}) {
       const stat = fs.lstatSync(full);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) walk(full, rel);
-      else if (stat.isFile() && !excludeNames.has(name) && !/\.(?:tmp|lock|zip|enc)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
+      else if (stat.isFile() && !excludeNames.has(name.toLowerCase()) && !/^\.env(?:\.|$)/i.test(name) && !/\.(?:tmp|lock|zip|enc|pem|p12|pfx)$/i.test(name) && !/\.corrupt-.*\.bak$/i.test(name)) {
         files.push({ name: 'data/' + rel, data: fs.readFileSync(full) });
       }
     }
@@ -97,7 +99,7 @@ function collectDataFiles(dataDir, options = {}) {
   return files;
 }
 
-function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false }) {
+function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false, providerCredentials = null }) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   const manifest = {
@@ -109,18 +111,21 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
     encrypted: false,
     database: databaseStatus || {},
     summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
-    contents: ['database/sadairaq.sqlite', 'data/*'],
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    contents: ['database/sadairaq.sqlite', 'data/*', ...(providerCredentials ? ['secrets/provider-credentials.json (plaintext API credentials)'] : [])],
+    providerCredentials: providerCredentials ? { included: true, format: String(providerCredentials.format || 'sada-provider-credentials-v1'), count: Array.isArray(providerCredentials.providers) ? providerCredentials.providers.length : 0, storage: 'plaintext-inside-unencrypted-zip' } : { included: false },
+    securityWarning: providerCredentials ? 'This ZIP contains provider API credentials in plaintext. Anyone who obtains the file may use those provider accounts. Store it privately and never publish or forward it.' : 'No provider credential sidecar is included.',
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
   };
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
     { name: 'database/sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
+    ...(providerCredentials ? [{ name: 'secrets/provider-credentials.json', data: Buffer.from(JSON.stringify(providerCredentials, null, 2), 'utf8') }] : []),
     ...collectDataFiles(dataDir, { singleSourceCatalog })
   ];
   const zip = zipBuffer(entries);
-  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false };
+  return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false, providerCredentialsIncluded: !!providerCredentials, providerCredentialCount: Array.isArray(providerCredentials?.providers) ? providerCredentials.providers.length : 0 };
 }
 
 function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, backupKey, singleSourceCatalog = false }) {
@@ -134,7 +139,7 @@ function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseSt
     database: databaseStatus || {},
     summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
     contents: ['database/sadairaq.sqlite', 'data/*'],
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
+    excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
     catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
     restore: 'فك تشفير الأرشيف أولاً، ثم استخرج database/sadairaq.sqlite وضعه داخل مجلد database في Railway Volume. انسخ ملفات مجلد data/ إلى مسار البيانات نفسه بعد أخذ نسخة من الملفات الحالية.'
   };
