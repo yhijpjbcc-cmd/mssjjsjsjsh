@@ -8,6 +8,8 @@ const { isPrivateAddress, validateProviderUrl, fetchProviderWithSafeRedirects } 
 const { mergeBackupPreservingExisting, buildCatalogSnapshotRestoreState, mergeDeletionLedgers, filterCatalogByDeletionLedger } = require('./catalog-backup');
 const { createLocalRtdb } = require('./local-rtdb');
 const { makeZipArchive } = require('./database-backup');
+const { translateTextSegment } = require('./translation-providers');
+const { createProviderServiceIdentityIndex } = require('./service-catalog-identity');
 const { restore: restoreDatabaseArchive, rollbackRestore: rollbackDatabaseRestore, finalizeRestore: finalizeDatabaseRestore, recoverInterruptedRestores } = require('./restore-database-backup');
 const { createTelegramBotPoller } = require('./telegram-bot-polling');
 const ORDER_CACHE_API = (() => {
@@ -342,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -522,7 +524,7 @@ async function releaseAsiacellOperationLock(lock){
   if(!lock?.path||!lock.owner)return;
   try{await firebaseTransaction(lock.path,current=>current&&current.owner===lock.owner?{write:true,value:null,result:{released:true}}:{write:false,result:{released:false}},4000,4)}catch(_){/* The lease expires automatically; never retry a money-moving provider call here. */}
 }
-const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:24}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
+const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:180}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
 // SECURITY (1.6.29-p1): the left-most X-Forwarded-For value is chosen by the caller and let attackers reset every
 // rate limit (login, register, API) by changing it. Railway's proxy appends the real client IP on the right, so
 // use the TRUSTED_PROXY_HOPS-th value from the right (default 1). TRUSTED_PROXY_HOPS=0 restores the legacy behaviour.
@@ -8347,6 +8349,19 @@ function buildDatabaseBackupSummary(){
   };
   return summary;
 }
+function buildProviderCredentialsBackup(){
+  const store=providerStore()||{providers:{}};
+  const providers=[];
+  for(const [id,record] of Object.entries(store.providers||{})){
+    if(!record||typeof record!=='object')continue;
+    const key=providerCredentialValue(record);
+    const expectedSecret=record.hasKey===true||!!String(record.keyEncrypted||record.encryptedKey||'').trim()||!!usableProviderKey(record.key||record.apiKey);
+    if(expectedSecret&&!key)throw new Error('تعذر فك مفتاح المزود «'+String(record.name||id).slice(0,80)+'»؛ لم ننشئ نسخة ناقصة. استعد مفتاح SADA_ENCRYPTION_KEY الأصلي أو أعد إدخال مفتاح المزود ثم أنشئ النسخة.');
+    providers.push({id:String(record.id||id),name:String(record.name||id),url:String(record.url||''),requestFormat:normalizeProviderRequestFormatSetting(record.requestFormat),key:key||'',hasKey:!!key,source:String(record.source||'').slice(0,40),updatedAt:String(record.updatedAt||'')});
+  }
+  return {format:'sada-provider-credentials-v1',createdAt:nowISO(),activeProvider:String(store.activeProvider||''),activeProviders:Array.isArray(store.activeProviders)?store.activeProviders.map(String):[],deletedProviderIds:Array.isArray(store.deletedProviderIds)?store.deletedProviderIds.map(String):[...(store.deletedProviderIds||[])],providers};
+}
+
 async function createDatabaseBackupAndSend(meta={}){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite غير مهيأة.');
   const bot=databaseBackupBotConfig();
@@ -8359,7 +8374,8 @@ async function createDatabaseBackupAndSend(meta={}){
   try{
     LOCAL_DB.backupTo(snapshot);
     const databaseSummary=buildDatabaseBackupSummary();
-    archive=makeZipArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),databaseSummary,singleSourceCatalog:LOCAL_DATABASE_PRIMARY});
+    const providerCredentials=buildProviderCredentialsBackup();
+    archive=makeZipArchive({sqliteSnapshotPath:snapshot,dataDir:DATA,buildId:BUILD_ID,databaseStatus:LOCAL_DB.status(),databaseSummary,singleSourceCatalog:LOCAL_DATABASE_PRIMARY,providerCredentials});
     if(archive.buffer.length>45*1024*1024)throw new Error('حجم ملف ZIP تجاوز 45 ميغابايت؛ يلزم تقليل ملفات الوسائط أو استخدام قناة نقل مخصصة قبل الإرسال.');
     const apiBase=String(process.env.TELEGRAM_API_BASE||'https://api.telegram.org').replace(/\/+$/,'');
     const fd=new FormData();fd.append('chat_id',chatId);fd.append('document',new Blob([archive.buffer],{type:'application/zip'}),archive.filename);
@@ -8371,7 +8387,7 @@ async function createDatabaseBackupAndSend(meta={}){
       'الأرصدة '+fmt(databaseSummary.walletBalanceIQD)+' د.ع | النقاط المجانية '+fmt(databaseSummary.freePoints)+' | التحويلات '+fmt(databaseSummary.transfers)+'\n'+
       'الإشعارات '+fmt(databaseSummary.notifications)+' | الخدمات المعتمدة '+fmt(databaseSummary.services)+' | خدمات المزودين '+fmt(databaseSummary.providerServices)+'\n'+
       'الأقسام '+fmt(databaseSummary.categories)+' | المزودون '+fmt(databaseSummary.providers)+' (نشط '+fmt(databaseSummary.activeProviders)+') | سجل الحركات '+fmt(databaseSummary.transactions)+'\n'+
-      'الملف ZIP يحتوي قاعدة SQLite وإعدادات الموقع وبياناته، وهو غير مشفر خارجياً لسهولة الاستعادة المباشرة؛ احفظه في محادثة خاصة ولا تشاركه مع أي شخص.').slice(0,1000);
+      'الملف ZIP غير مشفر ويحتوي مفاتيح API للمزودين كنص واضح داخل secrets/provider-credentials.json لسهولة الاستعادة. احفظه في محادثة خاصة جداً ولا تشاركه أو تنشره؛ من يحصل عليه يستطيع استخدام مفاتيح المزودين.').slice(0,1000);
     fd.append('caption',caption);
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
     let response;
@@ -8525,11 +8541,12 @@ async function routeAPI(req,res,urlObj){
     const splitChunks=(value,maxBytes=430)=>{const words=String(value).match(/\S+\s*/gu)||[String(value)];const chunks=[];let current='';for(const word of words){if(Buffer.byteLength(current+word,'utf8')<=maxBytes){current+=word;continue;}if(current){chunks.push(current);current='';}if(Buffer.byteLength(word,'utf8')<=maxBytes){current=word;continue;}let part='';for(const char of Array.from(word)){if(Buffer.byteLength(part+char,'utf8')>maxBytes){if(part)chunks.push(part);part=char;}else part+=char;}current=part;}if(current)chunks.push(current);return chunks;};
     const cacheRaw=readJSON('translations.json',{}),cache=cacheRaw&&typeof cacheRaw==='object'&&!Array.isArray(cacheRaw)?cacheRaw:{};
     let changed=false,quotaLimited=false,cacheHits=0,translatedCount=0,untranslatedCount=0;
+    const usedTranslationProviders=new Set();
     const translateSegment=async(segment,sourceLang)=>{
-      const endpoint=new URL('https://api.mymemory.translated.net/get');endpoint.searchParams.set('q',segment);endpoint.searchParams.set('langpair',sourceLang+'|'+target);endpoint.searchParams.set('mt','1');
-      const contact=String(process.env.SADA_TRANSLATION_CONTACT_EMAIL||'').trim();if(contact&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact))endpoint.searchParams.set('de',contact);
-      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8500);
-      try{const response=await fetch(endpoint.href,{method:'GET',headers:{accept:'application/json'},signal:controller.signal});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error('translation_http_'+response.status);const translated=String(data?.responseData?.translatedText||'').trim();const detail=String(data?.responseDetails||'');if(data?.quotaFinished===true||/MYMEMORY WARNING|QUOTA|LIMIT EXCEEDED/i.test(detail)) {quotaLimited=true;throw new Error('translation_quota');}if(Number(data?.responseStatus||0)!==200||!translated||translated.length>Math.max(6000,segment.length*8))throw new Error('translation_unavailable');return translated;}finally{clearTimeout(timer);}
+      try{
+        const result=await translateTextSegment(segment,sourceLang,target,{env:process.env,fetchImpl:fetch,timeoutMs:10000});
+        usedTranslationProviders.add(result.provider);return result.text;
+      }catch(error){if(error?.quotaLimited===true)quotaLimited=true;throw error;}
     };
     const output=new Array(items.length);const pending=[],pendingByKey=new Map();
     for(let index=0;index<items.length;index++){
@@ -8544,7 +8561,7 @@ async function routeAPI(req,res,urlObj){
     let nextPending=0;
     const writeTaskResults=(task,translated,status)=>{for(const index of task.indices){const item=items[index];output[index]={id:item.id,text:item.text,translated,status,cacheHit:false};}};
     const worker=async()=>{while(true){const slot=nextPending++;if(slot>=pending.length)return;const task=pending[slot],{item,key,sourceLang}=task;if(quotaLimited){writeTaskResults(task,item.text,'quota-limited');untranslatedCount++;continue;}
-      try{const paragraphs=String(item.text).split(/\r?\n(?:\s*\r?\n)*/).map(value=>value.trim()).filter(Boolean),translatedParagraphs=[];for(const paragraph of paragraphs){const chunks=splitChunks(paragraph),translatedParts=[];for(const chunk of chunks){if(quotaLimited)throw new Error('translation_quota');translatedParts.push(await translateSegment(chunk,sourceLang));}translatedParagraphs.push(translatedParts.join(' ').replace(/\s+([،؛,.!?؟])/g,'$1').trim());}const translated=translatedParagraphs.join('\n\n').trim();if(!translated)throw new Error('translation_empty');cache[key]={source:item.text,target,translated,provider:'mymemory',updatedAt:nowISO()};changed=true;translatedCount++;writeTaskResults(task,translated,'translated');
+      try{const paragraphs=String(item.text).split(/\r?\n(?:\s*\r?\n)*/).map(value=>value.trim()).filter(Boolean),translatedParagraphs=[];for(const paragraph of paragraphs){const chunks=splitChunks(paragraph),translatedParts=[];for(const chunk of chunks){if(quotaLimited)throw new Error('translation_quota');translatedParts.push(await translateSegment(chunk,sourceLang));}translatedParagraphs.push(translatedParts.join(' ').replace(/\s+([،؛,.!?؟])/g,'$1').trim());}const translated=translatedParagraphs.join('\n\n').trim();if(!translated)throw new Error('translation_empty');cache[key]={source:item.text,target,translated,provider:[...usedTranslationProviders].at(-1)||'configured-provider',updatedAt:nowISO()};changed=true;translatedCount++;writeTaskResults(task,translated,'translated');
       }catch(error){untranslatedCount++;writeTaskResults(task,item.text,quotaLimited?'quota-limited':'unavailable');}
     }};
     await Promise.all(Array.from({length:Math.min(4,pending.length)},()=>worker()));
@@ -8552,7 +8569,7 @@ async function routeAPI(req,res,urlObj){
     if(changed){const keys=Object.keys(cache);if(keys.length>12000){for(const key of keys.slice(0,keys.length-12000))delete cache[key];}try{writeJSON('translations.json',cache);cachePersisted=true;}catch(error){cachePersisted=false;console.warn('[TRANSLATION_CACHE_WRITE_FAILED]',String(error.message||error).slice(0,140));}}
     const safeResults=output.map((row,index)=>row||({id:items[index].id,text:items[index].text,translated:items[index].text,status:'unavailable',cacheHit:false}));
     const finalTranslatedCount=safeResults.filter(row=>row.status==='translated').length,finalCacheHits=safeResults.filter(row=>row.status==='cached').length,finalUntranslatedCount=safeResults.filter(row=>['unavailable','quota-limited'].includes(row.status)).length;
-    return json(res,200,{ok:true,targetLanguage:target,provider:'MyMemory',results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,cachePersisted,notice:untranslatedCount?'بعض النصوص بقيت بلغتها الأصلية بسبب عدم توفر الترجمة أو بلوغ الحد المجاني.':''});
+    return json(res,200,{ok:true,targetLanguage:target,provider:[...usedTranslationProviders].join('+')||'sqlite-cache',availableProviders:{azure:!!(process.env.SADA_AZURE_TRANSLATOR_KEY&&process.env.SADA_AZURE_TRANSLATOR_REGION),google:!!process.env.SADA_GOOGLE_TRANSLATE_API_KEY,mymemory:true},results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,cachePersisted,notice:untranslatedCount?'تعذر ترجمة بعض النصوص؛ لم يتم اعتماد تبديل جزئي للغة. تحقق من إعداد مزود ترجمة موثوق ثم أعد المحاولة.':''});
   }
   if(p==='/api/admin/catalog/provider-import-language'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8729,6 +8746,12 @@ async function routeAPI(req,res,urlObj){
         migrateLegacyApplicationJsonStoresToSQLite();
         migrateLegacyNamedRootsIntoDatabaseFolders();
         rebuildLocalPlatformIndexes();
+        // The provider credential sidecar is merged into providers/runtime during ZIP restore.
+        // Force a fresh hydration against the newly opened SQLite database before declaring restore successful.
+        PROVIDER_RUNTIME_HYDRATED=false;PROVIDER_RUNTIME_HYDRATION_PROMISE=null;
+        await ensureProviderRuntimeHydrated();
+        const restoredProviderState=providerStore();
+        const restoredUsableProviders=Object.values(restoredProviderState.providers||{}).filter(row=>row?.url&&row?.key).length;
         const dbAfter=LOCAL_DB.status();if(!dbAfter.nodeCount)throw new Error('تم فك النسخة لكن قاعدة SQLite الجديدة فارغة.');
         invalidateCatalogSnapshotCache();ORDER_AUDIT_SNAPSHOT_CACHE.loaded=false;PUBLIC_SITE_ORDER_STATS_CACHE={at:0,value:null};ADMIN_DASHBOARD_CACHE={at:0,value:null};
         // The archive's bot token/chat pairing and settings are authoritative when present.
@@ -8744,9 +8767,9 @@ async function routeAPI(req,res,urlObj){
         if(restoredBot.token)startDatabaseBotPolling();
         LOCAL_DATABASE_RECOVERY_MODE=false;
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
-        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
         if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
-        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         let fullRollbackSucceeded=false;
@@ -10855,16 +10878,21 @@ async function routeAPI(req,res,urlObj){
     const at=nowISO();
     const categoryKey=dest==='__all__'?'':safeCatalogMapKey(b.categoryKey||dest)||'category';
     const root=readJSON('services.json',{}),metaRoot=readJSON('category_meta.json',{}),quarantineArchive=readJSON('quarantined_provider_services.json',{});const servicesBeforeImport=JSON.parse(JSON.stringify(root)),metaBeforeImport=JSON.parse(JSON.stringify(metaRoot)),quarantineBeforeImport=JSON.parse(JSON.stringify(quarantineArchive)),settingsBeforeImport=JSON.parse(JSON.stringify(readJSON('catalog_settings.json',{})));let added=0,updated=0,skipped=0,restoredArchived=0;const serviceKeys=[];
+    // Build one identity index from both active and archived service rows. This
+    // import route is used by the current admin UI, unlike the bulk sync route.
+    const serviceIdentityIndex=createProviderServiceIdentityIndex(normalizeProviderId);
+    for(const [key,row] of Object.entries(quarantineArchive))serviceIdentityIndex.register(key,row,true);
+    for(const [key,row] of Object.entries(root))serviceIdentityIndex.register(key,row,false);
     const importedIdentities=new Set();
     for(const item of services){
       const data=item&&item.data&&typeof item.data==='object'?item.data:null;if(!data){skipped++;continue;}
       const providerId=String(data.providerId||'').trim(),sourceId=String(data.providerServiceId||data.smmpartyId||data.sourceServiceId||data.serviceId||'').trim(),name=String(data.name||'').trim(),price=Number(data.sellingUsd??(Number(data.price||0)/FIXED_RATE));
       if(!providerId||!sourceId||!name||!Number.isFinite(price)||price<0){skipped++;continue;}
       const identity=providerId+'|'+sourceId;if(importedIdentities.has(identity)){skipped++;continue;}importedIdentities.add(identity);
-      let key=Object.keys(root).find(k=>String(root[k]?.providerId||'')===providerId&&String(root[k]?.providerServiceId||root[k]?.smmpartyId||root[k]?.serviceId||'')===sourceId);
-      let archivedKey='';if(!key)archivedKey=Object.keys(quarantineArchive).find(k=>String(quarantineArchive[k]?.providerId||'')===providerId&&String(quarantineArchive[k]?.providerServiceId||quarantineArchive[k]?.smmpartyId||quarantineArchive[k]?.serviceId||'')===sourceId)||'';
-      const fromArchive=!key&&!!archivedKey;if(fromArchive)key=archivedKey;
-      const existing=key?(fromArchive?quarantineArchive[key]:root[key]):null;
+      const identityMatch=serviceIdentityIndex.resolve(providerId,sourceId);
+      let key=identityMatch.key;
+      const fromArchive=!!(key&&identityMatch.archived);
+      const existing=identityMatch.row||null;
       const category=dest==='__all__'?(String(data.category||data.groups?.[0]||'عام')):dest;
       const groups=dest==='__all__'?(Array.isArray(data.groups)?data.groups:[category]):[dest];
       const wasQuarantined=existing?.unapprovedAutoImport===true||fromArchive||!!(existing&&isLegacyAutoImportedProviderRow(key,existing));const savedGroups=[...new Set(groups.map(x=>String(x||'').trim()).filter(Boolean))];const membership=[importScope];
@@ -10872,8 +10900,19 @@ async function routeAPI(req,res,urlObj){
       const existingManualDescription=existing&&(existing.descriptionSource==='manual'||existing.manualDescriptionSource==='admin'||existing.descriptionManuallySet===true);
       const finalDescription=existingManualDescription?String(existing.description||existing.desc||'').trim().slice(0,4000):(incomingDescription||String(existing?.description||existing?.desc||'').trim().slice(0,4000));
       const incomingCategoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||'').trim().slice(0,4000);
-      const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,serviceId:sourceId,name,category,groups:savedGroups,categories:savedGroups,scope:importScope==='all'?'all':'',showInAll:importScope==='all',visibility:importScope==='all'?'all':'platform',app:importScope,apps:membership,platform:importScope,platforms:membership,serviceApp:importScope,servicePlatform:importScope,platformScope:importScope,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,isSadaOffers:importScope==='sadairaq',description:finalDescription,desc:finalDescription,providerDescription:incomingDescription||String(existing?.providerDescription||''),providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish:String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||existing?.providerDescriptionEnglish||'').trim().slice(0,4000),providerDescriptionSource:incomingDescription?'provider':(existing?.providerDescriptionSource||''),descriptionSource:existingManualDescription?'manual':(incomingDescription?'provider':(existing?.descriptionSource||'')),providerCategoryDescription:incomingCategoryDescription||String(existing?.providerCategoryDescription||'').trim().slice(0,4000),categoryDescription:incomingCategoryDescription||String(existing?.categoryDescription||'').trim().slice(0,4000),sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,...(wasQuarantined?{unapprovedAutoImport:false,active:true,providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',explicitlyApprovedAt:at,explicitlyApprovedBy:String(session(req)?.username||ADMIN_USER)}:{})};if(wasQuarantined)delete row.unapprovedAutoImport;
-      if(!key)key='svc_'+crypto.randomBytes(12).toString('hex');root[key]=row;if(fromArchive){delete quarantineArchive[key];restoredArchived++;}serviceKeys.push(key);if(existing&&!fromArchive)updated++;else if(fromArchive)updated++;else added++;
+      const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,serviceId:sourceId,name,category,groups:savedGroups,categories:savedGroups,scope:importScope==='all'?'all':'',showInAll:importScope==='all',visibility:importScope==='all'?'all':'platform',app:importScope,apps:membership,platform:importScope,platforms:membership,serviceApp:importScope,servicePlatform:importScope,platformScope:importScope,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,isSadaOffers:importScope==='sadairaq',description:finalDescription,desc:finalDescription,providerDescription:incomingDescription||String(existing?.providerDescription||''),providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish:String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||existing?.providerDescriptionEnglish||'').trim().slice(0,4000),providerDescriptionSource:incomingDescription?'provider':(existing?.providerDescriptionSource||''),descriptionSource:existingManualDescription?'manual':(incomingDescription?'provider':(existing?.descriptionSource||'')),providerCategoryDescription:incomingCategoryDescription||String(existing?.providerCategoryDescription||'').trim().slice(0,4000),categoryDescription:incomingCategoryDescription||String(existing?.categoryDescription||'').trim().slice(0,4000),sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,...(wasQuarantined?{unapprovedAutoImport:false,active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:String(session(req)?.username||ADMIN_USER)}:{})};
+      // Preserve Sada Iraq's own public service ID across provider catalog
+      // refreshes and archive restores. Never trust a replacement ID from an
+      // incoming provider payload when a valid local ID already exists.
+      const preservedSiteId=String(existing?.siteServiceId||existing?.internalServiceId||existing?.sadaServiceId||'').trim();
+      if(/^\d{4}$/.test(preservedSiteId)){row.siteServiceId=preservedSiteId;if(existing?.internalServiceId)row.internalServiceId=String(existing.internalServiceId);if(existing?.sadaServiceId)row.sadaServiceId=String(existing.sadaServiceId);}
+      if(wasQuarantined)delete row.unapprovedAutoImport;
+      if(!key)key='svc_'+crypto.randomBytes(12).toString('hex');
+      root[key]=row;
+      serviceIdentityIndex.register(key,row,false);
+      if(identityMatch.matchedByUniqueSource)serviceIdentityIndex.markSourceIdAmbiguous(sourceId);
+      if(fromArchive){delete quarantineArchive[key];restoredArchived++;}
+      serviceKeys.push(key);if(existing&&!fromArchive)updated++;else if(fromArchive)updated++;else added++;
     }
     if(!serviceKeys.length)return json(res,422,{ok:false,error:'لم توجد خدمات صالحة؛ تأكد من اسم الخدمة وProvider ID وService ID والسعر.',skipped});
     if(dest!=='__all__'){
@@ -13374,7 +13413,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
     before.meta=JSON.parse(JSON.stringify(metaRoot));
     before.quarantine=JSON.parse(JSON.stringify(quarantine));
     before.settings=JSON.parse(JSON.stringify(cfgBefore));
-    const at=nowISO(),providerRowsByIdentity=new Map(),importedByIdentity=new Map();
+    const at=nowISO(),serviceIdentityIndex=createProviderServiceIdentityIndex(normalizeProviderId),importedByIdentity=new Map();
     const categoryDefs=new Map(),categoryMembership=new Map(),serviceKeys=[];
     const decodeImportLabel=(value,fallback='')=>{const clean=input=>{let out=String(input??'').trim();for(let i=0;i<2&&/%[0-9a-f]{2}/i.test(out);i++){try{out=decodeURIComponent(out)}catch{break}}out=out.replace(/^[^:]{1,100}__:/,'').replace(/[\u200B-\u200F\uFEFF]/g,'').trim();return out.includes('�')?'':out};return clean(value)||clean(fallback)||''};
     const importLegacyGlobalLabels=['أقسام عامة - منصة الكل','قسم عام - منصة الكل','أقسام عامة الكل'];
@@ -13385,17 +13424,9 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       return '';
     };
     let added=0,updated=0,skipped=0,restoredArchived=0;
-    const identityOf=row=>{
-      const providerId=String(row?.providerId||'').trim();
-      const sourceId=String(row?.providerServiceId||row?.smmpartyId||row?.sourceServiceId||row?.serviceId||row?.provider_service_id||row?.service_id||'').trim();
-      return providerId&&sourceId?providerId+'|'+sourceId:'';
-    };
-    for(const [key,row] of Object.entries(root)){
-      const identity=identityOf(row);if(identity&&!providerRowsByIdentity.has(identity))providerRowsByIdentity.set(identity,{key,row,archived:false});
-    }
-    for(const [key,row] of Object.entries(quarantine)){
-      const identity=identityOf(row);if(identity&&!providerRowsByIdentity.has(identity))providerRowsByIdentity.set(identity,{key,row,archived:true});
-    }
+    const sourceIdOf=serviceIdentityIndex.sourceIdOf,identityOf=serviceIdentityIndex.identityOf;
+    for(const [key,row] of Object.entries(root))serviceIdentityIndex.register(key,row,false);
+    for(const [key,row] of Object.entries(quarantine))serviceIdentityIndex.register(key,row,true);
     const safeGroups=values=>{
       const out=[],seen=new Set();
       for(const value of Array.isArray(values)?values:[values]){
@@ -13450,9 +13481,14 @@ async function importProviderCatalogBulk(payload,actor='admin'){
         if(duplicateCategoryDescription){duplicate.row.providerCategoryDescription=duplicateCategoryDescription;duplicate.row.categoryDescription=duplicateCategoryDescription;}
         continue;
       }
-      const located=providerRowsByIdentity.get(identity)||null;
+      // Exact identity first; then normalized provider ID. A bare provider service ID is
+      // reusable only when unique across both the active catalog and quarantine archive.
+      const identityMatch=serviceIdentityIndex.resolve(providerId,sourceId);
+      const located=identityMatch.entry;
+      const matchedByUniqueSource=identityMatch.matchedByUniqueSource;
       const key=located?.key||('svc_'+crypto.randomBytes(12).toString('hex'));
       const existing=located?.row||null,fromArchive=located?.archived===true;
+      const preservedSiteId=String(existing?.siteServiceId||existing?.internalServiceId||existing?.sadaServiceId||'').trim();
       const oldGroups=existing?catalogRowGroups(existing):[];
       const globalAliasLabels=new Set([normalizeCatalogLabel('عروض صدى العراق'),normalizeCatalogLabel('خدمات مجانية من صدى العراق')]);
       const groups=globalImport?incomingGroups:safeGroups([...(payload?.preserveExistingGroups===false?[]:oldGroups.filter(name=>!globalAliasLabels.has(normalizeCatalogLabel(name)))),...incomingGroups]);
@@ -13467,11 +13503,15 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const finalDescription=existingManualDescription?String(existing.description||existing.desc||'').trim().slice(0,4000):(providerDescription||String(existing?.description||existing?.desc||'').trim().slice(0,4000));
       const categoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||existing?.providerCategoryDescription||'').trim().slice(0,4000);
       const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:finalDescription,desc:finalDescription,descriptionSource:existingManualDescription?'manual':(providerDescription?'provider':(existing?.descriptionSource||'')),providerDescription,providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish,providerDescriptionSource:providerDescription?'provider':(existing?.providerDescriptionSource||''),categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
-        ...(wasQuarantined?{active:true,providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',explicitlyApprovedAt:at,explicitlyApprovedBy:actor}: {})};
+        ...(wasQuarantined?{active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:actor}: {})};
+      if(/^\d{4}$/.test(preservedSiteId)){row.siteServiceId=preservedSiteId;if(Object.prototype.hasOwnProperty.call(existing||{},'internalServiceId'))row.internalServiceId=preservedSiteId;if(Object.prototype.hasOwnProperty.call(existing||{},'sadaServiceId'))row.sadaServiceId=preservedSiteId;}
       if(wasQuarantined)delete row.unapprovedAutoImport;
       root[key]=row;
       if(fromArchive)delete quarantine[key];
-      providerRowsByIdentity.set(identity,{key,row,archived:false});
+      serviceIdentityIndex.register(key,row,false);
+      // A unique bare source ID becomes ambiguous after matching an orphaned row.
+      // Do not let a second provider reuse that same supplier ID on a later batch row.
+      if(matchedByUniqueSource)serviceIdentityIndex.markSourceIdAmbiguous(sourceId);
       importedByIdentity.set(identity,{key,row,wasExisting:!!existing,wasArchived:fromArchive});
       serviceKeys.push(key);
       if(fromArchive){updated++;restoredArchived++;}else if(existing)updated++;else added++;
