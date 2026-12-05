@@ -342,7 +342,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.1-ICON-ONLY-LANGUAGE-BROWSER-E2E-ASIACELL-RECEIPT-RECONCILIATION-ORDER-INVOICE-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -3659,6 +3659,56 @@ function cleanPhone(v){
   return /^07\d{9}$/.test(p)?p:null;
 }
 
+async function persistAsiacellReceiptMirrors(username,userPath,key,record){
+  const transferPid=String(record?.transferPid||'').trim();
+  const amountIQD=Number(record?.amountIQD??record?.amount??0);
+  if(!username||!userPath||!key||!transferPid||!Number.isInteger(amountIQD)||amountIQD<1000)throw new Error('بيانات إيصال آسياسيل غير مكتملة');
+  const createdAt=String(record.createdAt||nowISO());
+  const receipt={id:key,user:String(username),username:String(username),amount:amountIQD,amountIQD,amountUSD:Number((amountIQD/FIXED_RATE).toFixed(6)),rate:FIXED_RATE,method:'asiacell',methodName:'آسياسيل',provider:'asiacell',source:'asiacell-auto',type:'deposit',receiver:'backend-only',status:'completed',state:'completed',automatic:true,transferPid,createdAt};
+  await firebasePatchJson('',{
+    ['asiacellTransfers/'+key]:receipt,
+    ['payments/'+key]:receipt,
+    ['balanceLedger/'+key]:receipt,
+    [String(userPath).replace(/\/$/,'')+'/asiacellTransferIds/'+key]:record
+  },10000);
+  apiLedgerOnce(receipt);
+  const clearResult=await firebaseTransaction(userPath,current=>{
+    if(!current||typeof current!=='object'||Array.isArray(current))return {write:false,result:{error:'user-not-found'}};
+    const pending=current.asiacellReceiptMirrorPending&&typeof current.asiacellReceiptMirrorPending==='object'?{...current.asiacellReceiptMirrorPending}:{};
+    if(!pending[key])return {write:false,result:{alreadyCleared:true}};
+    delete pending[key];
+    if(Object.keys(pending).length)current.asiacellReceiptMirrorPending=pending;else delete current.asiacellReceiptMirrorPending;
+    current.updatedAt=nowISO();
+    return {write:true,value:current,result:{cleared:true}};
+  },10000,6);
+  if(clearResult?.result?.error)throw new Error('تعذر تثبيت اكتمال سجل إيصال آسياسيل داخل حساب المستخدم: '+clearResult.result.error);
+  return receipt;
+}
+let ASIACELL_RECEIPT_RECONCILIATION_RUNNING=false;
+async function runAsiacellReceiptMirrorReconciliation(){
+  if(ASIACELL_RECEIPT_RECONCILIATION_RUNNING||SHUTDOWN_STARTED||!LOCAL_DB)return {ok:false,skipped:true};
+  ASIACELL_RECEIPT_RECONCILIATION_RUNNING=true;
+  let processed=0,failed=0;
+  try{
+    const users=await firebaseGetJson('users',12000);
+    for(const [userKey,user] of collectionEntries(users)){
+      if(processed>=30)break;
+      if(!user||typeof user!=='object'||Array.isArray(user))continue;
+      const pending=user.asiacellReceiptMirrorPending&&typeof user.asiacellReceiptMirrorPending==='object'?user.asiacellReceiptMirrorPending:{};
+      const username=String(user.username||user.userName||user.user||userKey).trim();
+      if(!username)continue;
+      for(const [key,record] of Object.entries(pending)){
+        if(processed>=30)break;
+        processed++;
+        try{await persistAsiacellReceiptMirrors(username,'users/'+String(userKey),key,record);}
+        catch(error){failed++;console.warn('[ASIACELL_RECEIPT_RECONCILIATION_PENDING]',String(username).slice(0,60),String(key).slice(0,80),String(error.message||error).slice(0,120));}
+      }
+    }
+    return {ok:true,processed,failed};
+  }catch(error){return {ok:false,processed,failed,error:String(error.message||error).slice(0,160)};}
+  finally{ASIACELL_RECEIPT_RECONCILIATION_RUNNING=false;}
+}
+
 async function apiAsiacell(req,res){
   const inBody=await bodyJSON(req); const action=String(inBody.action||'');
   const webSession=session(req), rawSid=String(sid(req)||'').trim();
@@ -3806,21 +3856,22 @@ async function apiAsiacell(req,res){
     const key='AC_'+transferPid.replace(/[^A-Za-z0-9_-]/g,'_');let tx;
     try{tx=await firebaseTransaction(s.firebaseUserPath,current=>{
       if(!current||typeof current!=='object'||Array.isArray(current))return {write:false,result:{error:'user-not-found'}};
-      const ids=current.asiacellTransferIds&&typeof current.asiacellTransferIds==='object'?current.asiacellTransferIds:{};
-      if(ids[key])return {write:false,result:{alreadyCredited:true,record:ids[key],balanceIQD:Number(current.balance||0)}};
+      const ids=current.asiacellTransferIds&&typeof current.asiacellTransferIds==='object'?{...current.asiacellTransferIds}:{};
+      const pending=current.asiacellReceiptMirrorPending&&typeof current.asiacellReceiptMirrorPending==='object'?{...current.asiacellReceiptMirrorPending}:{};
+      if(ids[key]){pending[key]=ids[key];current.asiacellReceiptMirrorPending=pending;current.updatedAt=nowISO();return {write:true,value:current,result:{alreadyCredited:true,record:ids[key],balanceIQD:Number(current.balance||0)}};}
       const before=Number(current.balance||0),after=Number((before+amount).toFixed(4)),createdAt=nowISO();
       const receipt={id:key,transferPid,amountIQD:amount,amountUSD:Number((amount/FIXED_RATE).toFixed(6)),createdAt,method:'asiacell',status:'completed'};
-      current.balance=after;current.lastRecharge=createdAt;current.asiacellTransferIds={...ids,[key]:receipt};current.updatedAt=createdAt;
-      const history=Array.isArray(current.rechargeHistory)?current.rechargeHistory.slice(-99):[];history.push(receipt);current.rechargeHistory=history;
+      current.balance=after;current.lastRecharge=createdAt;ids[key]=receipt;current.asiacellTransferIds=ids;pending[key]=receipt;current.asiacellReceiptMirrorPending=pending;current.updatedAt=createdAt;
+      const history=Array.isArray(current.rechargeHistory)?current.rechargeHistory.filter(x=>String(x?.transferPid||'')!==transferPid).slice(-99):[];history.push(receipt);current.rechargeHistory=history;
       return {write:true,value:current,result:{alreadyCredited:false,beforeIQD:before,balanceIQD:after,record:receipt}};
     },12000,8)}catch(e){return json(res,503,{error:'أكدت آسياسيل التحويل، لكن تعذر تثبيت الرصيد مركزياً. لا تعِد التحويل؛ أعد المحاولة من نفس نافذة التأكيد لتثبيت الرصيد فقط أو تواصل مع الدعم. رقم العملية '+transferPid+'. التفاصيل: '+String(e.message||e).slice(0,100),transferConfirmed:true,transferPid,amountIQD:amount});}
     if(tx.result?.error)return json(res,503,{error:'تم تأكيد آسياسيل لكن لم يُعثر على حساب المستخدم لتثبيت الرصيد. لا تعِد التحويل؛ رقم العملية '+transferPid,transferConfirmed:true,transferPid,amountIQD:amount});
     const record=tx.result.record||{};const createdAt=record.createdAt||nowISO();
     const balanceIQD=Number(tx.value?.balance??tx.result.balanceIQD??0);
-    const receipt={id:key,user:username,username,amount,amountIQD:amount,amountUSD:Number((amount/FIXED_RATE).toFixed(6)),rate:FIXED_RATE,method:'asiacell',methodName:'آسياسيل',provider:'asiacell',source:'asiacell-auto',type:'deposit',receiver:'backend-only',status:'completed',state:'completed',automatic:true,transferPid,createdAt,beforeIQD:tx.result.beforeIQD,balanceIQD};
     let receiptSaved=true,receiptError='';
-    try{await firebasePatchJson('',{['asiacellTransfers/'+key]:receipt,['payments/'+key]:receipt,['balanceLedger/'+key]:receipt,['users/'+String(s.firebaseUserPath).replace(/^users\//,'')+'/asiacellTransferIds/'+key]:record},10000)}catch(e){receiptSaved=false;receiptError=String(e.message||e).slice(0,120);console.warn('AsiaCell receipt mirror failed; user receipt remains authoritative:',receiptError)}
-    if(!tx.result.alreadyCredited){try{appendJsonLedger('balance_ledger.json',{...receipt,user:username,amountUSD:receipt.amountUSD,type:'deposit',source:'asiacell-auto'});}catch(_){} }
+    try{await persistAsiacellReceiptMirrors(username,s.firebaseUserPath,key,record);}
+    catch(e){receiptSaved=false;receiptError=String(e.message||e).slice(0,120);console.warn('AsiaCell receipt mirror queued for reconciliation; user balance/receipt remain authoritative:',receiptError)}
+    try{createUserNotification(username,{type:'recharge_completed',orderId:key,status:'completed',title:'تم تأكيد شحن آسياسيل',message:'تم تأكيد تحويل آسياسيل وإضافة '+amount.toLocaleString('ar-IQ')+' د.ع إلى رصيدك.',meta:{providerName:'آسياسيل',serviceName:'شحن رصيد',quantity:1,providerOrderId:transferPid}})}catch(notificationError){console.warn('[ASIACELL_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,120))}
     await deleteAsiacellSession(stateKey);
     return json(res,200,{ok:true,credited:true,alreadyCredited:!!tx.result.alreadyCredited,receiptSaved,balanceIQD,balanceUSD:Number((balanceIQD/FIXED_RATE).toFixed(6)),message:tx.result.alreadyCredited?'هذه العملية مسجلة سابقاً ولم يُضف الرصيد مرة ثانية.':'تم تأكيد التحويل وإضافة الرصيد إلى حسابك بنجاح.',usd:amount/FIXED_RATE,amountIQD:amount,phone:s.phone||'',transferPid,createdAt,receiptWarning:receiptError||undefined});
   }
@@ -8651,9 +8702,9 @@ async function routeAPI(req,res,urlObj){
         if(restoredBot.token)startDatabaseBotPolling();
         LOCAL_DATABASE_RECOVERY_MODE=false;
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
-        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
         if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
-        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         let fullRollbackSucceeded=false;
@@ -12273,14 +12324,25 @@ async function routeAPI(req,res,urlObj){
         if(!reserved)return {walletUnavailable:true,error:'تعذر تأكيد حجز الرصيد؛ لم يتم إرسال الطلب إلى المزود'};
         appendJsonLedger('balance_ledger.json',{user:username,type:'order_reservation',amountUSD:Number((chargeIqd/FIXED_RATE).toFixed(6)),amountIQD:chargeIqd,beforeIQD:before,afterIQD:after,reason:'حجز رصيد قبل إرسال الطلب إلى المزود',admin:'system',reference:localId,createdAt:nowISO()});
       }
-      const attemptRecord={id:localId,localId,user:username,username,orderSource:'provider-attempt',providerAttemptState:'in_flight',pendingProviderAttempt:true,status:'processing',providerId,providerName:String(prov.name||providerId),siteServiceId,serviceId:siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),link,quantity,total:chargeIqd,totalIQD:chargeIqd,chargeUsd,billingMode:isAdminSession?'admin-test':'user',createdAt:nowISO(),updatedAt:nowISO()};
+      const attemptRecord={id:localId,localId,user:username,username,orderSource:'provider-attempt',providerAttemptState:'in_flight',pendingProviderAttempt:true,status:'processing',providerId,providerName:String(prov.name||providerId),siteServiceId,serviceId:siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),link,quantity,total:chargeIqd,totalIQD:chargeIqd,chargeUsd,balanceBeforeIQD:isAdminSession?null:Number(before),balanceAfterIQD:isAdminSession?null:Number(after),billingMode:isAdminSession?'admin-test':'user',createdAt:nowISO(),updatedAt:nowISO()};
       try{
         const attemptKey='orders/'+firebaseSafeKey(localId);
         const attemptTx=await firebaseTransaction(attemptKey,current=>current?{write:false,result:{created:false,existing:current}}:{write:true,value:attemptRecord,result:{created:true,order:attemptRecord}},10000,8);
         if(!attemptTx?.result?.created){
-          if(reserved)await markReservation('release');
-          if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'rejected',walletUserPath);
-          return {duplicateAttempt:true,state:String(attemptTx?.result?.existing?.providerAttemptState||'in_flight')};
+          const existingAttempt=attemptTx?.result?.existing&&typeof attemptTx.result.existing==='object'?attemptTx.result.existing:{};
+          const duplicateState=String(existingAttempt.providerAttemptState||'in_flight');
+          const alreadyAcceptedProviderId=String(existingAttempt.providerOrderId||existingAttempt.smmpartyOrderId||'').trim();
+          if(alreadyAcceptedProviderId){
+            if(reserved)await markReservation('complete');
+            return {ok:true,idempotent:true,order:{...existingAttempt,id:String(existingAttempt.id||localId),localId:String(existingAttempt.localId||localId),providerOrderId:alreadyAcceptedProviderId,providerAttemptState:'accepted',pendingProviderAttempt:false,status:String(existingAttempt.status||'pending'),providerStatusConfirmed:existingAttempt.providerStatusConfirmed===true}};
+          }
+          // An in-flight or uncertain attempt owns its wallet reservation. Never release it
+          // merely because another Railway worker won the same idempotency-key race.
+          if(duplicateState==='rejected'){
+            if(reserved)await markReservation('release');
+            if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'rejected',walletUserPath);
+          }else if(reserved){await markReservation('uncertain');}
+          return {duplicateAttempt:true,state:duplicateState};
         }
         persistOrdersInCache([attemptRecord],'provider-order-attempt',{mirrorLedger:true});
       }catch(attemptSaveError){
@@ -12292,21 +12354,47 @@ async function routeAPI(req,res,urlObj){
       async function updateAttemptState(state,extra={}){
         try{
           const attemptPath='orders/'+firebaseSafeKey(localId);
+          const incomingProviderOrderId=String(extra.providerOrderId||extra.smmpartyOrderId||'').trim();
           const updateTx=await firebaseTransaction(attemptPath,current=>{
-            if(!current||String(current.localId||current.id||'')!==localId||String(current.user||current.username||'')!==username||String(current.providerOrderId||''))return {write:false,result:{updated:false}};
-            const updated={...current,...extra,providerAttemptState:state,pendingProviderAttempt:state!=='accepted',updatedAt:nowISO(),status:state==='rejected'?'failed':'processing'};
+            if(!current||String(current.localId||current.id||'')!==localId||String(current.user||current.username||'')!==username)return {write:false,result:{updated:false}};
+            const currentProviderOrderId=String(current.providerOrderId||current.smmpartyOrderId||'').trim();
+            if(currentProviderOrderId&&incomingProviderOrderId&&currentProviderOrderId!==incomingProviderOrderId)return {write:false,result:{updated:false,conflict:true}};
+            if(currentProviderOrderId&&!incomingProviderOrderId&&state!=='accepted')return {write:false,result:{updated:false,alreadyAccepted:true}};
+            const defaultStatus=state==='rejected'?'failed':state==='accepted'?'pending':'processing';
+            const updated={...current,...extra,providerAttemptState:state,pendingProviderAttempt:state!=='accepted',updatedAt:nowISO(),status:String(extra.status||defaultStatus)};
             return {write:true,value:updated,result:{updated:true,order:updated}};
           },10000,8);
-          if(updateTx?.result?.updated)persistOrdersInCache([updateTx.result.order],'provider-order-attempt-state',{updateExistingLedger:true});
+          if(updateTx?.result?.updated){try{persistOrdersInCache([updateTx.result.order],'provider-order-attempt-state',{updateExistingLedger:true});}catch(cacheError){console.warn('[PROVIDER_ATTEMPT_CACHE_MIRROR_FAILED]',String(cacheError.message||cacheError).slice(0,120));}}
           return !!updateTx?.result?.updated;
         }catch(updateError){console.warn('[PROVIDER_ATTEMPT_STATE_UPDATE_FAILED]',String(updateError.message||updateError).slice(0,160));return false;}
       }
+      let providerAcceptedOrderId='',providerAcceptedSnapshot=null,providerAcceptedTrackingToken='';
       try{
         const d=await providerRequest(prov,{action:'add',service:providerServiceId,link,quantity});
         const providerOrderId=normalizeProviderOrderId(d);
         if(!providerOrderId){if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'uncertain',walletUserPath);await markReservation('uncertain');await updateAttemptState('uncertain',{providerDiagnostic:'المزود لم يرجع رقم طلب واضح'});appendJsonLedger('provider_failures.json',{stage:'provider_response',uncertain:true,user:username,providerId,siteServiceId,providerServiceId,localId,link,quantity,error:'المزود لم يرجع رقم طلب واضح',providerResponse:safeProviderResponse(d),createdAt:nowISO()});return {error:'المزود لم يرجع رقم طلب واضح بعد عملية الإرسال؛ تم تعليق المحاولة لمنع التكرار',uncertain:true};}
-        const createdAt=nowISO(); const siteOrderId=String(localId||('EXT_'+Date.now()));const publicOrderNo=await nextPublicOrderNumber(siteOrderId);
-        const providerTrackingToken=issueProviderOrderTrackingToken({username,providerId,providerOrderId,siteOrderId});
+        const createdAt=nowISO(); const siteOrderId=String(localId||('EXT_'+Date.now()));
+        providerAcceptedOrderId=providerOrderId;
+        providerAcceptedTrackingToken=issueProviderOrderTrackingToken({username,providerId,providerOrderId,siteOrderId});
+        providerAcceptedSnapshot={...attemptRecord,id:siteOrderId,localId:siteOrderId,providerAttemptState:'accepted',pendingProviderAttempt:false,providerOrderId,smmpartyOrderId:providerOrderId,providerTrackingToken:providerAcceptedTrackingToken,status:'pending',providerStatus:'',providerStatusConfirmed:false,statusSyncState:'awaiting_initial_provider_check',acceptedAt:createdAt,createdAt,updatedAt:createdAt,providerRaw:safeProviderResponse(d)};
+        const acceptedSaved=await updateAttemptState('accepted',providerAcceptedSnapshot);
+        if(!acceptedSaved){
+          let verifiedAccepted=null;try{verifiedAccepted=await firebaseGetJson('orders/'+firebaseSafeKey(localId),7000);}catch(_){}
+          if(String(verifiedAccepted?.providerOrderId||verifiedAccepted?.smmpartyOrderId||'')!==providerOrderId){
+            await markReservation('uncertain');
+            appendJsonLedger('provider_failures.json',{stage:'provider_accepted_attempt_not_persisted',uncertain:true,providerAccepted:true,user:username,providerId,providerOrderId,siteServiceId,providerServiceId,localId,createdAt:nowISO()});
+            return {error:'أكد المزود إنشاء الطلب، لكن تعذر تثبيت رقم الطلب في قاعدة البيانات. لم نرسل طلباً آخر؛ لا تعاود الطلب. رقم المزود: '+providerOrderId,uncertain:true,providerAccepted:true,providerOrderId,siteOrderId,traceId:localId};
+          }
+          providerAcceptedSnapshot={...verifiedAccepted,_firebaseKey:firebaseSafeKey(localId)};
+        }
+        // Once the provider has accepted the order and that provider ID is durable, settle
+        // the wallet reservation exactly once before any nonessential invoice/status step.
+        await markReservation('complete');
+        if(isAdminFreeService&&!isAdminSession){try{await finalizeProviderOrderAccounting(username,localId,0,createdAt)}catch(accountingError){console.warn('admin-funded free order accounting:',String(accountingError.message||accountingError).slice(0,100));}}
+        if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'accepted',walletUserPath);
+        let publicOrderNo='';try{publicOrderNo=await nextPublicOrderNumber(siteOrderId)}catch(counterError){console.warn('[ORDER_PUBLIC_NUMBER_PENDING]',String(counterError.message||counterError).slice(0,120));}
+        if(!publicOrderNo)publicOrderNo=String(siteOrderId);
+        const providerTrackingToken=providerAcceptedTrackingToken;
         const platformFields=canonicalServicePlatform(svc);
         const nonPlatformImage=value=>{const x=String(value||'').trim();return x&&!/\/platform-icons\//i.test(x)&&!/^(?:instagram|tiktok|facebook|youtube|telegram|twitter|snapchat|whatsapp|linkedin|other)\.svg$/i.test(x)&&x!==platformFields.image?x:''};
         const groups=Array.isArray(svc.groups)?svc.groups:(Array.isArray(svc.categories)?svc.categories:[svc.category].filter(Boolean));
@@ -12320,10 +12408,14 @@ async function routeAPI(req,res,urlObj){
         const receiptBalanceAfterIQD=isAdminSession?null:(chargeIqd>0?Number(after):Number(verifiedUser?.user?.balance??localUser.balance??0));
         let ord={id:siteOrderId,localId:siteOrderId,providerAttemptState:'accepted',pendingProviderAttempt:false,publicOrderNo,providerTrackingToken,user:username,userName:String(memberProfile.fullName||memberProfile.displayName||memberProfile.name||memberProfile.userName||memberProfile.username||username),memberId:String(memberProfile.id||memberProfile.userId||memberProfile.user_id||memberProfile.uid||memberProfile.firebaseUid||memberProfile.authUid||username),orderSource:'app',origin:'app',providerId,providerName:prov.name||providerId,providerOrderId,serviceId:siteServiceId,siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),serviceApp:platformFields.serviceApp,image:orderImage,serviceImage:orderServiceImage||orderImage,categoryImage:orderCategoryImage||'',platformIcon:platformFields.platformIcon,category:String(groups[0]||svc.category||''),link,quantity,unitSellingUsd:serviceRate,discountPct:userDiscount,chargeUsd,sellingPriceUsd:chargeUsd,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:Number.isFinite(Number(svc.markupPct))?Number(svc.markupPct):100,actualMarkupPct,profitMarginPct,total:chargeIqd,totalIQD:chargeIqd,balanceBeforeIQD:receiptBalanceBeforeIQD,balanceAfterIQD:receiptBalanceAfterIQD,status:'pending',billingMode:isAdminSession?'admin-test':'user',free:!!svc.free||chargeUsd<=0,serviceKind:isAdminFreeService?'admin_funded_free':'provider_catalog',adminFreeService:!!isAdminFreeService,adminFreeServiceKey:isAdminFreeService?String(svc.adminFreeServiceKey||svc.fbKey||''):'',providerRaw:safeProviderResponse(d),createdAt}; appendJsonLedger('orders.json',ord);
         let orderPersist;
-        try{orderPersist=await persistOrderToSQLite(ord);}catch(saveError){if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'uncertain',walletUserPath);await markReservation('uncertain');appendJsonLedger('provider_failures.json',{stage:'firebase_order_persist',uncertain:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId,error:String(saveError.message||saveError).slice(0,180),createdAt:nowISO()});return {error:'أنشأ المزود الطلب، لكن تعذر تأكيد حفظه في SQLite. لا تعِد إرسال طلب جديد؛ رقم طلب المزود: '+providerOrderId,uncertain:true};}
-        await markReservation('complete');
-        if(isAdminFreeService&&!isAdminSession){try{await finalizeProviderOrderAccounting(username,localId,0,createdAt)}catch(e){console.warn('admin-funded free order accounting:',String(e.message||e).slice(0,100));}}
-        if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'accepted',walletUserPath);
+        try{orderPersist=await persistOrderToSQLite(ord);}catch(saveError){
+          appendJsonLedger('provider_failures.json',{stage:'firebase_order_persist_after_provider_accept',uncertain:true,providerAccepted:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId,error:String(saveError.message||saveError).slice(0,180),createdAt:nowISO()});
+          // The accepted provider attempt is already stored under the stable localId. Return
+          // that same accepted order so the customer sees the receipt instead of a false 502.
+          const fallback={...providerAcceptedSnapshot,...ord,publicOrderNo:publicOrderNo||siteOrderId,status:'pending',providerStatusConfirmed:false,statusSyncState:'retry_pending'};
+          try{persistOrdersInCache([fallback],'accepted-order-persistence-fallback',{updateExistingLedger:true});}catch(_){}
+          return {ok:true,order:fallback,providerTrackingToken,persistenceWarning:true,initialStatusChecked:false,initialStatusError:'تعذر تحديث تفاصيل الفاتورة الكاملة، لكن رقم قبول المزود محفوظ في قاعدة البيانات.'};
+        }
         // Query the supplier immediately after the durable SQLite save. If the supplier
         // does not return a recognised status, persist a retry marker and never fake a final state.
         ord={...ord,statusSyncState:'awaiting_initial_provider_check',providerStatusConfirmed:false,_firebaseKey:orderPersist?.key||''};
@@ -12332,6 +12424,18 @@ async function routeAPI(req,res,urlObj){
         if(!initialStatus.ok)appendJsonLedger('provider_failures.json',{stage:'initial_provider_status_check',uncertain:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId,error:String(initialStatus.error||'status-unconfirmed').slice(0,160),createdAt:nowISO()});
         return {ok:true,order:ord,providerTrackingToken,initialStatusChecked:ord.initialStatusChecked===true,initialStatusError:ord.initialStatusError||''};
       }catch(e){
+        if(providerAcceptedOrderId&&providerAcceptedSnapshot){
+          // Provider acceptance is final for this idempotency key. Never turn a later local
+          // failure into a retryable 502 or submit another ADD request.
+          let reservationSettled=false;
+          try{const settled=await markReservation('complete');reservationSettled=settled===true||settled?.completed===true||settled?.alreadyCompleted===true;}catch(settleError){console.error('[ACCEPTED_ORDER_RESERVATION_SETTLEMENT_PENDING]',String(settleError.message||settleError).slice(0,160));}
+          if(freeUsageClaim)try{await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'accepted',walletUserPath)}catch(freeError){console.error('[ACCEPTED_ORDER_FREE_USAGE_SETTLEMENT_PENDING]',String(freeError.message||freeError).slice(0,140));}
+          let latestAccepted={};try{const latest=await firebaseGetJson('orders/'+firebaseSafeKey(localId),5000);if(latest&&String(latest.providerOrderId||latest.smmpartyOrderId||'')===providerAcceptedOrderId)latestAccepted=latest;}catch(_){}
+          const preserveConfirmed=latestAccepted.providerStatusConfirmed===true;
+          const fallback={...providerAcceptedSnapshot,...latestAccepted,id:String(latestAccepted.id||providerAcceptedSnapshot.id||localId),localId:String(latestAccepted.localId||localId),providerOrderId:providerAcceptedOrderId,smmpartyOrderId:providerAcceptedOrderId,publicOrderNo:String(latestAccepted.publicOrderNo||providerAcceptedSnapshot.publicOrderNo||localId),status:preserveConfirmed?String(latestAccepted.status||'pending'):String(latestAccepted.status||'pending'),providerStatusConfirmed:preserveConfirmed,providerStatus:String(latestAccepted.providerStatus||''),statusSyncState:preserveConfirmed?String(latestAccepted.statusSyncState||'confirmed'):'retry_pending',balanceBeforeIQD:latestAccepted.balanceBeforeIQD??providerAcceptedSnapshot.balanceBeforeIQD??null,balanceAfterIQD:latestAccepted.balanceAfterIQD??providerAcceptedSnapshot.balanceAfterIQD??null,postAcceptanceWarning:String(e.message||e).slice(0,180),reservationSettlementPending:!reservationSettled,receiptReady:true,updatedAt:nowISO()};
+          try{await persistOrderToSQLite(fallback);}catch(persistError){try{persistOrdersInCache([fallback],'accepted-order-recovery',{updateExistingLedger:true});}catch(_){}appendJsonLedger('provider_failures.json',{stage:'post_acceptance_recovery',uncertain:false,providerAccepted:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId:providerAcceptedOrderId,error:String(persistError.message||persistError).slice(0,160),createdAt:nowISO()});}
+          return {ok:true,order:fallback,providerTrackingToken:providerAcceptedTrackingToken,persistenceWarning:true,initialStatusChecked:false,initialStatusError:String(e.message||e).slice(0,180)};
+        }
         const rejected=!!e.providerRejected; const authFail=providerAuthErrorText(e.message);
         if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,rejected?'rejected':'uncertain',walletUserPath);
         let refundPending=false,refundCredited=false;
@@ -12365,7 +12469,7 @@ async function routeAPI(req,res,urlObj){
     if(result?.duplicateAttempt)return json(res,409,{ok:false,error:'توجد محاولة سابقة بهذا الرقم؛ أوقفنا الإرسال المكرر.',stage:'idempotency_attempt_pending',uncertain:true,state:result.state,traceId:localId,requestId:localId});
     if(result?.duplicateReservation)return json(res,409,{ok:false,error:'يوجد حجز سابق لهذا الطلب قيد التحقق؛ لم نرسل طلباً مكرراً.',uncertain:true,state:result.state,traceId:localId,requestId:localId});
     if(result?.error){const traceId=String(localId||'').slice(0,100);return json(res,502,{ok:false,error:result.refundPending?'لم يتم تأكيد الاسترداد بعد. تم تسجيل الحالة للمراجعة؛ لا تعِد الطلب.':result.uncertain?'تعذر تأكيد نتيجة الطلب لدى المزود. لا تعِد الإرسال قبل مراجعة «طلباتي» أو التواصل مع الدعم.':result.authFailure?'تعذر الاتصال بمصدر الخدمة. لم يتم تأكيد إرسال الطلب.':'تعذر تنفيذ الطلب حالياً. لم يتم تأكيد إرساله؛ راجع «طلباتي» قبل المحاولة مجدداً.',stage:result.stage||'provider_add',uncertain:!!result.uncertain,refundPending:!!result.refundPending,refundCredited:!!result.refundCredited,authFailure:!!result.authFailure,siteServiceId,traceId,requestId:traceId,providerHttpStatus:Number(result.providerHttpStatus||0)||null,providerErrorCode:String(result.providerErrorCode||'').slice(0,60),providerDiagnostic:String(result.providerDiagnostic||'').slice(0,180)});}
-    if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=String(result.order.publicOrderNo||result.order.publicOrderNumber||'').trim();const visibleNo=/^\d{4,9}$/.test(publicNo)?publicNo:'قيد الترقيم';const visibleStatus=String(result.order.status||'pending');createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:'تم استلام طلبك #'+visibleNo,message:'رقم طلبك في صدى العراق: #'+visibleNo+' · رقم طلب المزود: '+String(result.order.providerOrderId||'غير متوفر')+' · تُحدّث الحالة من المزود حصراً.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),providerName:String(result.order.providerName||''),publicOrderNo:visibleNo,siteOrderId:siteId,providerOrderId:String(result.order.providerOrderId||'')}});notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,siteOrderId:siteId,publicOrderNo:String(result.order.publicOrderNo||''),siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:Number.isFinite(Number(result.order.balanceBeforeIQD))?Number(result.order.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(result.order.balanceAfterIQD))?Number(result.order.balanceAfterIQD):null,discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt});}
+    if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=String(result.order.publicOrderNo||result.order.publicOrderNumber||siteId).trim();const visibleNo=/^\d{4,9}$/.test(publicNo)?publicNo:publicNo||'قيد الترقيم';const visibleStatus=String(result.order.status||'pending');try{createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:'تم استلام طلبك #'+visibleNo,message:'رقم طلبك في صدى العراق: #'+visibleNo+' · رقم طلب المزود: '+String(result.order.providerOrderId||'غير متوفر')+' · تُحدّث الحالة من المزود حصراً.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),providerName:String(result.order.providerName||''),publicOrderNo:visibleNo,siteOrderId:siteId,providerOrderId:String(result.order.providerOrderId||'')}});}catch(notificationError){console.warn('[ORDER_ACCEPTED_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,140));}notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,siteOrderId:siteId,publicOrderNo:String(result.order.publicOrderNo||siteId),siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:Number.isFinite(Number(result.order.balanceBeforeIQD))?Number(result.order.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(result.order.balanceAfterIQD))?Number(result.order.balanceAfterIQD):null,discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),persistenceWarning:result.persistenceWarning===true,warning:result.persistenceWarning?'وصل الطلب إلى المزود وتم حفظ رقم قبوله؛ بعض التفاصيل ستُستكمل بالمزامنة. لا تعِد الطلب.':'',lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt||result.order.acceptedAt||nowISO()});}
     return json(res,500,{ok:false,error:'تعذر إنشاء الطلب'});
   }
 
@@ -13536,9 +13640,9 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   Promise.allSettled([hydrateProviderRuntimeFromSQLite(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
     // The bundled Base44 dump was removed from this release. Only the explicitly configured SQLite is used.
     if(process.env.NODE_ENV!=='test'){
-      setTimeout(()=>{runRecentOrderCacheSync().catch(()=>{});runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});},2500).unref();
+      setTimeout(()=>{runRecentOrderCacheSync().catch(()=>{});runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},2500).unref();
       setInterval(()=>{runRecentOrderCacheSync().catch(()=>{});},RECENT_ORDER_CACHE_SYNC_INTERVAL_MS).unref();
-      setInterval(()=>{runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});},60*1000).unref();
+      setInterval(()=>{runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},60*1000).unref();
     }
   });
 });

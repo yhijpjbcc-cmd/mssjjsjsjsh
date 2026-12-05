@@ -1,4 +1,36 @@
-# تقرير التدقيق النهائي R25.0 — 2026-12-05
+# ملحق التدقيق R25.1 — نتائج التنفيذ الحالية
+
+## ما أُضيف أو ثُبّت
+- زر اللغة العلوي وزر شاشة الدخول أصبحا أيقونة كرة أرضية فقط، دون كلمة ظاهرة أو تلميح منبثق. يبدلان اللغة العامة ويثبتان الاختيار في `sada_ui_language` ويضبطان `lang/dir` للوثيقة.
+- إصلاح خطأ إعادة تعيين خرائط WeakMap، وإصلاح اسم متغير كان يسبب ReferenceError في مسح خصائص الحقول.
+- ترجمة محتوى DOM الديناميكي بعد تغييره، وتحديث placeholder/title/aria-label/alt، مع عدم تغيير قيم المستخدم وكلمات المرور.
+- تحسين اكتشاف الطلبات المقبولة فعلياً من المزود، وحفظ رقم المزود في سجل المحاولة قبل إكمال الفاتورة أو إشعارات ما بعد الإنشاء؛ لا يُعاد إرسال محاولة مجهولة النتيجة تلقائياً.
+- الفاتورة تتضمن شعار التطبيق والتاريخ ورقم الموقع ورقم المزود والخدمة والكمية والسعر وحالة قيد التحقق عندما لم يؤكد المزود التنفيذ.
+- إيصال آسياسيل المؤكد يُسجل معاملة واحدة في سجل المستخدم، وتُزامن نسخه إلى `asiacellTransfers` و`payments` و`balanceLedger`. تبقى قائمة المصالحة في SQLite إذا فشل أحد تحديثات السجلات، ولا يعاد إضافة الرصيد عند إعادة المحاولة.
+- تحديث تعليمات النسخ والاستعادة: ZIP العادي لا يحتاج مفتاحاً؛ مفاتيح الخادم الموجودة خطأً في أرشيف قديم تُتجاهل بأمان.
+
+## اختبارات التحقق
+- مجموعة `npm test` الكاملة اجتازت التشغيل بعد آخر تغييرات R25.1، على Node.js 22.16.0 مع تجاوز الاختبار المحلي فقط لأن شرط الإنتاج Node.js 22.23.0 أو أحدث ضمن الإصدار 22.
+- فحص صياغة 136 كتلة JavaScript مضمنة نجح.
+- اختبار الانحدار R40: 84 تحققاً ناجحاً.
+- اختبار متصفح آلي باستخدام Chromium: تبديل العربية/الإنجليزية في الاتجاهين، تغيير RTL/LTR، حفظ الاختيار، ترجمة عناصر DOM ديناميكية، ترجمة تلميحات الحقول، والحفاظ على قيمة الرابط وكلمة المرور. استخدم الاختبار خدمة ترجمة اصطناعية، وليس MyMemory الحي.
+- اختبار المتصفح للفاتورة: ظهور الشعار والرقم الداخلي ورقم الخدمة ورقم المزود والكمية والسعر والتاريخ وحالة قيد التحقق.
+- اختبار إيصال آسياسيل بمحاكاة خادمية: إعادة المحاولة لم تضف الرصيد مرة أخرى، وبقيت المهمة معلقة عند فشل المرايا أو فشل مسح قائمة الانتظار. لم يستخدم هذا الاختبار حساب آسياسيل حقيقياً.
+- اختبار الضغط المحلي: 4,000/4,000 طلب قراءة صناعي ناجح، 1,000/1,000 تحميل HTML جديد ناجح، دون إخفاقات ودون اتصال بقاعدة بيانات خارجية.
+
+## حدود لا يجوز تجاهلها
+- ترجمة MyMemory الحية لم تُثبت من بيئة الاختبار بسبب عدم توفر الوصول الشبكي/DNS إلى الخدمة. حصتها المجانية محدودة؛ يحتفظ النظام بالنص الأصلي عند الفشل ولا يدّعي اكتمال ترجمة كل وصف في كل الظروف.
+- لم يُرسل طلب مدفوع حقيقي عبر Railway إلى مزود المستخدم، ولم يُختبر تحديث حالة مزود فعلي بمفتاحه الحقيقي. حالات API ومحاولات القبول اختُبرت محلياً ومحاكاة فقط.
+- لم يُنفذ تحويل آسياسيل حقيقي أو OTP حقيقي؛ تم اختبار الحفظ وإعادة المصالحة بمحاكاة للرد المؤكد.
+- لم تُستعد قاعدة بيانات الإنتاج الفعلية، ولم يتم النشر أو الاختبار على حساب Railway. يجب ربط Volume على `/data` وضبط `SADA_DATA_DIR=/data` وNode.js 22.23.0 أو أحدث قبل النشر، مع أخذ نسخة أمان.
+
+Build ID الجديد:
+
+`SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.1-ICON-ONLY-LANGUAGE-BROWSER-E2E-ASIACELL-RECEIPT-RECONCILIATION-ORDER-INVOICE-20261205`
+
+---
+
+# تقرير التدقيق النهائي R25.1 — 2026-12-05
 
 ## تغييرات التدقيق الإضافية
 - استعادة قاعدة البيانات أصبحت ذات rollback journal موحد لملف SQLite وملفات البيانات الجانبية، مع استرداد تلقائي للعمليات غير المكتملة عند بدء الخادم.

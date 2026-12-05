@@ -39,7 +39,7 @@ function unzipEntries(buffer) {
   const disk = buffer.readUInt16LE(eocd + 4), cdDisk = buffer.readUInt16LE(eocd + 6);
   const count = buffer.readUInt16LE(eocd + 10), cdSize = buffer.readUInt32LE(eocd + 12), cdOffset = buffer.readUInt32LE(eocd + 16);
   if (disk || cdDisk || count > 2000 || cdOffset + cdSize > eocd) throw new Error('نسخة ZIP متعددة الأقراص أو كبيرة/غير مدعومة.');
-  const files = new Map(); let pos = cdOffset, total = 0;
+  const files = new Map(); const seenNames = new Set(); const skippedSensitiveFiles = []; let pos = cdOffset, total = 0;
   for (let i = 0; i < count; i++) {
     if (pos + 46 > buffer.length || buffer.readUInt32LE(pos) !== 0x02014b50) throw new Error('فهرس ZIP تالف.');
     const flags = buffer.readUInt16LE(pos + 8), method = buffer.readUInt16LE(pos + 10), crc = buffer.readUInt32LE(pos + 16);
@@ -52,9 +52,10 @@ function unzipEntries(buffer) {
     const normalized = name.replace(/\\/g, '/');
     if (!name || name.startsWith('/') || /^[A-Za-z]:/.test(name) || normalized.split('/').includes('..') || /[\u0000-\u001f]/.test(name)) throw new Error('النسخة تحتوي مسار ملف غير آمن.');
     if (name.endsWith('/')) continue;
-    if (files.has(normalized)) throw new Error('النسخة تحتوي ملفاً مكرراً: ' + normalized);
+    if (seenNames.has(normalized)) throw new Error('النسخة تحتوي ملفاً مكرراً: ' + normalized);
+    seenNames.add(normalized);
     if ((flags & 1) || (flags & ~(0x0808)) || ![0, 8].includes(method) || size > 100 * 1024 * 1024) throw new Error('ملف داخلي مشفر بكلمة مرور أو يستخدم تنسيق ضغط غير مدعوم أو يتجاوز الحد المسموح.');
-    if (/(?:^|\/)\.sada-(?:database-backup-key|session-secret|encryption-key)$/i.test(normalized) || /(?:^|\/)\.env(?:\.|$)/i.test(normalized) || /(?:^|\/)(?:id_rsa|id_ed25519|private-key(?:\.[^/]*)?|firebase-service-account\.json|firebase-connection\.json)$/i.test(normalized) || /\.(?:pem|p12|pfx)$/i.test(normalized)) throw new Error('النسخة تحتوي ملف مفاتيح/أسرار خادمية لا يجوز استعادته من الأرشيف: ' + normalized);
+    const isSensitiveServerFile=/(?:^|\/)\.sada-(?:database-backup-key|session-secret|encryption-key)$/i.test(normalized) || /(?:^|\/)\.env(?:\.|$)/i.test(normalized) || /(?:^|\/)(?:id_rsa|id_ed25519|private-key(?:\.[^/]*)?|firebase-service-account\.json|firebase-connection\.json)$/i.test(normalized) || /\.(?:pem|p12|pfx)$/i.test(normalized);
     total += size; if (total > 300 * 1024 * 1024) throw new Error('الحجم الإجمالي بعد فك الضغط يتجاوز 300 ميغابايت.');
     if (offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== 0x04034b50) throw new Error('رأس ملف ZIP الداخلي تالف.');
     const localFlags = buffer.readUInt16LE(offset + 6), localMethod = buffer.readUInt16LE(offset + 8);
@@ -68,9 +69,11 @@ function unzipEntries(buffer) {
     const compressed = buffer.subarray(dataStart, dataEnd);
     const out = method === 0 ? Buffer.from(compressed) : zlib.inflateRawSync(compressed, { maxOutputLength: 100 * 1024 * 1024 });
     if (out.length !== size || crc32(out) !== crc) throw new Error('تعذر التحقق من سلامة الملف: ' + normalized);
-    files.set(normalized, out);
+    if (isSensitiveServerFile) skippedSensitiveFiles.push(normalized);
+    else files.set(normalized, out);
   }
   if (pos !== cdOffset + cdSize) throw new Error('حجم فهرس ZIP لا يطابق محتواه.');
+  Object.defineProperty(files, 'skippedSensitiveFiles', { value: skippedSensitiveFiles.slice(), enumerable: false, configurable: false });
   return files;
 }
 function safeTarget(root, relative) {
@@ -285,7 +288,7 @@ function restore({ archivePath, dataDir, backupKey, replace = false }) {
       }
       throw applyError;
     }
-    return { ok: true, buildId: manifest.buildId, createdAt: manifest.createdAt, databasePath: dbTarget, restoredFiles, skippedFiles, replace, rollbackToken: rollbackToken || null };
+    return { ok: true, buildId: manifest.buildId, createdAt: manifest.createdAt, databasePath: dbTarget, restoredFiles, skippedFiles, skippedSensitiveFiles: (entries.skippedSensitiveFiles || []).slice(), replace, rollbackToken: rollbackToken || null };
   } finally { try { fs.rmSync(staging, { recursive: true, force: true }); } catch {} }
 }
 if (require.main === module) {
