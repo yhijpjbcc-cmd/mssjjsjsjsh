@@ -10,6 +10,7 @@ const { createLocalRtdb } = require('./local-rtdb');
 const { makeZipArchive } = require('./database-backup');
 const { translateTextSegment } = require('./translation-providers');
 const { createCatalogTranslationPrewarm, collectCatalogStrings } = require('./catalog-translation-prewarm');
+const { createTranslationService } = require('./translation-service');
 const { createProviderServiceIdentityIndex } = require('./service-catalog-identity');
 const { restore: restoreDatabaseArchive, rollbackRestore: rollbackDatabaseRestore, finalizeRestore: finalizeDatabaseRestore, recoverInterruptedRestores } = require('./restore-database-backup');
 const { createTelegramBotPoller } = require('./telegram-bot-polling');
@@ -345,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205-R25.9-BILINGUAL-CATALOG-PLAIN-UNENCRYPTED-BACKUPS-20261205-R25.10-TRANSLATION-PARTIAL-CACHE-MYMEMORY-COOLDOWN-NATIVE-LANGUAGE-20261205';
+const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.8-BILINGUAL-PROVIDER-CATALOG-TRANSLATION-LOCKED-KEY-BACKUP-RESTORE-20261205-R25.9-BILINGUAL-CATALOG-PLAIN-UNENCRYPTED-BACKUPS-20261205-R25.10-TRANSLATION-PARTIAL-CACHE-MYMEMORY-COOLDOWN-NATIVE-LANGUAGE-20261205-R25.12-FREE-GOOGLE-LIBRE-TRANSLATION-CACHE-AUTO-IMPORT-BILINGUAL-FIX-20261205-R25.13-PRIVATE-OFFLINE-ARGOS-TRANSLATION-ENGINE-20261205-R25.14-DURABLE-SQLITE-TRANSLATION-ENGINE-20261205';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -716,23 +717,22 @@ const CATALOG_SNAPSHOT_CACHE = new Map();
 const CATALOG_SNAPSHOT_IN_FLIGHT = new Map();
 let CATALOG_SNAPSHOT_EPOCH = 0;
 let CATALOG_TRANSLATION_PREWARM = null;
-function catalogTranslationPrewarm(){
+// Durable translation engine: SQLite cache + catalog translations + retry queue.
+// All catalog strings are translated in both directions so the language switch
+// never needs a fresh provider call.
+function translationService(){
   if(!CATALOG_TRANSLATION_PREWARM){
-    CATALOG_TRANSLATION_PREWARM=createCatalogTranslationPrewarm({
-      readJSON,writeJSON,translateTextSegment,
-      collect:()=>{
-        const services={},meta={};
-        const rows={...catalogObject(readJSON('services.json',{})),...catalogObject(readAdminFreeServices()),...catalogObject(readAdminManualServices())};
-        for(const [key,row] of Object.entries(rows)){const projected=publicCatalogServiceRow(row,key);if(projected)services[key]=projected;}
-        const categories=catalogObject(readJSON('category_meta.json',{}));
-        for(const [key,row] of Object.entries(categories)){const projected=publicCategoryMetaRow(row,key);if(projected)meta[key]=projected;}
-        return collectCatalogStrings({services,categoryMeta:meta});
-      },
-      env:process.env,fetchImpl:fetch,now:nowISO
+    CATALOG_TRANSLATION_PREWARM=createTranslationService({
+      getDb:()=>LOCAL_DB,
+      readJSON,writeJSON,env:process.env,fetchImpl:fetch,now:nowISO,logger:console,
+      backupDir:path.join(DATA,'database','backups'),
+      readServices:()=>({...catalogObject(readJSON('services.json',{})),...catalogObject(readAdminFreeServices()),...catalogObject(readAdminManualServices())}),
+      readCategoryMeta:()=>catalogObject(readJSON('category_meta.json',{}))
     });
   }
   return CATALOG_TRANSLATION_PREWARM;
 }
+function catalogTranslationPrewarm(){ return translationService(); }
 function invalidateCatalogSnapshotCache(){
   CATALOG_SNAPSHOT_EPOCH++;
   CATALOG_SNAPSHOT_CACHE.clear();
@@ -763,6 +763,7 @@ function decodeCatalogDisplayLabel(value,fallback=''){
 }
 function catalogDisplayServiceRow(row){
   if(!row||typeof row!=='object'||Array.isArray(row))return row;
+  try{row=translationService().decorateService(row,row.fbKey||row.key||'');}catch(_){}
   const groups=catalogRowGroups(row);
   const name=row.name===undefined||row.name===null?row.name:decodeCatalogDisplayLabel(row.name);
   return {...row,...(name!==undefined?{name}:{}),groups,categories:groups,category:groups[0]||decodeCatalogDisplayLabel(row.category||'')};
@@ -771,8 +772,11 @@ function catalogDisplayServiceRow(row){
 // stay on the server; the customer submits only the stable Sada Iraq service ID.
 function publicCatalogServiceRow(row,key=''){
   if(!row||typeof row!=='object'||Array.isArray(row))return null;
+  // Attach the durable Arabic/English values stored in SQLite for this service.
+  try{row=translationService().decorateService(row,key);}catch(_){}
   const safeFields=[
     'name','description','descriptionOverride','desc','details','categoryDescription','groups','categories','category','section','sectionName',
+    'nameArabic','nameEnglish','descriptionArabic','descriptionEnglish','detailsArabic','detailsEnglish','categoryDescriptionArabic','categoryDescriptionEnglish','translationStatus','translationUpdatedAt',
     'app','apps','platform','platforms','serviceApp','servicePlatform','platformScope','platformsExplicit','explicitPlatformMembership',
     'globalCatalogSection','isGlobalCatalogSection','isSadaOffers','source','type','quality','speed','min','max','refill','cancel',
     'sellingUsd','rateUsd','rate','price','priceIQD','orderPriceUsd','fixedPriceUsd','manualPriceMode','billingUnit',
@@ -792,7 +796,8 @@ function publicCatalogServiceRow(row,key=''){
 }
 function publicCategoryMetaRow(meta,key=''){
   if(!meta||typeof meta!=='object'||Array.isArray(meta))return null;
-  const allowed=['name','image','imagePlatform','icon','platform','platforms','platformScope','platformsExplicit','explicitPlatformMembership','globalCatalogSection','isGlobalCatalogSection','description','desc','pinned','pin','order','sortOrder','enabled','createdAt','updatedAt'];
+  try{meta=translationService().decorateCategory(meta,key);}catch(_){}
+  const allowed=['name','nameArabic','nameEnglish','image','imagePlatform','icon','platform','platforms','platformScope','platformsExplicit','explicitPlatformMembership','globalCatalogSection','isGlobalCatalogSection','description','descriptionArabic','descriptionEnglish','desc','translationStatus','pinned','pin','order','sortOrder','enabled','createdAt','updatedAt'];
   const out={};for(const field of allowed)if(Object.prototype.hasOwnProperty.call(meta,field))out[field]=meta[field];
   out.name=decodeCatalogDisplayLabel(meta.name||key,key);return out;
 }
@@ -8528,14 +8533,34 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/admin/translations/prewarm'&&(req.method==='GET'||req.method==='POST')){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    const prewarm=catalogTranslationPrewarm();
-    if(req.method==='GET')return json(res,200,{ok:true,...prewarm.status()});
-    const result=await prewarm.run({force:true,limit:600});
-    return json(res,result.ok===false?503:200,{...result,status:prewarm.status()});
+    const service=translationService();
+    if(req.method==='GET')return json(res,200,{ok:true,...service.status(),coverage:service.coverage()});
+    let body={};try{body=await bodyJSON(req,8*1024);}catch(_){body={};}
+    const result=await service.backfill({limit:Number(body.limit)||5000,budgetMs:Number(body.budgetMs)||45000,maxTasks:Number(body.maxTasks)||600});
+    return json(res,result.ok===false?503:200,{...result,status:service.status()});
+  }
+  if(p==='/api/admin/translations/status'&&req.method==='GET'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const service=translationService();
+    return json(res,200,{ok:true,...service.status(),coverage:service.coverage({limit:Number(urlObj.searchParams.get('limit'))||3000})});
+  }
+  if(p==='/api/admin/translations/backfill'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    let body={};try{body=await bodyJSON(req,8*1024);}catch(_){body={};}
+    const service=translationService();
+    const result=await service.backfill({limit:Number(body.limit)||5000,budgetMs:Number(body.budgetMs)||45000,maxTasks:Number(body.maxTasks)||600,services:body.services!==false,categories:body.categories!==false});
+    return json(res,result.ok===false?503:200,{...result,status:service.status()});
+  }
+  if(p==='/api/admin/translations/retry'&&req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    let body={};try{body=await bodyJSON(req,8*1024);}catch(_){body={};}
+    const service=translationService();
+    const result=await service.processQueue({limit:Number(body.limit)||50,budgetMs:Number(body.budgetMs)||30000});
+    return json(res,200,{ok:true,...result,status:service.status()});
   }
   if(p==='/api/translate/text'&&req.method==='POST'){
     const retryAfter=rateLimit(req,'translation');
-    if(retryAfter)return json(res,429,{ok:false,code:'translation_rate_limited',error:'تم تجاوز عدد طلبات الترجمة المؤقت. انتظر قليلاً ثم أعد المحاولة.',retryAfterSeconds:retryAfter});
+    if(retryAfter)return json(res,429,{ok:false,code:'translation_rate_limited',error:'طلبات الترجمة كثيرة مؤقتاً. انتظر قليلاً ثم أعد المحاولة.',retryAfterSeconds:retryAfter});
     let body={};try{body=await bodyJSON(req,96*1024)}catch(error){return json(res,error.statusCode||400,{ok:false,error:error.message||'طلب الترجمة غير صالح.'});}
     const target=String(body.targetLanguage||body.language||'').toLowerCase();
     if(!['ar','en'].includes(target))return json(res,422,{ok:false,error:'لغة الترجمة يجب أن تكون ar أو en.'});
@@ -8543,65 +8568,15 @@ async function routeAPI(req,res,urlObj){
     if(!incoming.length||incoming.length>80)return json(res,422,{ok:false,error:'أرسل من 1 إلى 80 نصاً في كل دفعة.'});
     const items=incoming.map((row,index)=>({id:String(row?.id??index).slice(0,100),text:String(row?.text??'').trim(),sourceLanguage:['ar','en'].includes(String(row?.sourceLanguage||'').toLowerCase())?String(row.sourceLanguage).toLowerCase():''})).filter(row=>row.text&&row.text.length<=2400);
     if(items.length!==incoming.length)return json(res,422,{ok:false,error:'يوجد نص فارغ أو يتجاوز 2400 حرفاً؛ لم تبدأ الترجمة.'});
-    const languageOf=value=>{const ar=(String(value).match(/[\u0600-\u06FF]/g)||[]).length,en=(String(value).match(/[A-Za-z]/g)||[]).length;if(ar>en*1.15&&ar>0)return 'ar';if(en>ar*1.15&&en>0)return 'en';return '';};
-    const splitChunks=(value,maxBytes=430)=>{const words=String(value).match(/\S+\s*/gu)||[String(value)];const chunks=[];let current='';for(const word of words){if(Buffer.byteLength(current+word,'utf8')<=maxBytes){current+=word;continue;}if(current){chunks.push(current);current='';}if(Buffer.byteLength(word,'utf8')<=maxBytes){current=word;continue;}let part='';for(const char of Array.from(word)){if(Buffer.byteLength(part+char,'utf8')>maxBytes){if(part)chunks.push(part);part=char;}else part+=char;}current=part;}if(current)chunks.push(current);return chunks;};
-    const cacheRaw=readJSON('translations.json',{}),cache=cacheRaw&&typeof cacheRaw==='object'&&!Array.isArray(cacheRaw)?cacheRaw:{};
-    const providerStateRaw=readJSON('translation-provider-state.json',{}),providerState=providerStateRaw&&typeof providerStateRaw==='object'&&!Array.isArray(providerStateRaw)?providerStateRaw:{};
-    const azureConfigured=!!(String(process.env.SADA_AZURE_TRANSLATOR_KEY||'').trim()&&String(process.env.SADA_AZURE_TRANSLATOR_REGION||'').trim());
-    const googleConfigured=!!String(process.env.SADA_GOOGLE_TRANSLATE_API_KEY||'').trim();
-    const primaryConfigured=azureConfigured||googleConfigured;
-    const pausedUntilParsed=Date.parse(String(providerState.myMemoryPausedUntil||''));
-    let myMemoryPausedUntil=Number.isFinite(pausedUntilParsed)&&pausedUntilParsed>Date.now()?pausedUntilParsed:0;
-    let myMemoryPaused=myMemoryPausedUntil>Date.now();
-    let changed=false,quotaLimited=myMemoryPaused&&!primaryConfigured,cacheHits=0,partialCacheHits=0,translatedCount=0,untranslatedCount=0;
-    const usedTranslationProviders=new Set();
-    const partialCacheKey=(segment,sourceLang)=>'segment:'+crypto.createHash('sha256').update(target+'\n'+sourceLang+'\n'+String(segment).normalize('NFKC')).digest('hex');
-    const persistQuotaPause=()=>{
-      myMemoryPaused=true;myMemoryPausedUntil=Date.now()+24*60*60*1000;
-      providerState.myMemoryPausedUntil=new Date(myMemoryPausedUntil).toISOString();
-      providerState.reason='free-quota-exhausted';
-      providerState.updatedAt=nowISO();
-      try{writeJSON('translation-provider-state.json',providerState);}catch(error){console.warn('[TRANSLATION_PROVIDER_STATE_WRITE_FAILED]',String(error.message||error).slice(0,120));}
-    };
-    const translateSegment=async(segment,sourceLang)=>{
-      const key=partialCacheKey(segment,sourceLang),cachedPart=cache[key];
-      if(cachedPart&&cachedPart.source===segment&&cachedPart.target===target&&String(cachedPart.translated||'').trim()){
-        partialCacheHits++;usedTranslationProviders.add('sqlite-segment-cache');return String(cachedPart.translated);
-      }
-      const env={...process.env};if(myMemoryPaused)env.SADA_DISABLE_MYMEMORY='1';
-      try{
-        const result=await translateTextSegment(segment,sourceLang,target,{env,fetchImpl:fetch,timeoutMs:10000});
-        usedTranslationProviders.add(result.provider);
-        // Save each successful part now, even if a later paragraph fails or hits quota.
-        cache[key]={source:segment,target,sourceLanguage:sourceLang,translated:result.text,provider:result.provider,updatedAt:nowISO(),origin:'partial-segment'};
-        changed=true;
-        return result.text;
-      }catch(error){if(error?.quotaLimited===true){quotaLimited=true;if(!myMemoryPaused)persistQuotaPause();}throw error;}
-    };
-    const output=new Array(items.length);const pending=[],pendingByKey=new Map();
-    for(let index=0;index<items.length;index++){
-      const item=items[index],key=crypto.createHash('sha256').update(target+'\n'+item.text.normalize('NFKC')).digest('hex');
-      const cached=cache[key];if(cached&&cached.source===item.text&&cached.target===target&&String(cached.translated||'').trim()){output[index]={id:item.id,text:item.text,translated:String(cached.translated),status:'cached',cacheHit:true};cacheHits++;continue;}
-      const detected=languageOf(item.text),hasMixedScripts=/[\u0600-\u06FF]/.test(item.text)&&/[A-Za-z]/.test(item.text);if(detected===target){output[index]={id:item.id,text:item.text,translated:item.text,status:'already-target',cacheHit:false};continue;}if(body.cacheOnly===true){output[index]={id:item.id,text:item.text,translated:item.text,status:'miss',cacheHit:false};continue;}
-      const requestedSource=String(item.sourceLanguage||'').toLowerCase();
-      const sourceLang=requestedSource&&requestedSource!==target?requestedSource:(hasMixedScripts?(target==='ar'?'en':'ar'):(detected&&detected!==target?detected:(target==='ar'?'en':'ar')));
-      const prior=pendingByKey.get(key);
-      if(prior&&prior.item.text===item.text&&prior.sourceLang===sourceLang){prior.indices.push(index);continue;}
-      const task={index,indices:[index],item,key,sourceLang};pending.push(task);pendingByKey.set(key,task);
+    try{
+      const result=await translationService().translateBatch(items,target,{cacheOnly:body.cacheOnly===true});
+      return json(res,200,{ok:true,targetLanguage:target,provider:result.providers.join('+')||'sqlite-cache',availableProviders:result.availableProviders,results:result.results,translatedCount:result.translatedCount,cacheHits:result.cacheHits,partialCacheHits:0,untranslatedCount:result.untranslatedCount,cachePersisted:true,notice:result.untranslatedCount?'تعذر الوصول إلى خدمة الترجمة لبعض النصوص مؤقتاً؛ حُفظ الناجح وستُعاد المحاولة تلقائياً.':''});
+    }catch(error){
+      console.warn('[TRANSLATION_ENDPOINT_FAILED]',String(error?.message||error).slice(0,160));
+      return json(res,200,{ok:true,targetLanguage:target,provider:'sqlite-cache',availableProviders:translationService().availableProviders(),results:items.map(item=>({id:item.id,text:item.text,translated:item.text,status:'unavailable',cacheHit:false})),translatedCount:0,cacheHits:0,partialCacheHits:0,untranslatedCount:items.length,cachePersisted:true,notice:'خدمة الترجمة غير متاحة مؤقتاً؛ أُبقيت النصوص الأصلية وستُعاد المحاولة تلقائياً.'});
     }
-    let nextPending=0;
-    const writeTaskResults=(task,translated,status)=>{for(const index of task.indices){const item=items[index];output[index]={id:item.id,text:item.text,translated,status,cacheHit:false};}};
-    const worker=async()=>{while(true){const slot=nextPending++;if(slot>=pending.length)return;const task=pending[slot],{item,key,sourceLang}=task;if(quotaLimited&&!primaryConfigured){writeTaskResults(task,item.text,'quota-limited');untranslatedCount++;continue;}
-      try{const paragraphs=String(item.text).split(/\r?\n(?:\s*\r?\n)*/).map(value=>value.trim()).filter(Boolean),translatedParagraphs=[];for(const paragraph of paragraphs){const chunks=splitChunks(paragraph),translatedParts=[];for(const chunk of chunks){if(quotaLimited&&!primaryConfigured)throw Object.assign(new Error('translation_quota'),{quotaLimited:true});translatedParts.push(await translateSegment(chunk,sourceLang));}translatedParagraphs.push(translatedParts.join(' ').replace(/\s+([،؛,.!?؟])/g,'$1').trim());}const translated=translatedParagraphs.join('\n\n').trim();if(!translated)throw new Error('translation_empty');cache[key]={source:item.text,target,translated,provider:[...usedTranslationProviders].at(-1)||'configured-provider',updatedAt:nowISO()};changed=true;translatedCount++;writeTaskResults(task,translated,'translated');
-      }catch(error){untranslatedCount++;writeTaskResults(task,item.text,quotaLimited?'quota-limited':'unavailable');}
-    }};
-    await Promise.all(Array.from({length:Math.min(4,pending.length)},()=>worker()));
-    let cachePersisted=true;
-    if(changed){const keys=Object.keys(cache);if(keys.length>40000){for(const key of keys.slice(0,keys.length-40000))delete cache[key];}try{writeJSON('translations.json',cache);cachePersisted=true;}catch(error){cachePersisted=false;console.warn('[TRANSLATION_CACHE_WRITE_FAILED]',String(error.message||error).slice(0,140));}}
-    const safeResults=output.map((row,index)=>row||({id:items[index].id,text:items[index].text,translated:items[index].text,status:'unavailable',cacheHit:false}));
-    const finalTranslatedCount=safeResults.filter(row=>row.status==='translated').length,finalCacheHits=safeResults.filter(row=>row.status==='cached').length,finalUntranslatedCount=safeResults.filter(row=>['unavailable','quota-limited'].includes(row.status)).length;
-    return json(res,200,{ok:true,targetLanguage:target,provider:[...usedTranslationProviders].join('+')||'sqlite-cache',availableProviders:{azure:azureConfigured,google:googleConfigured,mymemory:!myMemoryPaused},results:safeResults,translatedCount:finalTranslatedCount,cacheHits:finalCacheHits,partialCacheHits,untranslatedCount:finalUntranslatedCount,quotaLimited,myMemoryPausedUntil:myMemoryPausedUntil?new Date(myMemoryPausedUntil).toISOString():null,cachePersisted,notice:untranslatedCount?'تعذر ترجمة بعض النصوص؛ تم حفظ الأجزاء التي ترجمت بنجاح لإكمال الباقي لاحقاً دون إعادة طلبها. تحقق من إعداد مزود ترجمة موثوق ثم أعد المحاولة.':''});
   }
+
   if(p==='/api/admin/catalog/provider-import-language'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const settings=readJSON('settings.json',{});
@@ -9355,11 +9330,16 @@ async function routeAPI(req,res,urlObj){
         if(!order.services[bucket].includes(serviceKey))order.services[bucket].push(serviceKey);
         if(!order.platforms[platformScope].services[bucket].includes(serviceKey))order.platforms[platformScope].services[bucket].push(serviceKey);
       }
+      let translation={ok:true,tasks:0,translated:0,pending:0,deferred:0};
+      try{
+        const metaKeys=Object.keys(metaUpdates).map(path=>path.slice('categoryMeta/'.length));
+        translation=await translationService().translateCatalogRows({services:{[serviceKey]:serviceRow},serviceKeys:[serviceKey],categoryMeta:Object.fromEntries(metaKeys.map(metaKey=>[metaKey,metaUpdates['categoryMeta/'+metaKey]])),categoryKeys:metaKeys,budgetMs:12000});
+      }catch(error){translation={ok:false,error:String(error?.message||error).slice(0,160),pending:1};}
       const updates={['services/'+serviceKey]:serviceRow,'settings/catalogOrder':order,...metaUpdates};
       const applied=catalogApplyBatch(updates);if(!applied.ok)return json(res,422,{ok:false,error:applied.error||'تعذر تجهيز بيانات الخدمة.'});
       try{await persistCatalogBatchToSQLite(updates);await firebaseWriteJson('settings/svcsVersion',String(Date.now()),8000);invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();}
       catch(e){try{await reloadLocalCatalogFromSQLite()}catch(reloadError){console.error('Provider service add rollback reload failed:',String(reloadError.message||reloadError))}return json(res,503,{ok:false,persisted:false,verified:false,error:'لم يتم تأكيد إضافة الخدمة في SQLite؛ لم نعلن نجاحها. '+String(e.message||e).slice(0,180)});}
-      return json(res,200,{ok:true,persisted:true,verified:true,created:!existingRow,categoryMode,serviceKey,serviceName,providerServiceName,providerDescription,providerId,providerName:String(prov.name||providerId),providerServiceId,categories:mergedGroups,platform,globalCatalogSection:isGlobalCatalog,providerRateUsd:baseRate,sellingUsd,markupPct,descriptionSaved:description,message:existingRow?'تم تحديث الخدمة وربطها بالأقسام المختارة.':'تمت إضافة الخدمة الحقيقية من المزود وربطها بالأقسام المختارة.'});
+      return json(res,200,{ok:true,persisted:true,verified:true,created:!existingRow,translation,categoryMode,serviceKey,serviceName,providerServiceName,providerDescription,providerId,providerName:String(prov.name||providerId),providerServiceId,categories:mergedGroups,platform,globalCatalogSection:isGlobalCatalog,providerRateUsd:baseRate,sellingUsd,markupPct,descriptionSaved:description,message:existingRow?'تم تحديث الخدمة وربطها بالأقسام المختارة.':'تمت إضافة الخدمة الحقيقية من المزود وربطها بالأقسام المختارة.'});
     }catch(e){return json(res,502,{ok:false,persisted:false,verified:false,error:'تعذر التحقق من الخدمة أو إضافتها: '+String(e.message||e).slice(0,200)});}
     });
   }
@@ -10973,7 +10953,10 @@ async function routeAPI(req,res,urlObj){
       if(dest!=='__all__'&&freshMeta[categoryKey]&&!catalogValuesEqual(remoteMetaAfter,freshMeta[categoryKey]))throw new Error('لم يتأكد حفظ بيانات القسم داخل SQLite.');
       if(freshCfg.catalogOrder&&!catalogValuesEqual(remoteOrderAfter,freshCfg.catalogOrder))throw new Error('لم يتأكد حفظ ترتيب الأقسام داخل SQLite.');
       if(String(remoteVersionAfter??'')!==importVersion)throw new Error('لم يتأكد تحديث إصدار الكتالوج داخل SQLite.');
-      return json(res,200,{ok:true,added,updated,restoredArchived,skipped,total:serviceKeys.length,serviceKeys,verified:true,sqliteVerified:true,destination:dest,storage:'sqlite',storageMode:'local-primary',verificationMode:'bounded-catalog-readback',checkedAt:nowISO()});}
+      let translation={ok:true,tasks:0,translated:0,pending:0,deferred:0};
+      try{translation=await translationService().translateCatalogRows({services:root,serviceKeys,categoryMeta:metaRoot,categoryKeys:dest!=='__all__'?[categoryKey]:[],budgetMs:Number(process.env.SADA_TRANSLATION_IMPORT_BUDGET_MS)||12000});}
+      catch(error){translation={ok:false,error:String(error?.message||error).slice(0,160),pending:serviceKeys.length};}
+      return json(res,200,{ok:true,added,updated,restoredArchived,skipped,total:serviceKeys.length,serviceKeys,translation,verified:true,sqliteVerified:true,destination:dest,storage:'sqlite',storageMode:'local-primary',verificationMode:'bounded-catalog-readback',checkedAt:nowISO()});}
     catch(e){try{if(firebasePatchAccepted){await reloadLocalCatalogFromSQLite();}else{writeJSON('services.json',servicesBeforeImport);writeJSON('category_meta.json',metaBeforeImport);writeJSON('catalog_settings.json',settingsBeforeImport);writeJSON('quarantined_provider_services.json',quarantineBeforeImport);SITE_SERVICE_IDS_DIRTY=true;}}catch(rollbackError){console.error('SQLite service import reconciliation failed:',String(rollbackError.message||rollbackError));}return json(res,503,{ok:false,persisted:false,uncertain:firebasePatchAccepted,error:firebasePatchAccepted?'تم إرسال البيانات إلى SQLite، لكن تعذر تأكيد كل القراءات. اضغط تحديث القائمة وتحقق من الخدمات قبل إعادة الاستيراد. '+String(e.message||e).slice(0,140):'لم يتم تأكيد حفظ الخدمات في SQLite، وأُعيدت الملفات المحلية إلى حالتها السابقة. '+String(e.message||e).slice(0,180)});}
   }
   // Support chat is served through the privileged server SDK, never by granting clients write access to chats.
@@ -13630,7 +13613,19 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;CATALOG_FIREBASE_READY=true;
       invalidateCatalogSnapshotCache();
       try{purgeCatalogServiceSnapshots()}catch(_){}
-      return {added,updated,restoredArchived,skipped,total:serviceKeys.length,sections:categoryMembership.size,serviceKeys,verified:true,sqliteVerified:true,storage:'sqlite',verificationMode:'single-bulk-patch-and-catalog-readback',checkedAt:nowISO()};
+      // Every saved service keeps its provider original and receives the Arabic
+      // translation in SQLite. If the provider/network is slow, the remaining
+      // fields are queued and retried automatically; the import itself never fails.
+      let translation={ok:true,tasks:0,translated:0,pending:0,deferred:0};
+      try{
+        translation=await translationService().translateCatalogRows({
+          services:root,serviceKeys,
+          categoryMeta:metaRoot,
+          categoryKeys:[...categoryMembership.values()].map(entry=>entry.key).filter(Boolean),
+          budgetMs:Number(process.env.SADA_TRANSLATION_IMPORT_BUDGET_MS)||12000
+        });
+      }catch(error){translation={ok:false,error:String(error?.message||error).slice(0,160),pending:serviceKeys.length};}
+      return {added,updated,restoredArchived,skipped,total:serviceKeys.length,sections:categoryMembership.size,serviceKeys,translation,verified:true,sqliteVerified:true,storage:'sqlite',verificationMode:'single-bulk-patch-and-catalog-readback',checkedAt:nowISO()};
     }catch(e){
       try{
         if(firebasePatchAccepted)await reloadLocalCatalogFromSQLite();
@@ -13697,6 +13692,11 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   console.log(`${APP_NAME} v${APP_VERSION} build ${BUILD_ID} running on port ${PORT}`);
   if(databaseBackupBotConfig().token)startDatabaseBotPolling();
   startDatabaseAutomationScheduler();
+  // Durable translation engine: retry queue + incremental catalog backfill.
+  try{
+    const started=translationService().start({backfillDelayMs:Number(process.env.SADA_TRANSLATION_BACKFILL_DELAY_MS)||15000,queueDelayMs:Number(process.env.SADA_TRANSLATION_QUEUE_DELAY_MS)||8000});
+    console.log('[TRANSLATION_ENGINE_READY]',JSON.stringify(started));
+  }catch(error){console.warn('[TRANSLATION_ENGINE_START_FAILED]',String(error?.message||error).slice(0,200));}
   // Warm the authoritative catalog after listen. SQLite-primary never performs SQLite hydration.
   setTimeout(()=>{ensureLocalServiceCatalogSeeded().then(async result=>{console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'SQLite catalog ready:',JSON.stringify({services:result.count,source:result.source}));try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_ADMIN_FREE_SERVICES_READY]':'SQLite admin-funded free services ready:',Object.keys(adminFreeServiceObject(free)).length)}catch(error){console.warn('Admin-funded free services hydration deferred:',String(error.message||error).slice(0,180))}}).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},250);
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)
