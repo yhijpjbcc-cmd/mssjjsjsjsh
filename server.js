@@ -7500,8 +7500,9 @@ const NETLIFY_CAPTCHA_CONSUMED=new Map();
 function netlifyCaptchaKey(){return crypto.createHash('sha256').update('SadaIraq|netlify-math-captcha|v1|'+String(SESSION_SECRET||'')).digest();}
 function issueMathCaptcha(req){
   // Database-independent AES-GCM challenge: survives database outages and server replicas.
+  // Do not bind it to the exact client IP; mobile networks/proxies can change it between GET and POST.
   const a=crypto.randomInt(1,8),b=crypto.randomInt(1,8),now=Date.now();
-  const payload={answer:String(a+b),ip:sha256(clientIp(req)),expiresAt:now+5*60*1000,nonce:crypto.randomBytes(16).toString('base64url')};
+  const payload={answer:String(a+b),expiresAt:now+5*60*1000,nonce:crypto.randomBytes(16).toString('base64url')};
   const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',netlifyCaptchaKey(),iv);
   const encrypted=Buffer.concat([cipher.update(JSON.stringify(payload),'utf8'),cipher.final()]);
   const captchaId=Buffer.concat([iv,cipher.getAuthTag(),encrypted]).toString('base64url');
@@ -7514,7 +7515,6 @@ function consumeMathCaptcha(req,b){
   let payload;
   try{const raw=Buffer.from(id,'base64url');if(raw.length<29)throw new Error('short');const iv=raw.subarray(0,12),tag=raw.subarray(12,28),enc=raw.subarray(28);const d=crypto.createDecipheriv('aes-256-gcm',netlifyCaptchaKey(),iv);d.setAuthTag(tag);payload=JSON.parse(Buffer.concat([d.update(enc),d.final()]).toString('utf8'));}catch(_){return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';}
   if(!payload||!Number.isFinite(Number(payload.expiresAt))||Number(payload.expiresAt)<now)return 'انتهى سؤال التحقق؛ حدّث السؤال وحاول مجدداً.';
-  if(payload.ip!==sha256(clientIp(req)))return 'تغير اتصالك أثناء التحقق؛ حدّث السؤال وحاول مجدداً.';
   if(NETLIFY_CAPTCHA_CONSUMED.has(id))return 'تم استخدام سؤال التحقق مسبقاً؛ حدّث السؤال وحاول مجدداً.';
   if(!/^\d{1,2}$/.test(answer)||!safeEqual(answer,String(payload.answer||'')))return 'ناتج الجمع غير صحيح؛ حاول مرة أخرى.';
   NETLIFY_CAPTCHA_CONSUMED.set(id,Number(payload.expiresAt));
