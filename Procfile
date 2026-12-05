@@ -1,1 +1,1 @@
-web: npm start
+web: python railway_start.py

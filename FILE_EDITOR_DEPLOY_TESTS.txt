@@ -1,0 +1,44 @@
+MAZAGI 2026 - FILE EDITOR / REDEPLOY TEST REPORT
+================================================
+
+Implemented
+-----------
+1. Kept the existing Replace File UI action and backend endpoint unchanged.
+2. Added a distinct "تعديل الملف" action.
+3. Added an editor modal with "حفظ فقط" and "حفظ وإعادة نشر" actions.
+4. Added an authenticated save-and-deploy endpoint.
+5. Added atomic file write, backup, dependency check, redeploy, readiness check,
+   and rollback when redeploy fails.
+6. Added UTF-8 text-file validation, a 5MB editor limit, symlink/path containment
+   checks, and binary-file rejection.
+7. Added .env loading for child project processes without logging secret values.
+   Hosting/platform environment variables retain precedence over .env values.
+
+Local checks performed
+----------------------
+- Python syntax compilation: PASS
+- Inline JavaScript syntax check with Node.js: PASS
+- Successful edit/save/redeploy route simulation: PASS
+- Failed deployment rollback simulation: PASS
+- Authenticated owner check: PASS
+- Path traversal rejection: PASS
+- .env text reading and binary/missing-file rejection: PASS
+- .env precedence check (platform variables win): PASS
+- 1,000 consecutive successful edit/save/redeploy cycles using the route body
+  with process and dependency operations stubbed: PASS
+- 100 failed deployment simulations with file rollback and previous process
+  restart simulated: PASS
+- Previous Replace File frontend function and backend route AST compared to
+  baseline archive: unchanged
+
+Important limitations
+---------------------
+- Flask is not installed in the local verification environment, and outbound
+  package installation is unavailable. Therefore no live Flask HTTP server or
+  actual Railway deployment was run in this environment.
+- Process start/dependency installation and website diagnostics were stubbed
+  for the 1,000/100 route stress tests. Those tests validate the edit/deploy
+  orchestration, lock handling, backups, and rollback flow, not external
+  Telegram/API/database integrations.
+- Editing .env does not override a variable already set in Railway Variables.
+  Change that value in Railway Variables when it is the source of truth.
