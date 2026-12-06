@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R28.2-SCALABLE-SERVICE-IDS-20261206';
+const BUILD_ID = 'SADA-4.0-R28.5-CATALOG-CACHE-BOOT-20261207';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -1054,16 +1054,14 @@ function rebuildLocalPlatformIndexes(){
 }
 
 const LOCAL_CATALOG_SECTION_INDEX_CACHE=new Map();
-let LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;
-function invalidateCatalogSectionIndexCache(){
-  LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();
-  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
-}
+// Catalog section indexes depend only on catalog roots, not on users/orders/sessions.
+// A global SQLite revision changed on every order write and was needlessly discarding
+// these expensive indexes during normal customer traffic. Catalog mutations explicitly
+// invalidate this cache (including verified SQLite patches and root mirror writes).
+function invalidateCatalogSectionIndexCache(){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();}
 function catalogSectionIndexForPlatform(platformValue){
   const scope=catalogPlatformScope(platformValue);if(!scope)return {ok:false,error:'المنصة المختارة غير معروفة'};
-  const revision=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
-  if(revision>=0&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
-  const cached=revision>=0?LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope):null;
+  const cached=LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope);
   if(cached)return cached;
   const metaRoot=catalogObject(readCatalogRootReadOnly('category_meta.json',{}));
   const metaByNormalizedName=new Map();
@@ -1146,7 +1144,7 @@ function catalogSectionIndexForPlatform(platformValue){
   // Pinned positions are absolute slots; all other sections fill gaps in ascending price order.
   const ordered=applyCatalogPinnedPositions(entries);
   const result={ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
-  if(revision>=0&&LOCAL_DB?.revision?.()===revision)LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
+  LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
   return result;
 }
 
@@ -1519,8 +1517,10 @@ async function persistSQLiteCatalogPatch(patch,options={}){
     const deletes=entries.filter(([,v])=>v===null||v===undefined);
     for(let i=0;i<deletes.length;i+=12){const group=deletes.slice(i,i+12);const vals=await Promise.all(group.map(([path])=>firebaseGetJson(path,9000)));for(let j=0;j<group.length;j++)if(vals[j]!==null&&vals[j]!==undefined)throw new Error('لم نتأكد من حذف المسار '+group[j][0]+' من SQLite.');}
   }
+  const catalogChanged=entries.some(([key])=>/^(services|categoryMeta|adminFreeServices|manualServices)(\/|$)/.test(String(key))||String(key)==='settings/catalogOrder'||String(key)==='settings/catalogDeletedSections'||String(key)==='settings/catalogDeletedFreeServices'||String(key)==='settings/svcsVersion');
+  if(catalogChanged){invalidateCatalogSectionIndexCache();invalidateCatalogSnapshotCache();}
   try{invalidateBestSellerCache();}catch(_){}
-  return {count:entries.length};
+  return {count:entries.length,catalogCacheInvalidated:catalogChanged};
 }
 let CATALOG_HYDRATION_DIAGNOSTICS={at:null,servicesRead:false,servicesCount:0,optionalReads:{},warnings:[]};
 async function catalogOptionalSQLiteRead(firebasePath,timeoutMs,fallbackValue=null){
@@ -12572,7 +12572,11 @@ async function routeAPI(req,res,urlObj){
     let snapshot=cachedOrdersForUser(username);
     try{
       const needsScan=snapshot.orders.some(row=>!validPublicOrderNo(row?.publicOrderNo||row?.publicOrderNumber));
-      await ensurePublicOrderCounter({forceScan:needsScan});
+      // A legacy row may lack its public number. Do not force a full global order scan
+      // on every user's page refresh: coalesce it behind the counter's short cache TTL.
+      // This avoids an O(total orders) read for every concurrent /api/user/orders call.
+      const counterScanDue=needsScan&&(!PUBLIC_ORDER_COUNTER_CACHE.initialized||Date.now()-PUBLIC_ORDER_COUNTER_CACHE.at>=PUBLIC_ORDER_COUNTER_CACHE_MS);
+      await ensurePublicOrderCounter({forceScan:counterScanDue});
       if(needsScan)snapshot=cachedOrdersForUser(username);
     }catch(sequenceError){warning='تعذر تحديث أرقام الطلبات حالياً؛ نحتفظ بالسجلات كما هي ونحاول مجدداً. '+String(sequenceError.message||sequenceError).slice(0,100);}
     const syncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase())||{lastAt:0,lastError:''};
@@ -14149,11 +14153,15 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   setTimeout(()=>{ensureLocalServiceCatalogSeeded().then(async result=>{
     console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'SQLite catalog ready:',JSON.stringify({services:result.count,source:result.source}));
     try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_ADMIN_FREE_SERVICES_READY]':'SQLite admin-funded free services ready:',Object.keys(adminFreeServiceObject(free)).length)}catch(error){console.warn('Admin-funded free services hydration deferred:',String(error.message||error).slice(0,180))}
-    // Precompute the common "all" section index and public customer catalog while the
-    // server is warming after boot. This moves the first 1.6s/3s catalog build away from
-    // the first customer/admin tap and leaves subsequent reads on the in-memory cache.
-    try{const sectionIndex=catalogSectionIndexForPlatform('all');if(sectionIndex?.ok)console.log('[CATALOG_SECTION_INDEX_WARMED]',sectionIndex.sections.length)}catch(error){console.warn('[CATALOG_SECTION_INDEX_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
-    try{const started=Date.now(),warm=await warmPublicCatalogSnapshotCache();if(warm.status===200)console.log('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-started,status:warm.status}));else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm))}catch(error){console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
+    // The section manager is admin-only: do not synchronously build its full index
+    // during boot. It is built on first admin use and then cached until catalog mutation.
+    // Defer the public snapshot warmup so /healthz and the first HTML request can be
+    // served immediately after listen, rather than blocking the event loop at startup.
+    const snapshotWarmTimer=setTimeout(async()=>{
+      try{const started=Date.now(),warm=await warmPublicCatalogSnapshotCache();if(warm.status===200)console.log('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-started,status:warm.status}));else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm))}
+      catch(error){console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
+    },15000);
+    snapshotWarmTimer.unref?.();
   }).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},250);
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)
   // synchronized from SQLite. Requests continue reading the last committed local snapshot
