@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.7-RESTORE-FAST-LAZY-CATALOG-INDEX-20261206';
+const BUILD_ID = 'SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -900,6 +900,21 @@ function catalogProjectServiceMemberships(servicesValue,metaValue){
     for(const alias of catalogServiceRowAliases(row,key))addAlias(alias,key);
   }
   const extraGroups=new Map(),extraPlatforms=new Map();
+  // Index existing service groups once. The old implementation scanned every service
+  // again for every category metadata row (services × categories), which made the first
+  // catalog response take >10 seconds on real backups and caused the mobile picker to
+  // time out and show zero categories. This index keeps the same matching semantics while
+  // reducing the membership pass to O(services + group memberships + matches).
+  const servicesByNormalizedGroup=new Map();
+  for(const [serviceKey,row] of Object.entries(services)){
+    if(!row||typeof row!=='object'||Array.isArray(row))continue;
+    for(const group of catalogRowGroups(row)){
+      const normalizedGroup=normalizeCatalogLabel(group);if(!normalizedGroup)continue;
+      let bucket=servicesByNormalizedGroup.get(normalizedGroup);
+      if(!bucket){bucket=[];servicesByNormalizedGroup.set(normalizedGroup,bucket);}
+      bucket.push([serviceKey,row]);
+    }
+  }
   const addTo=(map,key,value)=>{if(!map.has(key))map.set(key,[]);const values=map.get(key);if(value&&!values.includes(value))values.push(value);};
   const addMetaLink=(serviceKey,sectionName,scopes)=>{
     const matches=aliasIndex.get(String(serviceKey??'').trim())||[];
@@ -922,8 +937,10 @@ function catalogProjectServiceMemberships(servicesValue,metaValue){
     for(const serviceKey of (Array.isArray(meta.serviceKeys)?meta.serviceKeys:[]))addMetaLink(serviceKey,name,scopes);
     // A category's explicit platform scope also applies to services already carrying
     // that category label, even when their legacy app/platform field is stale.
-    for(const [serviceKey,row] of Object.entries(services)){
-      if(catalogRowGroups(row).some(group=>normalizeCatalogLabel(group)===normalizeCatalogLabel(name))&&row.platformsExplicit!==true&&row.explicitPlatformMembership!==true){
+    // Look up only matching rows; do not rescan the entire service catalog per category.
+    const normalizedName=normalizeCatalogLabel(name);
+    for(const [serviceKey,row] of servicesByNormalizedGroup.get(normalizedName)||[]){
+      if(row.platformsExplicit!==true&&row.explicitPlatformMembership!==true){
         for(const scope of scopes)addTo(extraPlatforms,serviceKey,scope);
       }
     }
@@ -1892,10 +1909,17 @@ function json(res, status, obj, extra={}) {
   if(res._allowJsonCompression!==false && raw.length>=2048){
     const ae=String(res._acceptEncoding||'');
     try{
-      if(/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){
-        body=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});encoding='br';
-      }else if(/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){
-        body=zlib.gzipSync(raw,{level:6});encoding='gzip';
+      const acceptsBr=/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae);
+      const acceptsGzip=/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae);
+      // Large catalog snapshots contain thousands of service records. Gzip level 1 is
+      // substantially cheaper for these responses and still compresses well; reserve
+      // Brotli quality 4 for smaller JSON responses where its CPU cost is negligible.
+      if(raw.length>=1024*1024&&acceptsGzip){
+        body=zlib.gzipSync(raw,{level:1});encoding='gzip';
+      }else if(acceptsBr){
+        body=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:raw.length>=512*1024?2:4}});encoding='br';
+      }else if(acceptsGzip){
+        body=zlib.gzipSync(raw,{level:raw.length>=512*1024?1:6});encoding='gzip';
       }
     }catch(_){body=raw;encoding='';}
   }
@@ -9395,8 +9419,11 @@ async function routeAPI(req,res,urlObj){
     const platform=String(urlObj.searchParams.get('platform')||'').trim();
     try{
       await ensureLocalServiceCatalogSeeded();
-      await ensureAdminFreeServicesSQLite({refresh:true});
-      const cleanup=await withCatalogMutationLock(()=>pruneOrphanCatalogSectionsFromSQLite());
+      await ensureAdminFreeServicesSQLite();
+      // Listing a section manager is read-only. Do not run orphan pruning here: it
+      // rewrites categoryMeta.serviceKeys while merely opening the screen, can discard
+      // backup-restored memberships, and used hundreds of MB on a large SQLite catalog.
+      // Preserve every saved section/service link; only explicit delete actions may mutate it.
       const result=catalogSectionIndexForPlatform(platform);
       if(!result.ok)return json(res,422,{ok:false,error:result.error||'المنصة غير معروفة'});
       return json(res,200,{ok:true,platform:result.platform,sections:result.sections,source:'sqlite-catalog',checkedAt:nowISO()});

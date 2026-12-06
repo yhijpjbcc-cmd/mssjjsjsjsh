@@ -16,7 +16,7 @@
   "engines": {
     "node": "22.23.0"
   },
-  "buildId": "SADA-4.0-R27.7-RESTORE-FAST-LAZY-CATALOG-INDEX-20261206",
+  "buildId": "SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206",
   "dependencies": {
     "google-auth-library": "^11.3.4"
   },
