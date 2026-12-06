@@ -1,7 +1,6 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 
 const CRC_TABLE = (() => {
@@ -57,16 +56,6 @@ function zipBuffer(entries) {
   eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(centralDirectory.length, 12); eocd.writeUInt32LE(offset, 16); eocd.writeUInt16LE(0, 20);
   return Buffer.concat([...localParts, centralDirectory, eocd]);
-}
-function encryptBackup(zip, secret) {
-  const password = String(secret || '');
-  if (password.length < 24) throw new Error('مفتاح تشفير النسخ الاحتياطية SADA_DATABASE_BACKUP_KEY مطلوب ويجب أن يكون 24 حرفاً على الأقل.');
-  const key = crypto.scryptSync(password, 'SadaIraq|database-backup|v1', 32);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const encrypted = Buffer.concat([cipher.update(zip), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([Buffer.from('SADAENC1', 'ascii'), iv, tag, encrypted]);
 }
 function collectDataFiles(dataDir, options = {}) {
   const excludeNames = new Set([
@@ -128,30 +117,6 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
   return { buffer: zip, filename: `SadaIraq_Database_${stamp}.zip`, zipBytes: zip.length, encryptedBytes: 0, fileCount: entries.length, manifest, encrypted: false, providerCredentialsIncluded: !!providerCredentials, providerCredentialCount: Array.isArray(providerCredentials?.providers) ? providerCredentials.providers.length : 0 };
 }
 
-function makeEncryptedArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, backupKey, singleSourceCatalog = false }) {
-  const now = new Date();
-  const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-  const manifest = {
-    product: 'Sada Iraq',
-    archiveVersion: 1,
-    createdAt: now.toISOString(),
-    buildId: String(buildId || ''),
-    database: databaseStatus || {},
-    summary: databaseSummary && typeof databaseSummary === 'object' ? databaseSummary : {},
-    contents: ['database/sadairaq.sqlite', 'data/*'],
-    excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
-    catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
-    restore: 'فك تشفير الأرشيف أولاً، ثم استخرج database/sadairaq.sqlite وضعه داخل مجلد database في Railway Volume. انسخ ملفات مجلد data/ إلى مسار البيانات نفسه بعد أخذ نسخة من الملفات الحالية.'
-  };
-  const entries = [
-    { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
-    { name: 'database/sadairaq.sqlite', data: fs.readFileSync(sqliteSnapshotPath) },
-    ...collectDataFiles(dataDir, { singleSourceCatalog })
-  ];
-  const zip = zipBuffer(entries);
-  const encrypted = encryptBackup(zip, backupKey);
-  return { buffer: encrypted, filename: `SadaIraq_Database_${stamp}.zip.enc`, zipBytes: zip.length, encryptedBytes: encrypted.length, fileCount: entries.length, manifest };
-}
 async function runPredeployBackup(){
   let configuredBase=String(process.env.SADA_PREDEPLOY_BACKUP_URL||'').trim();
   const publicDomain=String(process.env.RAILWAY_PUBLIC_DOMAIN||'').trim();
@@ -184,7 +149,7 @@ async function runPredeployBackup(){
     return result;
   }finally{clearTimeout(timer);}
 }
-module.exports = { zipBuffer, encryptBackup, collectDataFiles, makeZipArchive, makeEncryptedArchive, runPredeployBackup };
+module.exports = { zipBuffer, collectDataFiles, makeZipArchive, runPredeployBackup };
 if(require.main===module&&process.argv.includes('--predeploy')){
   runPredeployBackup().catch(error=>{process.stderr.write('[PREDEPLOY_BACKUP_FAILED] '+String(error?.message||error)+'\n');process.exitCode=1;});
 }

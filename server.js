@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.4-ALL-REQUESTS-FIXED-50-AUTO-CATALOG-20261206-ORDER-SEQUENCE-FIX';
+const BUILD_ID = 'SADA-4.0-R27.6-PLAIN-ZIP-RESTORE-20261206';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4347,9 +4347,9 @@ if(LOCAL_DATABASE_PRIMARY&&DATABASE_RESTORE_FILE&&!fs.existsSync(LOCAL_DATABASE_
   try{
     if(!fs.existsSync(restorePath))throw new Error('لم يتم العثور على ملف SADA_DATABASE_RESTORE_FILE المحدد.');
     const {restore}=require('./restore-database-backup');
-    const restored=restore({archivePath:restorePath,dataDir:DATA,backupKey:process.env.SADA_DATABASE_BACKUP_KEY,replace:false});
+    const restored=restore({archivePath:restorePath,dataDir:DATA,replace:false});
     console.info('[SQLITE_AUTO_RESTORE_SUCCESS]',JSON.stringify({databasePath:restored.databasePath,restoredFiles:restored.restoredFiles,buildId:restored.buildId}));
-  }catch(error){throw new Error('فشلت الاستعادة التلقائية للنسخة المشفرة؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}
+  }catch(error){throw new Error('فشلت الاستعادة التلقائية لملف ZIP العادي؛ لم نبدأ بقاعدة فارغة: '+String(error.message||error).slice(0,220));}
 }
 if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && !DATA_IS_PERSISTENT){
   // A Railway Volume is strongly recommended for durable SQLite storage, but its
@@ -4370,7 +4370,7 @@ let LOCAL_DB=null;
 try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
 catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعدة SQLite المحلية: '+String(error.message||error));console.warn('[LOCAL_DATABASE_INIT_DEFERRED]',String(error.message||error).slice(0,180));}
 let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
-if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified Sada Iraq ZIP/SQLite backup from the Database admin section. Legacy ZIP.ENC archives still need their original key.');
+if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified Sada Iraq ZIP/SQLite backup from the Database admin section. لا توجد مفاتيح نسخ أو ZIP مشفّرة.');
 const FIREBASE_ENABLED=!LOCAL_DATABASE_PRIMARY&&!!FIREBASE_DATABASE_URL;
 // Keep older server modules that still call readJSON/writeJSON compatible with SQLite.
 // In local-primary mode, catalog JSON names are migration adapters only; no mirrors are written.
@@ -8529,13 +8529,18 @@ function databaseBackupBotConfig(){
   const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?settings.databaseBackupBot:{};
   let token=String(process.env.SADA_DATABASE_BOT_TOKEN||'').trim();
   if(!token&&saved.tokenEncrypted)token=decryptSecret(saved.tokenEncrypted);
-  let backupKey=String(process.env.SADA_DATABASE_BACKUP_KEY||'');
-  if(!backupKey&&saved.backupKeyEncrypted)backupKey=decryptSecret(saved.backupKeyEncrypted);
-  if(!backupKey){try{const keyFile=path.join(DATA,'.sada-database-backup-key');const stored=String(fs.readFileSync(keyFile,'utf8')||'').trim();if(stored.length>=24)backupKey=stored;}catch(_){}}
+  // Retire obsolete archive-encryption keys. New backups are plain ZIP files and
+  // restoring them never consults a user-supplied or environment backup key.
+  if(Object.prototype.hasOwnProperty.call(saved,'backupKeyEncrypted')){
+    delete saved.backupKeyEncrypted;
+    settings.databaseBackupBot=saved;
+    try{writeJSON('settings.json',settings);}catch(error){console.warn('[LEGACY_BACKUP_KEY_PURGE]',String(error.message||error).slice(0,100));}
+  }
+  try{fs.rmSync(path.join(DATA,'.sada-database-backup-key'),{force:true});}catch(_){}
   // Chat ID is deliberately not accepted from Railway variables or an admin text field.
   // It is saved only after a time-limited /start CODE pairing in a private chat.
   const chatId=String(saved.chatId||'').trim();
-  return {token,chatId,backupKey,botUsername:String(saved.botUsername||''),tokenConfigured:!!token,chatConfigured:!!chatId,encryptionKeyConfigured:backupKey.length>=24,storedToken:!!saved.tokenEncrypted,storedBackupKey:!!saved.backupKeyEncrypted,updatedAt:saved.updatedAt||null,pairingExpiresAt:saved.pairing?.expiresAt||null};
+  return {token,chatId,botUsername:String(saved.botUsername||''),tokenConfigured:!!token,chatConfigured:!!chatId,storedToken:!!saved.tokenEncrypted,updatedAt:saved.updatedAt||null,pairingExpiresAt:saved.pairing?.expiresAt||null};
 }
 function databaseBotPairCodeDigest(code){return crypto.createHash('sha256').update(String(code||'').trim().toUpperCase()).digest('hex');}
 function telegramBotTokenFingerprint(value){return crypto.createHash('sha256').update(String(value||'').trim()).digest('hex');}
@@ -8924,17 +8929,17 @@ async function routeAPI(req,res,urlObj){
     const safe=(label,fn,fallback)=>{try{return fn();}catch(error){warnings.push(label+': '+String(error?.message||error).slice(0,130));return fallback;}};
     const dbStatus=safe('قراءة SQLite',()=>LOCAL_DB?.status?.()||{ready:false,nodeCount:0},{ready:false,nodeCount:0});
     const last=safe('آخر نسخة',()=>readJSON('database-backup-status.json',{}),{});
-    const bot=safe('إعدادات بوت النسخ',()=>databaseBackupBotConfig(),{token:'',chatId:'',backupKey:'',tokenConfigured:false,chatConfigured:false,encryptionKeyConfigured:false,storedToken:false,botUsername:''});
+    const bot=safe('إعدادات بوت النسخ',()=>databaseBackupBotConfig(),{token:'',chatId:'',tokenConfigured:false,chatConfigured:false,storedToken:false,botUsername:''});
     const pricing=safe('إعدادات الأسعار',()=>localGlobalPricing(),{lastResult:null,intervalMinutes:1,lastAttemptAt:null,lastSuccessAt:null});
     const summary=safe('ملخص البيانات',()=>buildDatabaseBackupSummary(),{});
     const databaseFile=safe('ملف قاعدة البيانات',()=>{const st=fs.statSync(LOCAL_DATABASE_FILE);return {exists:st.isFile(),path:LOCAL_DATABASE_FILE,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};},{exists:false,path:LOCAL_DATABASE_FILE,size:0,updatedAt:null,persistent:DATA_IS_PERSISTENT});
     const volumeProbe=safe('فحص التخزين',()=>{fs.mkdirSync(DATA,{recursive:true});const probe=path.join(DATA,'.sada-volume-probe-'+process.pid);fs.writeFileSync(probe,'ok',{flag:'w',mode:0o600});fs.unlinkSync(probe);return {writable:true,mountPath:PERSISTENT_VOLUME_ROOT||null};},{writable:false,mountPath:PERSISTENT_VOLUME_ROOT||null});
-    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:summary,persistentVolume:DATA_IS_PERSISTENT,volumeProbe,dataDirectory:DATA,databaseFile,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:!!bot.tokenConfigured,chatConfigured:!!bot.chatConfigured,encryptionKeyConfigured:!!bot.encryptionKeyConfigured,storedToken:!!bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null},warnings});
+    return json(res,200,{ok:true,mode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',storageKind:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',connected:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,readVerified:LOCAL_DATABASE_PRIMARY?!!dbStatus.ready:false,probePath:LOCAL_DATABASE_PRIMARY?'database/sadairaq.sqlite':'disabled',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:summary,persistentVolume:DATA_IS_PERSISTENT,volumeProbe,dataDirectory:DATA,databaseFile,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:!!bot.tokenConfigured,chatConfigured:!!bot.chatConfigured,storedToken:!!bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null},warnings});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const bot=databaseBackupBotConfig();
-    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:bot.tokenConfigured,tokenMask:maskTelegramBotToken(bot.token),chatConfigured:bot.chatConfigured,encryptionKeyConfigured:bot.encryptionKeyConfigured,chatLinked:bot.chatConfigured,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt,polling:DATABASE_BOT_POLLER?.status?.()||{active:false}});
+    return json(res,200,{ok:true,configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:bot.tokenConfigured,tokenMask:maskTelegramBotToken(bot.token),chatConfigured:bot.chatConfigured,chatLinked:bot.chatConfigured,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,botUsername:bot.botUsername,tokenSource:process.env.SADA_DATABASE_BOT_TOKEN?'railway-variable':bot.storedToken?'admin-panel':'none',pairingExpiresAt:bot.pairingExpiresAt,updatedAt:bot.updatedAt,polling:DATABASE_BOT_POLLER?.status?.()||{active:false}});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -8942,7 +8947,7 @@ async function routeAPI(req,res,urlObj){
     // A Railway Volume is required for durability across redeploys, but must not block
     // initial verification/pairing. A local random encryption key permits setup when
     // no Volume exists; the response explicitly marks that save as temporary.
-    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'مفتاح حماية توكن البوت داخل الخادم غير جاهز (وهذا منفصل عن ملف ZIP غير المشفّر). اربط Railway Volume على /data أو اضبط SADA_ENCRYPTION_KEY بقيمة سرية لا تقل عن 32 حرفاً.'});
+    if(!telegramEncryptionReady())return json(res,503,{ok:false,persistent:false,error:'تعذّر على الخادم إنشاء مفتاح داخلي تلقائي لحماية توكن البوت. لا تحتاج إلى إدخال أي مفتاح؛ تأكد فقط أن مجلد البيانات قابل للكتابة، واربط Railway Volume على /data حتى يبقى الحفظ بعد التحديث.'});
     const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};
     let token=String(b.token||'').trim(),tokenChanged=false;
     const envToken=String(process.env.SADA_DATABASE_BOT_TOKEN||'').trim();
@@ -8961,12 +8966,13 @@ async function routeAPI(req,res,urlObj){
     // Ignore/reject client-provided chat IDs: destination can only come from private pairing.
     if(Object.prototype.hasOwnProperty.call(b,'chatId'))return json(res,422,{ok:false,error:'لا تدخل Chat ID يدوياً. استخدم ربط المحادثة الخاصة مع البوت.'});
     // New Telegram snapshots are plain ZIP files. Do not generate or require a backup-encryption key.
-    // A previously configured SADA_DATABASE_BACKUP_KEY remains available only for legacy ZIP.ENC restore.
+    // Remove any obsolete key left by earlier releases; backup ZIP files never need one.
+    delete saved.backupKeyEncrypted;
     saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
     try{writeJSON('settings.json',settings);if(tokenChanged)DATABASE_BOT_POLLER?.reset?.();const reread=databaseBackupBotConfig();if(!reread.tokenConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من حفظ توكن البوت.'});}
     catch(e){return json(res,503,{ok:false,persistent:false,error:'تعذر حفظ إعدادات البوت على التخزين الدائم: '+String(e.message||e).slice(0,140)});}
     const result=databaseBackupBotConfig();startDatabaseBotPolling();
-    return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,encryptionKeyConfigured:result.encryptionKeyConfigured,botUsername:result.botUsername,backupKeyGenerated:false,backupFormat:'plain-zip',message:'تم التحقق من التوكن وحفظه مشفّراً داخل الخادم فقط. ملفات النسخ المرسلة ZIP عادي غير مشفّر ولا تحتاج مفتاحاً؛ أكمل ربط المحادثة الخاصة.',warning:!DATA_IS_PERSISTENT?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
+    return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,temporaryStorage:!DATA_IS_PERSISTENT,tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,botUsername:result.botUsername,backupFormat:'plain-zip',message:'تم التحقق من التوكن وحفظه بأمان بمفتاح داخلي يُنشئه الخادم تلقائياً. ملفات النسخ ZIP عادية غير مشفّرة ولا تحتاج أي مفتاح منك؛ أكمل ربط المحادثة الخاصة.',warning:!DATA_IS_PERSISTENT?'الحفظ الحالي مؤقت داخل بيئة Railway؛ اربط Volume على /data حتى يبقى التوكن ومحادثة النسخ بعد إعادة النشر.':''});
   }
   if(p==='/api/admin/database/bot-pair-start'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -9005,14 +9011,14 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/admin/database/archives'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const dir=path.join(DATA,'backup-archives');
-    try{fs.mkdirSync(dir,{recursive:true,mode:0o700});const archives=fs.readdirSync(dir,{withFileTypes:true}).filter(entry=>entry.isFile()&&/\.(?:zip|enc)(?:\.enc)?$/i.test(entry.name)).map(entry=>{const filename=entry.name;if(filename!==path.basename(filename)||!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename))return null;try{const full=path.join(dir,filename),st=fs.statSync(full);if(!st.isFile())return null;return {filename,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};}catch(_){return null;}}).filter(Boolean).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,directory:dir,archives});}
+    try{fs.mkdirSync(dir,{recursive:true,mode:0o700});const archives=fs.readdirSync(dir,{withFileTypes:true}).filter(entry=>entry.isFile()&&/\.zip$/i.test(entry.name)).map(entry=>{const filename=entry.name;if(filename!==path.basename(filename)||!/^[A-Za-z0-9._-]{1,180}\.zip$/i.test(filename))return null;try{const full=path.join(dir,filename),st=fs.statSync(full);if(!st.isFile())return null;return {filename,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};}catch(_){return null;}}).filter(Boolean).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));return json(res,200,{ok:true,persistent:DATA_IS_PERSISTENT,directory:dir,archives});}
     catch(error){return json(res,500,{ok:false,error:'تعذر قراءة النسخ المحفوظة: '+String(error.message||error).slice(0,140)});}
   }
   if(p.startsWith('/api/admin/database/archives/')&&req.method==='DELETE'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     if(DATABASE_RESTORE_RUNNING||DATABASE_AUTOMATION_RUNNING)return json(res,409,{ok:false,error:'لا يمكن حذف نسخة أثناء عملية استعادة أو نسخ جارية.'});
     let filename='';try{filename=decodeURIComponent(p.slice('/api/admin/database/archives/'.length));}catch(_){return json(res,400,{ok:false,error:'اسم الملف غير صالح.'});}
-    if(!filename||filename!==path.basename(filename)||!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح.'});
+    if(!filename||filename!==path.basename(filename)||!/^[A-Za-z0-9._-]{1,180}\.zip$/i.test(filename))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح.'});
     if(!DATA_IS_PERSISTENT)return json(res,503,{ok:false,error:'لا يمكن إدارة النسخ المحفوظة لأن Railway Volume غير مربوط؛ لن نحذف ملفاً من تخزين مؤقت.'});
     const full=path.join(DATA,'backup-archives',filename);try{const st=fs.statSync(full);if(!st.isFile())return json(res,404,{ok:false,error:'النسخة غير موجودة.'});fs.unlinkSync(full);if(fs.existsSync(full))return json(res,503,{ok:false,error:'لم يتأكد حذف الملف من التخزين الدائم.'});return json(res,200,{ok:true,deleted:true,filename,persistent:true});}catch(error){return json(res,404,{ok:false,error:'تعذر العثور على النسخة: '+String(error.message||error).slice(0,120)});}
   }
@@ -9025,9 +9031,9 @@ async function routeAPI(req,res,urlObj){
     // The response/UI clearly warns that the recovered database remains release-local until /data is mounted.
     if(String(req.headers['x-sada-database-restore-confirmation']||'')!=='REPLACE_LOCAL_DATABASE')return json(res,428,{ok:false,error:'يلزم تأكيد استبدال قاعدة SQLite المحلية بالنسخة المرفوعة.'});
     const savedArchiveName=String(req.headers['x-sada-saved-backup-name']||'').trim();
-    let filename='backup.zip.enc';try{filename=decodeURIComponent(String(savedArchiveName||req.headers['x-sada-backup-filename']||filename)).slice(0,180)}catch(_){return json(res,400,{ok:false,error:'اسم ملف النسخة غير صالح.'});}
-    if(!/\.(?:zip|enc)(?:\.enc)?$/i.test(filename)||filename!==path.basename(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP أو ZIP.ENC الصادر من بوت صدى العراق.'});
-    if(savedArchiveName&&(!/^[A-Za-z0-9._-]{1,180}\.(?:zip|enc)(?:\.enc)?$/i.test(filename)||!DATA_IS_PERSISTENT))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح أو لا يوجد Railway Volume دائم.'});
+    let filename='backup.zip';try{filename=decodeURIComponent(String(savedArchiveName||req.headers['x-sada-backup-filename']||filename)).slice(0,180)}catch(_){return json(res,400,{ok:false,error:'اسم ملف النسخة غير صالح.'});}
+    if(!/\.zip$/i.test(filename)||filename!==path.basename(filename))return json(res,415,{ok:false,error:'ارفع ملف ZIP العادي الصادر من صدى العراق؛ النسخ المشفّرة ZIP.ENC لم تعد مدعومة ولا نطلب مفتاحاً لها.'});
+    if(savedArchiveName&&(!/^[A-Za-z0-9._-]{1,180}\.zip$/i.test(filename)||!DATA_IS_PERSISTENT))return json(res,422,{ok:false,error:'اسم النسخة المحفوظة غير صالح أو لا يوجد Railway Volume دائم.'});
     // Reserve the restore lock before reading the upload or saved archive so two restores cannot race.
     DATABASE_RESTORE_RUNNING=true;
     let bytes,uploadPath='',temporaryUploadPath=false;
@@ -9038,19 +9044,19 @@ async function routeAPI(req,res,urlObj){
     }else{
       try{bytes=await bodyBuffer(req,50*1024*1024)}catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,e.statusCode||400,{ok:false,error:e.message||'تعذر قراءة الملف.'});}
     }
-    // Direct plain ZIP restore is independent from Telegram credentials or /start pairing. Older .zip.enc exports still require their original backup key.
-    const bot=databaseBackupBotConfig();const isPlainZip=bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50;const isEncryptedSada=bytes.length>=8&&bytes.subarray(0,8).toString('ascii')==='SADAENC1';if(!isPlainZip&&!isEncryptedSada){DATABASE_RESTORE_RUNNING=false;return json(res,415,{ok:false,error:'صيغة الملف غير معروفة؛ ارفع ملف ZIP الكامل الصادر من صدى العراق. ملفات ZIP من تطبيق آخر لا تحتوي manifest وقاعدة SQLite المطابقين.'});}if(isEncryptedSada&&(!bot.backupKey||bot.backupKey.length<24)){DATABASE_RESTORE_RUNNING=false;return json(res,409,{ok:false,error:'هذه نسخة قديمة ZIP.ENC مشفرة. يلزم مفتاح فك التشفير الأصلي للنسخة القديمة؛ إعادة /start لا تفك تشفيرها.'});}
+    // Direct plain ZIP restore is independent from Telegram credentials or /start pairing; archive-encryption keys are not used.
+    const bot=databaseBackupBotConfig();const isPlainZip=bytes.length>=4&&bytes.readUInt32LE(0)===0x04034b50;if(!isPlainZip){DATABASE_RESTORE_RUNNING=false;const isLegacyEncrypted=bytes.length>=8&&bytes.subarray(0,8).toString('ascii')==='SADAENC1';return json(res,415,{ok:false,error:isLegacyEncrypted?'هذه نسخة ZIP.ENC قديمة ومشفّرة. هذا الإصدار يستعيد ZIP العادي فقط ولا يطلب أو يستخدم أي مفتاح؛ أنشئ نسخة جديدة من بوت صدى العراق.':'صيغة الملف غير معروفة؛ ارفع ملف ZIP العادي الصادر من صدى العراق، دون تشفير أو كلمة مرور.'});}
     if(!savedArchiveName){
-      uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip.enc');temporaryUploadPath=true;
+      uploadPath=path.join(tmpDir,'restore-'+crypto.randomBytes(10).toString('hex')+'.zip');temporaryUploadPath=true;
       try{fs.writeFileSync(uploadPath,bytes,{flag:'wx',mode:0o600});}
       catch(e){DATABASE_RESTORE_RUNNING=false;return json(res,507,{ok:false,error:'تعذر حفظ ملف الرفع المؤقت: '+String(e.message||e).slice(0,120)});}
     }
     const validationDir=path.join(tmpDir,'validate-'+crypto.randomBytes(8).toString('hex'));
     let validation=null,preRestorePath='',appliedRestore=null;
-    const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,backupKey:bot.backupKey,botUsername:bot.botUsername};
+    const currentDatabaseBotConfig={token:bot.token,chatId:bot.chatId,botUsername:bot.botUsername};
     const previousRecoveryMode=LOCAL_DATABASE_RECOVERY_MODE;
     try{
-      validation=restoreDatabaseArchive({archivePath:uploadPath,dataDir:validationDir,backupKey:isPlainZip?'':bot.backupKey,replace:false});
+      validation=restoreDatabaseArchive({archivePath:uploadPath,dataDir:validationDir,replace:false});
       const checkDb=createLocalRtdb({filename:path.join(validationDir,'database','sadairaq.sqlite')});
       const restoredStatus=checkDb.status();
       if(!restoredStatus.nodeCount)throw new Error('النسخة تحتوي قاعدة فارغة؛ أوقفنا الاستعادة.');
@@ -9058,10 +9064,9 @@ async function routeAPI(req,res,urlObj){
       let savedArchive=null;
       if(!savedArchiveName&&DATA_IS_PERSISTENT){
         const archiveDir=path.join(DATA,'backup-archives');fs.mkdirSync(archiveDir,{recursive:true,mode:0o700});
-        const cleanOriginal=filename.normalize('NFKC').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-110)||'database-backup.zip.enc';
-        const stem=cleanOriginal.replace(/\.(?:zip|enc)(?:\.enc)?$/i,'')||'database-backup';
-        const ext=/\.zip\.enc$/i.test(cleanOriginal)?'.zip.enc':/\.enc$/i.test(cleanOriginal)?'.enc':'.zip';
-        const archiveName='sada-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+stem+ext;
+        const cleanOriginal=filename.normalize('NFKC').replace(/[^A-Za-z0-9._-]+/g,'_').replace(/^_+|_+$/g,'').slice(-110)||'database-backup.zip';
+        const stem=cleanOriginal.replace(/\.zip$/i,'')||'database-backup';
+        const archiveName='sada-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+stem+'.zip';
         const savedPath=path.join(archiveDir,archiveName);fs.copyFileSync(uploadPath,savedPath,fs.constants.COPYFILE_EXCL);try{fs.chmodSync(savedPath,0o600)}catch(_){}
         const savedStat=fs.statSync(savedPath);savedArchive={filename:archiveName,size:savedStat.size,updatedAt:savedStat.mtime.toISOString(),persistent:true};
       }
@@ -9071,7 +9076,7 @@ async function routeAPI(req,res,urlObj){
       LOCAL_DB.backupTo(preRestorePath);
       LOCAL_DB.close();LOCAL_DB=null;
       try{
-        const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,backupKey:isPlainZip?'':bot.backupKey,replace:true});
+        const restored=restoreDatabaseArchive({archivePath:uploadPath,dataDir:DATA,replace:true});
         appliedRestore=restored;
         LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
         migrateLegacyCatalogJsonMirrorsToSQLite();
@@ -9091,7 +9096,7 @@ async function routeAPI(req,res,urlObj){
         let restoredBot=databaseBackupBotConfig();
         if(!restoredBot.token&&currentDatabaseBotConfig.token){
           const restoredSettings=readJSON('settings.json',{});
-          restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),tokenEncrypted:encryptSecret(currentDatabaseBotConfig.token),...(currentDatabaseBotConfig.backupKey?{backupKeyEncrypted:encryptSecret(currentDatabaseBotConfig.backupKey)}:{}),chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};
+          restoredSettings.databaseBackupBot={...(restoredSettings.databaseBackupBot||{}),tokenEncrypted:encryptSecret(currentDatabaseBotConfig.token),chatId:currentDatabaseBotConfig.chatId,botUsername:currentDatabaseBotConfig.botUsername||'',updatedAt:nowISO()};delete restoredSettings.databaseBackupBot.backupKeyEncrypted;
           writeJSON('settings.json',restoredSettings);
           restoredBot=databaseBackupBotConfig();
         }
@@ -10620,7 +10625,7 @@ async function routeAPI(req,res,urlObj){
   // Obsolete remote-tree JSON backup format is retired. SQLite ZIP archives are the supported format.
   if(p==='/api/admin/database/backup'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    return json(res,410,{ok:false,disabled:true,error:'صيغة النسخ القديمة لم تعد مدعومة. استخدم ملف ZIP العادي من بوت تيليجرام أو قسم قاعدة البيانات؛ النسخ القديمة ZIP.ENC فقط قد تحتاج مفتاحها الأصلي.'});
+    return json(res,410,{ok:false,disabled:true,error:'صيغة النسخ القديمة لم تعد مدعومة. استخدم ملف ZIP العادي من بوت تيليجرام أو قسم قاعدة البيانات. لا توجد مفاتيح نسخ احتياطي.'});
   }
   if(false&&p==='/api/admin/database/backup'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -10647,7 +10652,7 @@ async function routeAPI(req,res,urlObj){
   // Old remote-tree JSON restore is retired. Restore only verified SQLite ZIP archives.
   if(p==='/api/admin/database/restore'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    return json(res,410,{ok:false,disabled:true,error:'استعادة النسخ القديمة معطّلة. استخدم ZIP أو ZIP.ENC لاستعادة قاعدة SQLite.'});
+    return json(res,410,{ok:false,disabled:true,error:'استعادة النسخ القديمة معطّلة. استخدم ملف ZIP العادي لاستعادة قاعدة SQLite؛ لا تدعم الاستعادة ZIP.ENC ولا تطلب أي مفتاح.'});
   }
   if(false&&p==='/api/admin/database/restore'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});

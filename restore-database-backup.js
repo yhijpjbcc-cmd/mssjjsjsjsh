@@ -1,7 +1,7 @@
 'use strict';
 
-// Restore a plain Sada Iraq Telegram ZIP backup into the persistent data directory.
-// Legacy SADAENC1 ZIP.ENC archives remain supported when the original backup key is supplied.
+// Restore a plain, unencrypted Sada Iraq ZIP backup into the persistent data directory.
+// Archive encryption and user-supplied backup keys are intentionally unsupported.
 // Usage: SADA_DATA_DIR=/data node restore-database-backup.js backup.zip [--replace]
 const fs = require('node:fs');
 const path = require('node:path');
@@ -9,18 +9,15 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { DatabaseSync } = require('node:sqlite');
 
-function decryptArchive(input, secret) {
+const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
+const MAX_TOTAL_UNCOMPRESSED_BYTES = 300 * 1024 * 1024;
+function decryptArchive(input) {
   const data = Buffer.isBuffer(input) ? input : fs.readFileSync(input);
-  // The Telegram bot sends SADAENC1-wrapped encrypted ZIP files (.zip.enc).
-  // Also accept a plain ZIP export from the same app after its normal manifest/SQLite checks.
   if (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50) return Buffer.from(data);
-  if (data.length < 36 || data.subarray(0, 8).toString('ascii') !== 'SADAENC1') throw new Error('صيغة النسخة غير صحيحة؛ ارفع ZIP أو النسخة المشفرة الصادرة من بوت صدى العراق.');
-  if (String(secret || '').length < 24) throw new Error('مفتاح فك تشفير النسخة غير موجود أو غير صحيح. احفظ إعدادات بوت قاعدة البيانات نفسها التي أنشأت النسخة.');
-  const key = crypto.scryptSync(String(secret), 'SadaIraq|database-backup|v1', 32);
-  const iv = data.subarray(8, 20), tag = data.subarray(20, 36), ciphertext = data.subarray(36);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  if (data.length >= 8 && data.subarray(0, 8).toString('ascii') === 'SADAENC1') {
+    throw new Error('هذه نسخة ZIP.ENC قديمة ومشفّرة؛ النظام الحالي يقبل نسخ ZIP العادية فقط ولا يطلب أو يستخدم أي مفتاح فك تشفير. أنشئ نسخة ZIP عادية من إصدار صدى العراق الحالي.');
+  }
+  throw new Error('صيغة النسخة غير صحيحة؛ ارفع ملف ZIP العادي الصادر من صدى العراق. لا يلزم أي مفتاح تشفير أو فك تشفير.');
 }
 function crc32(buffer) {
   let crc = 0xFFFFFFFF;
@@ -54,20 +51,26 @@ function unzipEntries(buffer) {
     if (name.endsWith('/')) continue;
     if (seenNames.has(normalized)) throw new Error('النسخة تحتوي ملفاً مكرراً: ' + normalized);
     seenNames.add(normalized);
-    if ((flags & 1) || (flags & ~(0x0808)) || ![0, 8].includes(method) || size > 100 * 1024 * 1024) throw new Error('ملف داخلي مشفر بكلمة مرور أو يستخدم تنسيق ضغط غير مدعوم أو يتجاوز الحد المسموح.');
+    if (flags & (0x0001 | 0x0040 | 0x2000)) throw new Error('الملف الداخلي «' + normalized + '» مشفّر بكلمة مرور. النسخ المدعومة يجب أن تكون ZIP عادية غير مشفّرة.');
+    // Accept ordinary ZIP UTF-8 names, data descriptors, and the two standard
+    // DEFLATE compression-option bits used by common ZIP writers.
+    const unsupportedFlags = flags & ~(0x080E);
+    if (unsupportedFlags) throw new Error('إعداد ZIP غير مدعوم في الملف الداخلي «' + normalized + '» (flags=0x' + flags.toString(16) + ').');
+    if (![0, 8].includes(method)) throw new Error('طريقة ضغط غير مدعومة في الملف الداخلي «' + normalized + '» (method=' + method + ').');
+    if (size > MAX_ENTRY_BYTES) throw new Error('الملف الداخلي «' + normalized + '» حجمه ' + (size / 1024 / 1024).toFixed(1) + ' MB ويتجاوز الحد الآمن ' + (MAX_ENTRY_BYTES / 1024 / 1024) + ' MB.');
     const isSensitiveServerFile=/(?:^|\/)\.sada-(?:database-backup-key|session-secret|encryption-key)$/i.test(normalized) || /(?:^|\/)\.env(?:\.|$)/i.test(normalized) || /(?:^|\/)(?:id_rsa|id_ed25519|private-key(?:\.[^/]*)?|firebase-service-account\.json|firebase-connection\.json)$/i.test(normalized) || /\.(?:pem|p12|pfx)$/i.test(normalized);
-    total += size; if (total > 300 * 1024 * 1024) throw new Error('الحجم الإجمالي بعد فك الضغط يتجاوز 300 ميغابايت.');
+    total += size; if (total > MAX_TOTAL_UNCOMPRESSED_BYTES) throw new Error('الحجم الإجمالي لملفات ZIP بعد فك الضغط يتجاوز الحد الآمن ' + (MAX_TOTAL_UNCOMPRESSED_BYTES / 1024 / 1024) + ' MB.');
     if (offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== 0x04034b50) throw new Error('رأس ملف ZIP الداخلي تالف.');
     const localFlags = buffer.readUInt16LE(offset + 6), localMethod = buffer.readUInt16LE(offset + 8);
     const localNameLen = buffer.readUInt16LE(offset + 26), localExtraLen = buffer.readUInt16LE(offset + 28);
     const localNameStart = offset + 30, localNameEnd = localNameStart + localNameLen;
     if (localNameEnd + localExtraLen > buffer.length) throw new Error('رأس اسم ملف ZIP الداخلي غير مكتمل.');
     const localName = buffer.subarray(localNameStart, localNameEnd).toString('utf8').replace(/\\/g, '/');
-    if (localName !== normalized || localMethod !== method || localFlags !== flags || (localFlags & ~(0x0808))) throw new Error('اسم أو إعدادات الملف المحلي لا تطابق فهرس ZIP: ' + normalized);
+    if (localName !== normalized || localMethod !== method || localFlags !== flags || (localFlags & ~(0x080E)) || (localFlags & (0x0001 | 0x0040 | 0x2000))) throw new Error('اسم أو إعدادات الملف المحلي لا تطابق فهرس ZIP أو تحتوي تشفيراً غير مسموح: ' + normalized);
     const dataStart = localNameEnd + localExtraLen, dataEnd = dataStart + compressedSize;
     if (dataEnd > cdOffset || dataEnd > buffer.length) throw new Error('بيانات ملف داخل ZIP غير مكتملة أو تتداخل مع الفهرس.');
     const compressed = buffer.subarray(dataStart, dataEnd);
-    const out = method === 0 ? Buffer.from(compressed) : zlib.inflateRawSync(compressed, { maxOutputLength: 100 * 1024 * 1024 });
+    const out = method === 0 ? Buffer.from(compressed) : zlib.inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_BYTES });
     if (out.length !== size || crc32(out) !== crc) throw new Error('تعذر التحقق من سلامة الملف: ' + normalized);
     if (isSensitiveServerFile) skippedSensitiveFiles.push(normalized);
     else files.set(normalized, out);
@@ -270,11 +273,11 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
   return { restored, providerCount: normalizedProviders.length, credentialUnavailable };
 }
 
-function restore({ archivePath, dataDir, backupKey, replace = false }) {
+function restore({ archivePath, dataDir, replace = false }) {
   const root = path.resolve(dataDir);
   if (!root || root === path.parse(root).root) throw new Error('SADA_DATA_DIR غير مضبوط على مجلد بيانات مخصص مثل /data.');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const zip = decryptArchive(archivePath, backupKey);
+  const zip = decryptArchive(archivePath);
   const entries = unzipEntries(zip);
   const manifestBytes = entries.get('manifest.json');
   if (!manifestBytes) throw new Error('ملف manifest.json غير موجود.');
@@ -379,9 +382,9 @@ if (require.main === module) {
   const archivePath = process.argv[2];
   const replace = process.argv.includes('--replace');
   try {
-    if (!archivePath) throw new Error('الاستخدام: SADA_DATA_DIR=/data node restore-database-backup.js backup.zip [--replace]؛ للنسخ القديمة ZIP.ENC أضف مفتاح النسخة الأصلي SADA_DATABASE_BACKUP_KEY.');
-    const result = restore({ archivePath, dataDir: process.env.SADA_DATA_DIR || process.env.DATA_DIR || '/data', backupKey: process.env.SADA_DATABASE_BACKUP_KEY, replace });
+    if (!archivePath) throw new Error('الاستخدام: SADA_DATA_DIR=/data node restore-database-backup.js backup.zip [--replace]. يقبل النظام ZIP عادي فقط ولا يستخدم مفاتيح تشفير.');
+    const result = restore({ archivePath, dataDir: process.env.SADA_DATA_DIR || process.env.DATA_DIR || '/data', replace });
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } catch (error) { process.stderr.write('[RESTORE_FAILED] ' + String(error.message || error) + '\n'); process.exitCode = 1; }
 }
-module.exports = { decryptArchive, unzipEntries, restore, rollbackRestore, finalizeRestore, recoverInterruptedRestores };
+module.exports = { decryptArchive, unzipEntries, restore, rollbackRestore, finalizeRestore, recoverInterruptedRestores, MAX_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES };
