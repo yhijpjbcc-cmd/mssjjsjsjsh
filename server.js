@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.6-PLAIN-ZIP-RESTORE-20261206';
+const BUILD_ID = 'SADA-4.0-R27.7-RESTORE-FAST-LAZY-CATALOG-INDEX-20261206';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -976,7 +976,7 @@ function catalogPlatformScope(value){
   for(const [scope,aliases] of Object.entries(CATALOG_PLATFORM_ALIASES))if(aliases.some(alias=>{const k=normalizeCatalogLabel(alias).normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/[\s._-]+/g,'');return raw===k||raw.includes(k)}))return scope;
   return '';
 }
-function catalogRowHasPlatform(row,scope,metaRoot={}){
+function catalogRowHasPlatform(row,scope,metaRoot={},metaNameIndex=null){
   // The All page is an aggregate view. New records carry explicit, independent
   // platform memberships; SadaIraq is a real platform, not an alias for All.
   if(row?.platformsExplicit===true||row?.explicitPlatformMembership===true){
@@ -990,7 +990,8 @@ function catalogRowHasPlatform(row,scope,metaRoot={}){
   if(values.length)return values.some(value=>catalogPlatformScope(value)===scope);
   const aliases=Object.values(CATALOG_PLATFORM_ALIASES[scope]||[]).map(normalizeCatalogLabel);
   return catalogRowGroups(row).some(group=>{
-    const meta=Object.values(metaRoot||{}).find(value=>normalizeCatalogLabel(value?.name||'')===normalizeCatalogLabel(group));
+    const normalizedGroup=normalizeCatalogLabel(group);
+    const meta=metaNameIndex?metaNameIndex.get(normalizedGroup):Object.values(metaRoot||{}).find(value=>normalizeCatalogLabel(value?.name||'')===normalizedGroup);
     if(meta?.globalCatalogSection===true||meta?.isGlobalCatalogSection===true)return scope==='all'||scope==='sadairaq';
     const metaName=normalizeCatalogLabel(meta?.name||group);
     if([...CATALOG_GLOBAL_SECTION_ALIASES,...CATALOG_LEGACY_GLOBAL_SECTION_NAMES].some(alias=>normalizeCatalogLabel(alias)===metaName))return scope==='all'||scope==='sadairaq';
@@ -1010,75 +1011,39 @@ function applyCatalogPinnedPositions(entries){
 }
 
 const LOCAL_PLATFORM_INDEX_SCOPES=Object.freeze(Object.keys(CATALOG_PLATFORM_ALIASES));
-let LOCAL_PLATFORM_INDEX_REBUILDING=false,LOCAL_PLATFORM_INDEX_LAST_REVISION=-1;
-function localPlatformCategoryKey(name){return Buffer.from(String(name||''),'utf8').toString('base64url').slice(0,120)||'empty';}
+// Platform-specific full service copies are a legacy materialized index. Catalog reads
+// are already derived from the canonical SQLite roots (services/categoryMeta/providerServices)
+// and no runtime route needs those duplicated copies. Rebuilding them synchronously used to
+// hydrate 334k+ SQLite nodes, allocate hundreds of MB, and rewrite the whole platforms tree
+// after restore, every server boot, and many catalog edits. Keep any existing legacy index
+// untouched for rollback/compatibility; derive sections from canonical roots on demand instead.
 function rebuildLocalPlatformIndexes(){
-  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB||LOCAL_PLATFORM_INDEX_REBUILDING)return {skipped:true};
-  LOCAL_PLATFORM_INDEX_REBUILDING=true;
-  try{
-    const servicesRoot=catalogObject(LOCAL_DB.get('services'));
-    const freeRoot=catalogObject(LOCAL_DB.get('adminFreeServices'));
-    const manualRoot=catalogObject(LOCAL_DB.get('manualServices'));
-    const providerRoot=catalogObject(LOCAL_DB.get('providerServices'));
-    const metaRoot=catalogObject(LOCAL_DB.get('categoryMeta'));
-    const allRows={...servicesRoot,...freeRoot,...manualRoot};
-    const next={};
-    for(const scope of LOCAL_PLATFORM_INDEX_SCOPES){
-      const scoped={services:{},freeServices:{},manualServices:{},providerServices:{},categories:{},sections:{},providerIds:{}};
-      for(const [key,row] of Object.entries(allRows)){
-        if(!row||typeof row!=='object'||Array.isArray(row)||!catalogRowHasPlatform(row,scope,metaRoot))continue;
-        scoped.services[key]=row;
-        if(row.adminFreeService===true||Object.prototype.hasOwnProperty.call(freeRoot,key))scoped.freeServices[key]=row;
-        if(row.serviceKind==='manual_support'||Object.prototype.hasOwnProperty.call(manualRoot,key))scoped.manualServices[key]=row;
-        const providerId=String(row.providerId||row.provider_id||row.provider||'').trim();if(providerId)scoped.providerIds[providerId]=true;
-      }
-      const includedKeys=new Set(Object.keys(scoped.services));
-      for(const [key,row] of Object.entries(providerRoot)){
-        if(!row||typeof row!=='object'||Array.isArray(row))continue;
-        const linkedKey=String(row.serviceKey||row.serviceId||row.originalServiceId||key);
-        if(includedKeys.has(linkedKey)||catalogRowHasPlatform(row,scope,metaRoot))scoped.providerServices[key]=row;
-      }
-      const names=new Map();
-      for(const [serviceKey,row] of Object.entries(scoped.services))for(const name of catalogRowGroups(row)){
-        const normalized=normalizeCatalogLabel(name);if(normalized&&!names.has(normalized))names.set(normalized,{name:String(name),serviceKeys:[]});
-        if(normalized)names.get(normalized).serviceKeys.push(serviceKey);
-      }
-      for(const [metaKey,meta] of Object.entries(metaRoot)){
-        if(!meta||typeof meta!=='object'||Array.isArray(meta))continue;
-        const name=String(meta.name||metaKey),normalized=normalizeCatalogLabel(name);
-        const linked=Array.isArray(meta.serviceKeys)?meta.serviceKeys.map(String).filter(key=>includedKeys.has(key)):[];
-        const serviceLinked=names.get(normalized);
-        const explicit=catalogRowHasPlatform(meta,scope,metaRoot);
-        if(scope==='all'||linked.length||serviceLinked||explicit){
-          const keys=[...new Set([...(serviceLinked?.serviceKeys||[]),...linked])];
-          if(keys.length||explicit||scope==='all'){
-            const item={...meta,name,serviceKeys:keys,serviceCount:keys.length,platformScope:scope};
-            scoped.categories[metaKey]=item;
-            names.set(normalized,{name,serviceKeys:keys});
-          }
-        }
-      }
-      for(const [normalized,section] of names){
-        const existing=Object.values(scoped.categories).find(item=>normalizeCatalogLabel(item.name)===normalized);
-        if(!existing){const key=localPlatformCategoryKey(section.name);scoped.categories[key]={name:section.name,serviceKeys:[...new Set(section.serviceKeys)],serviceCount:new Set(section.serviceKeys).size,platformScope:scope,derived:true};}
-        const key=localPlatformCategoryKey(section.name);
-        scoped.sections[key]={name:section.name,serviceKeys:[...new Set(section.serviceKeys)],count:new Set(section.serviceKeys).size};
-      }
-      scoped.providerIds=Object.keys(scoped.providerIds).reduce((out,id)=>{out[id]=true;return out;},{});
-      const total=Object.keys(scoped.services).length;
-      next[scope]={...scoped,stats:{services:total,categories:Object.keys(scoped.categories).length,providers:Object.keys(scoped.providerIds).length,updatedAt:nowISO()}};
-    }
-    LOCAL_DB.set('platforms',next);
-    LOCAL_PLATFORM_INDEX_LAST_REVISION=LOCAL_DB.status().revision;
-    return {ok:true,scopes:LOCAL_PLATFORM_INDEX_SCOPES.length,services:Object.values(next).reduce((n,item)=>n+Number(item.stats?.services||0),0)};
-  }finally{LOCAL_PLATFORM_INDEX_REBUILDING=false;}
+  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {skipped:true,reason:'database-not-ready'};
+  // Invalidate derived sections after imports/restores/edits, but never rebuild the huge
+  // denormalized legacy platform tree. Canonical SQLite roots remain authoritative.
+  invalidateCatalogSectionIndexCache();
+  return {ok:true,skipped:true,mode:'derived-on-demand',preservedLegacyIndex:true,scopes:LOCAL_PLATFORM_INDEX_SCOPES.length};
 }
 
+const LOCAL_CATALOG_SECTION_INDEX_CACHE=new Map();
+let LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;
+function invalidateCatalogSectionIndexCache(){
+  LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();
+  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
+}
 function catalogSectionIndexForPlatform(platformValue){
   const scope=catalogPlatformScope(platformValue);if(!scope)return {ok:false,error:'المنصة المختارة غير معروفة'};
+  const revision=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
+  if(revision>=0&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
+  const cached=revision>=0?LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope):null;
+  if(cached)return cached;
   const metaRoot=catalogObject(readJSON('category_meta.json',{}));
+  const metaByNormalizedName=new Map();
+  for(const [metaKey,meta] of Object.entries(metaRoot)){const normalized=normalizeCatalogLabel(meta?.name||metaKey);if(normalized&&!metaByNormalizedName.has(normalized))metaByNormalizedName.set(normalized,meta);}
+
   const services={...catalogObject(readJSON('services.json',{})),...catalogObject(readAdminFreeServices()),...catalogObject(readAdminManualServices())};
   const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
+  const catalogOrder=catalogObject(catalogSettings.catalogOrder||{});
   const deletedSectionNames=new Set(Object.values(catalogObject(catalogSettings.catalogDeletedSections)).map(row=>normalizeCatalogLabel(row?.normalizedName||row?.name||'')).filter(Boolean));
   const serviceAliasIndex=new Map();for(const [serviceKey,row] of Object.entries(services)){for(const alias of catalogServiceRowAliases(row,serviceKey)){const list=serviceAliasIndex.get(alias)||[];if(!list.includes(serviceKey))list.push(serviceKey);serviceAliasIndex.set(alias,list);}}
   // A category's explicit platform membership is more specific than the service's
@@ -1087,14 +1052,14 @@ function catalogSectionIndexForPlatform(platformValue){
   const sectionPlatformAllows=(group,row)=>{
     if(scope==='all')return true;
     const target=normalizeCatalogLabel(group);
-    const meta=Object.values(metaRoot).find(value=>normalizeCatalogLabel(value?.name||'')===target);
+    const meta=metaByNormalizedName.get(target);
     if(meta&&(meta.platformsExplicit===true||meta.explicitPlatformMembership===true)){
       const raw=Array.isArray(meta.platforms)?meta.platforms:(meta.platform?[meta.platform]:[]);
       const memberships=raw.map(catalogPlatformScope).filter(Boolean);
       if(memberships.includes('all'))return scope==='all';
       return memberships.includes(scope);
     }
-    return catalogRowHasPlatform(row,scope,metaRoot);
+    return catalogRowHasPlatform(row,scope,metaRoot,metaByNormalizedName);
   };
   const byName=new Map();
   const add=(name,row=null)=>{
@@ -1136,21 +1101,23 @@ function catalogSectionIndexForPlatform(platformValue){
       for(const {serviceKey,row} of linkedRows)add(name,{...row,fbKey:row.fbKey||serviceKey});
     }
   }
-  const settings=catalogObject(readJSON('catalog_settings.json',{})).catalogOrder||{};
-  const scoped=catalogObject(catalogObject(settings.platforms)[scope]);
+  const scoped=catalogObject(catalogOrder.platforms&&catalogOrder.platforms[scope]);
   const pins=catalogObject(scoped.pinnedPositions);
-  const pinFor=name=>{const match=Object.entries(pins).find(([key])=>normalizeCatalogLabel(key)===normalizeCatalogLabel(name));const n=Number(match?.[1]);return Number.isInteger(n)&&n>0?n:null;};
+  const normalizedPins=new Map(Object.entries(pins).map(([key,value])=>[normalizeCatalogLabel(key),value]));
+  const pinFor=name=>{const n=Number(normalizedPins.get(normalizeCatalogLabel(name)));return Number.isInteger(n)&&n>0?n:null;};
   const entries=[...byName.values()].map(entry=>{
     const {_serviceKeySet,...publicEntry}=entry;
-    const metaMatch=Object.entries(metaRoot).find(([key,value])=>normalizeCatalogLabel(value?.name||key)===normalizeCatalogLabel(entry.name));
-    const badge=metaMatch?.[1]?.newBadge&&typeof metaMatch[1].newBadge==='object'?metaMatch[1].newBadge:{};
+    const metaMatch=metaByNormalizedName.get(normalizeCatalogLabel(entry.name));
+    const badge=metaMatch?.newBadge&&typeof metaMatch.newBadge==='object'?metaMatch.newBadge:{};
     const badgeExpiry=Date.parse(String(badge.expiresAt||''));
     const badgeActive=badge.enabled===true&&Number.isFinite(badgeExpiry)&&badgeExpiry>Date.now();
     return {...publicEntry,pinPosition:pinFor(entry.name),newBadge:badgeActive,newBadgeExpiresAt:badgeActive?new Date(badgeExpiry).toISOString():'',newBadgeDurationDays:badgeActive?Math.max(1,Number(badge.durationDays)||1):0};
   });
   // Pinned positions are absolute slots; all other sections fill gaps in ascending price order.
   const ordered=applyCatalogPinnedPositions(entries);
-  return {ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
+  const result={ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
+  if(revision>=0&&LOCAL_DB?.revision?.()===revision)LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
+  return result;
 }
 
 // Remove stale section metadata that no longer points to any real service. This is run
@@ -9951,10 +9918,11 @@ async function routeAPI(req,res,urlObj){
       const services=catalogObject(readJSON('services.json',{}));
       const categories=catalogObject(readJSON('category_meta.json',{}));
       const providers=catalogObject(readJSON('provider_services.json',{}));
-      const platformIndexes=catalogObject(LOCAL_DB?.get('platforms')||{});
-      const platformCounts=Object.fromEntries(Object.entries(platformIndexes).map(([platform,index])=>[platform,{services:Object.values(index?.services||{}).reduce((n,rows)=>n+(Array.isArray(rows)?rows.length:0),0),categories:Array.isArray(index?.categories)?index.categories.length:0}]));
+      // Do not hydrate platforms/ here: its legacy full-copy index can contain hundreds
+      // of thousands of duplicate nodes. The canonical roots above are authoritative.
+      const platformCounts=Object.fromEntries(LOCAL_PLATFORM_INDEX_SCOPES.map(platform=>[platform,{mode:'derived-on-demand',indexed:false}]));
       const db=LOCAL_DB?.status?.()||{ready:false,nodeCount:0};
-      return json(res,200,{ok:!!db.ready,storageMode:'sqlite-local-primary',sourceOfTruth:'sqlite',sqliteServicesCount:Object.keys(services).length,sqliteCategoriesCount:Object.keys(categories).length,sqliteProviderServiceCount:Object.keys(providers).length,platformCounts,databaseReady:!!db.ready,databaseNodeCount:Number(db.nodeCount||0),persistentVolumeConfigured:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'كل الفحص والبيانات محلية داخل SQLite على مساحة التخزين الدائمة.':'اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data حتى تبقى قاعدة البيانات بعد إعادة النشر.'});
+      return json(res,200,{ok:!!db.ready,storageMode:'sqlite-local-primary',sourceOfTruth:'sqlite',sqliteServicesCount:Object.keys(services).length,sqliteCategoriesCount:Object.keys(categories).length,sqliteProviderServiceCount:Object.keys(providers).length,platformCounts,platformIndexMode:'derived-on-demand',databaseReady:!!db.ready,databaseNodeCount:Number(db.nodeCount||0),persistentVolumeConfigured:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'كل الفحص والبيانات محلية داخل SQLite على مساحة التخزين الدائمة.':'اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data حتى تبقى قاعدة البيانات بعد إعادة النشر.'});
     }catch(e){return json(res,503,{ok:false,error:'تعذر فحص فهارس قاعدة SQLite المحلية: '+String(e.message||e).slice(0,160)});}
   }
   if(p==='/api/admin/catalog/migration'&&req.method==='POST'){

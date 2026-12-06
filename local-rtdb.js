@@ -254,7 +254,7 @@ function createLocalRtdb(options = {}) {
     return target;
   }
   function close() { try { db.close(); } catch {} }
-  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, importRoot, exportRoot, status, backupTo, close, _db: db };
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, importRoot, exportRoot, status, revision: getRevision, backupTo, close, _db: db };
 }
 
 module.exports = { createLocalRtdb, normalizePath };
