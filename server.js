@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.2-ORDER-RECEIPT-STATUS-SEQUENCE-STATIC-OFFER-LOGO-CLEAN-SERVICE-NAMES-20261206';
+const BUILD_ID = 'SADA-4.0-R27.4-ALL-REQUESTS-FIXED-50-AUTO-CATALOG-20261206-ORDER-SEQUENCE-FIX';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2947,6 +2947,13 @@ function providerServiceCategories(row={},categoryIdMap=new Map(),locale='ar'){
   for(const object of objects)for(const key of alternate)if(object[key]!==undefined)add(object[key]);
   return names;
 }
+function providerServiceCategoryIds(row={}){
+  const ids=[],seen=new Set();
+  const objects=[row,row?.service,row?.data,row?.service_data,row?.serviceData,row?.metadata,row?.meta,row?.attributes,row?.details,row?.provider_data,row?.providerData].filter(object=>object&&typeof object==='object'&&!Array.isArray(object));
+  const keys=['category_id','categoryId','categoryID','category_ids','categoryIds','category_id_list','categoryIdList','service_category_id','serviceCategoryId','group_id','groupId','groupID','group_ids','groupIds','section_id','sectionId','sectionID','section_ids','sectionIds'];
+  for(const object of objects)for(const key of keys){const value=object[key];if(value===undefined||value===null)continue;for(const item of (Array.isArray(value)?value:[value])){const id=String(item??'').trim();if(id&&!seen.has(id)){seen.add(id);ids.push(id);}}}
+  return ids.slice(0,20);
+}
 function providerServiceCategory(row={},locale='ar'){return providerServiceCategories(row,new Map(),locale)[0]||'';}
 function providerCategoryCatalog(payload,serviceRows=[],locale='ar'){
   const byKey=new Map(),idMap=new Map();
@@ -3159,7 +3166,7 @@ function normalizeProviderServices(d,categoryIdMap=new Map(),locale='ar'){
     const categoryDescriptionArabic=providerCategoryDescription(x);
     const categoryDescriptionEnglish=providerCategoryDescriptionEnglish(x);
     const categoryDescription=locale==='en'?(categoryDescriptionEnglish||categoryDescriptionArabic):(categoryDescriptionArabic||categoryDescriptionEnglish);
-    output.push({...x,service:id,name,providerServiceNameArabic:nameArabic,providerServiceNameEnglish:nameEnglish,description,providerDescription:description,descriptionArabic,descriptionEnglish,providerDescriptionArabic:descriptionArabic,providerDescriptionEnglish:descriptionEnglish,category,providerCategory:category,categories,providerCategories:categories,categoryDescription,providerCategoryDescription:categoryDescription,categoryDescriptionArabic,categoryDescriptionEnglish});
+    output.push({...x,service:id,name,rate,ratePresent,providerServiceNameArabic:nameArabic,providerServiceNameEnglish:nameEnglish,description,providerDescription:description,descriptionArabic,descriptionEnglish,providerDescriptionArabic:descriptionArabic,providerDescriptionEnglish:descriptionEnglish,category,providerCategory:category,categories,providerCategories:categories,categoryDescription,providerCategoryDescription:categoryDescription,categoryDescriptionArabic,categoryDescriptionEnglish});
   }
   return output;
 }
@@ -3474,7 +3481,18 @@ async function resolveProviderDiagnosticsInput(body={}){
 }
 
 function userFromSession(req){ const s=session(req); return (s?.role==='user'||s?.role==='admin') ? String(s.username||'') : ''; }
-function appendJsonLedger(file,entry){ const arr=readJSON(file,[]); const next=Array.isArray(arr)?arr:[]; next.push(entry); writeJSON(file,next.slice(-5000)); }
+function nullableFiniteNumber(value){if(value===null||value===undefined||value==='')return null;const n=Number(value);return Number.isFinite(n)?n:null;}
+function appendJsonLedger(file,entry){ const arr=readJSON(file,[]); const next=Array.isArray(arr)?arr:[]; next.push(entry); writeJSON(file,next.slice(-10000)); }
+function recordOrderWalletLedger(entry){
+  const id=String(entry?.id||'').trim();if(!id)throw new Error('معرّف حركة الرصيد مطلوب.');
+  const current=readJSON('balance_ledger.json',[]),rows=Array.isArray(current)?current:[];
+  const index=rows.findIndex(row=>String(row?.id||'')===id);
+  if(index>=0)rows[index]={...rows[index],...entry};else rows.push(entry);
+  writeJSON('balance_ledger.json',rows.slice(-10000));
+  const verify=readJSON('balance_ledger.json',[]);
+  if(!Array.isArray(verify)||!verify.some(row=>String(row?.id||'')===id&&String(row?.state||'')===String(entry.state||'')))throw new Error('لم يتم تأكيد حفظ حركة الرصيد في سجل SQLite.');
+  return true;
+}
 
 // SQLite is the canonical order database. These per-user files are a durable read-through
 // archive under DATA, used to render orders immediately after a page refresh or redeploy.
@@ -3638,9 +3656,16 @@ async function ensurePublicOrderCounter(options={}){
     }catch(e){throw new Error('تعذر قراءة تسلسل أرقام الطلبات من SQLite: '+String(e.message||e).slice(0,110));}
     let current=publicOrderCounterNumber(counter);
     const initialized=!!(meta&&typeof meta==='object'&&meta.version==='R27.2'&&meta.initialized===true);
+    const excludedIdentity=String(options.excludeOrderIdentity||'').trim();
+    const excludedOwner=String(options.excludeOrderOwner||'').trim().toLowerCase();
+    const isCurrentInFlightOrder=item=>!!excludedIdentity&&getOrderIdentity(item?.row)===excludedIdentity&&(!excludedOwner||getOrderOwner(item?.row).toLowerCase()===excludedOwner);
     if(!initialized||forceScan){
       try{root=await firebaseGetJson('orders',20000);}catch(e){throw new Error('تعذر قراءة سجل الطلبات لترتيب الأرقام بأمان: '+String(e.message||e).slice(0,110));}
-      const items=publicOrderSequenceRows(root);
+      // An accepted provider attempt can already exist in the orders table before
+      // its public number is attached. Exclude only that exact in-flight order
+      // from legacy backfill, otherwise it gets a number and the allocator then
+      // consumes another one for the same order (e.g. first order becomes #3).
+      const items=publicOrderSequenceRows(root).filter(item=>!isCurrentInFlightOrder(item));
       if(!initialized){
         const updates={},cachedRows=[];let index=0;
         for(const item of items){
@@ -3668,7 +3693,7 @@ async function ensurePublicOrderCounter(options={}){
         await firebaseWriteJson(PUBLIC_ORDER_COUNTER_PATH,current,10000);
         await firebaseWriteJson(PUBLIC_ORDER_COUNTER_META_PATH,{version:'R27.2',initialized:true,total:index,migratedAt:nowISO(),updatedAt:nowISO()},10000);
       }else{
-        const missing=items.filter(item=>!validPublicOrderNo(item.row.publicOrderNo||item.row.publicOrderNumber));
+        const missing=items.filter(item=>!isCurrentInFlightOrder(item)&&!validPublicOrderNo(item.row.publicOrderNo||item.row.publicOrderNumber));
         if(missing.length){
           const updates={},cachedRows=[];
           for(const item of missing){const no=String(++current),row={...item.row,publicOrderNo:no,publicOrderNumber:no};for(const key of item.keys){updates['orders/'+key+'/publicOrderNo']=no;updates['orders/'+key+'/publicOrderNumber']=no;}cachedRows.push(row);}
@@ -3689,9 +3714,9 @@ async function ensurePublicOrderCounter(options={}){
   })().finally(()=>{PUBLIC_ORDER_COUNTER_INIT_PROMISE=null;});
   return PUBLIC_ORDER_COUNTER_INIT_PROMISE;
 }
-async function nextPublicOrderNumber(){
+async function nextPublicOrderNumber(options={}){
   return withSiteOrderLock(async()=>{
-    await ensurePublicOrderCounter();
+    await ensurePublicOrderCounter(options);
     const tx=await firebaseTransaction(PUBLIC_ORDER_COUNTER_PATH,current=>{
       const present=publicOrderCounterNumber(current),next=present+1;
       if(!Number.isSafeInteger(next)||next<1||next>999999999)throw new Error('تعذر تخصيص رقم طلب الموقع');
@@ -3709,7 +3734,7 @@ function siteOrderById(id){ return readJSON('orders.json',[]).find(o=>String(o.i
 async function persistOrderToSQLite(order){
   if(!order||typeof order!=='object'||!String(order.id||''))throw new Error('لا يمكن حفظ طلب بلا رقم.');
   if(!validPublicOrderNo(order.publicOrderNo||order.publicOrderNumber)){
-    const publicNo=await nextPublicOrderNumber();
+    const publicNo=await nextPublicOrderNumber({excludeOrderIdentity:String(order.id||''),excludeOrderOwner:String(order.user||order.username||order.userName||'')});
     order.publicOrderNo=publicNo;order.publicOrderNumber=publicNo;
   }
   const key=firebaseSafeKey(order.id),pathName='orders/'+key;
@@ -5376,35 +5401,47 @@ async function runRefundReconciliationMonitor(){
   }catch(e){console.warn('refund reconciliation monitor:',String(e.message||e).slice(0,160));}finally{runRefundReconciliationMonitor.running=false;}
 }
 
-const DEFAULT_GLOBAL_PRICING={markupPct:100,autoSync:true,intervalHours:1,intervalMinutes:5,lastAttemptAt:null,lastSuccessAt:null,lastUpdatedAt:null,lastResult:null,lastError:''};
+const FIXED_PROVIDER_MARKUP_PCT=50;
+const DEFAULT_GLOBAL_PRICING={markupPct:FIXED_PROVIDER_MARKUP_PCT,autoSync:true,intervalHours:1,intervalMinutes:1,lastAttemptAt:null,lastSuccessAt:null,lastUpdatedAt:null,lastResult:null,lastError:''};
 function cleanGlobalPricing(v={}){
-  const pct=Number(v.markupPct??v.markup??DEFAULT_GLOBAL_PRICING.markupPct);
   const interval=Number(v.intervalHours??DEFAULT_GLOBAL_PRICING.intervalHours);
-  const mins=Number(v.intervalMinutes);return {...DEFAULT_GLOBAL_PRICING,...v,markupPct:Number.isFinite(pct)?Math.max(0,Math.min(1000,pct)):100,autoSync:v.autoSync!==false,intervalHours:[1,3,6,12,24].includes(interval)?interval:1,intervalMinutes:[5,10,15,30,60].includes(mins)?mins:5};
+  // The business rule is fixed: every provider service, old or new, uses a 50% markup.
+  // Ignore stale persisted/admin values rather than letting an old per-service setting
+  // or an outdated panel silently underprice the catalogue.
+  return {...DEFAULT_GLOBAL_PRICING,...v,markupPct:FIXED_PROVIDER_MARKUP_PCT,autoSync:v.autoSync!==false,intervalHours:[1,3,6,12,24].includes(interval)?interval:1,intervalMinutes:1};
 }
 function localGlobalPricing(){const settings=readJSON('settings.json',{});return cleanGlobalPricing(settings.pricing||{});}
+function globalPricingRevisionMs(value={}){
+  return Math.max(...['lastUpdatedAt','lastAttemptAt','lastSuccessAt'].map(key=>Date.parse(String(value?.[key]||''))||0));
+}
 async function getGlobalPricing(){
   const local=localGlobalPricing();
-  if(LOCAL_DATABASE_PRIMARY)return local;
-  try{const remote=await firebaseGetJson('config/pricing',4500);if(remote&&typeof remote==='object'&&!Array.isArray(remote)){const r=cleanGlobalPricing(remote);const lt=Date.parse(local.lastUpdatedAt||'')||0,rt=Date.parse(r.lastUpdatedAt||'')||0;return rt>=lt?r:local;}}catch(_){}
+  try{
+    const stored=await firebaseGetJson(LOCAL_DATABASE_PRIMARY?'pricing/settings':'config/pricing',6000);
+    if(stored&&typeof stored==='object'&&!Array.isArray(stored)){
+      const value=cleanGlobalPricing(stored);
+      // A sync attempt/result is a new settings revision too. Comparing only lastUpdatedAt
+      // caused SQLite to keep returning an older snapshot after a fresh one-minute poll.
+      return globalPricingRevisionMs(value)>=globalPricingRevisionMs(local)?value:local;
+    }
+  }catch(_){}
   return local;
 }
 async function saveGlobalPricing(v){
   PRICE_GUARD_CFG.at=0;const p=cleanGlobalPricing(v);p.lastUpdatedAt=nowISO();p.lastError='';
   const settings=readJSON('settings.json',{});settings.pricing=p;writeJSON('settings.json',settings);
-  if(LOCAL_DATABASE_PRIMARY){return {pricing:p,persistedRemotely:true,sqliteSaved:true,remoteError:'',storage:'sqlite'};}
   let persistedRemotely=false,remoteError='';
   try{
-    await firebaseWriteJson('config/pricing',p,9000);
-    const pricingCheck=await firebaseGetJson('config/pricing',6000);
-    if(!pricingCheck||Number(pricingCheck.markupPct)!==Number(p.markupPct)||String(pricingCheck.lastUpdatedAt||'')!==String(p.lastUpdatedAt))throw new Error('فشل التحقق من قراءة config/pricing بعد الحفظ');
-    // Keep the legacy import setting in sync too; old import dialogs read settings/markup.
+    const pathName=LOCAL_DATABASE_PRIMARY?'pricing/settings':'config/pricing';
+    await firebaseWriteJson(pathName,p,12000);
+    const pricingCheck=await firebaseGetJson(pathName,9000);
+    if(!pricingCheck||Number(pricingCheck.markupPct)!==Number(p.markupPct)||String(pricingCheck.lastUpdatedAt||'')!==String(p.lastUpdatedAt))throw new Error('فشل التحقق من قراءة إعدادات نسبة الربح بعد الحفظ');
     await firebaseWriteJson('settings/markup',p.markupPct,9000);
     const legacyCheck=await firebaseGetJson('settings/markup',6000);
     if(Number(legacyCheck)!==Number(p.markupPct))throw new Error('فشل التحقق من قراءة settings/markup بعد الحفظ');
     persistedRemotely=true;
   }catch(e){remoteError=String(e.message||e).slice(0,180)}
-  return {pricing:p,persistedRemotely,remoteError};
+  return {pricing:p,persistedRemotely,sqliteSaved:LOCAL_DATABASE_PRIMARY&&persistedRemotely,remoteError,storage:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase'};
 }
 function validRateField(s,keys){
   for(const k of keys){const v=s?.[k];if(v===undefined||v===null||String(v).trim()==='')continue;const n=Number(String(v).replace(/,/g,''));if(Number.isFinite(n)&&n>=0)return n;}return null;
@@ -5413,22 +5450,16 @@ function providerServiceKey(s){for(const k of ['providerServiceId','smmpartyId',
 function providerServiceRate(s){if(s&&s.ratePresent===false)return null;return validRateField(s,['rate','rate_usd','rateUsd','usd_rate','usdRate','rate_per_1000','ratePer1000','price_per_1000','pricePer1000','price','cost'])}
 function catalogRate(s){return validRateField(s,['providerRateUsd','smmRateUsd','baseProviderRateUsd','smmRate','provider_rate_usd'])}
 function serviceMarkupPct(row,fallbackPct=DEFAULT_GLOBAL_PRICING.markupPct){
-  const fallback=Number.isFinite(Number(fallbackPct))?Math.max(0,Math.min(1000,Number(fallbackPct))):DEFAULT_GLOBAL_PRICING.markupPct;
-  const raw=row?.markupPct;
-  const hasStored=raw!==undefined&&raw!==null&&String(raw).trim()!=='';
-  // A per-service value always wins. Only rows explicitly marked global (or without a value)
-  // follow the site-wide default; legacy numeric rows are preserved as service-specific.
-  if(hasStored&&String(row?.markupMode||'').toLowerCase()!=='global'){
-    const value=Number(raw);if(Number.isFinite(value))return Math.max(0,Math.min(5000,value));
-  }
-  return fallback;
+  // Fixed commercial policy: provider cost + exactly 50%, independent of stale row values.
+  return FIXED_PROVIDER_MARKUP_PCT;
 }
 function pricedPatch(s,base,pct){
-  const safePct=Number.isFinite(Number(pct))?Math.max(0,Math.min(5000,Number(pct))):DEFAULT_GLOBAL_PRICING.markupPct;
-  const hasStored=s?.markupPct!==undefined&&s?.markupPct!==null&&String(s.markupPct).trim()!=='';
-  const mode=String(s?.markupMode||'').toLowerCase()==='global'||!hasStored?'global':'service';
-  const sell=Number((base*(1+safePct/100)).toFixed(8));
-  return {sellingUsd:sell,price:Number((sell*FIXED_RATE).toFixed(6)),basePrice:Number((base*FIXED_RATE).toFixed(6)),providerRateUsd:base,smmRateUsd:base,smmRate:base,markupPct:safePct,markupMode:mode,priceSyncedAt:nowISO()};
+  const safePct=FIXED_PROVIDER_MARKUP_PCT;
+  const safeBase=Number(base),sell=Number((safeBase*(1+safePct/100)).toFixed(8));
+  const sellingIqd=Number((sell*FIXED_RATE).toFixed(6)),baseIqd=Number((safeBase*FIXED_RATE).toFixed(6));
+  // Keep every legacy/display price alias in sync with the canonical USD selling price.
+  // smmRate/providerRateUsd remain supplier cost; rate/rateUsd are customer selling price.
+  return {sellingUsd:sell,sellingPriceUsd:sell,rateUsd:sell,rate:sell,price:sellingIqd,basePrice:baseIqd,providerRateUsd:safeBase,smmRateUsd:safeBase,smmRate:safeBase,markupPct:safePct,markupMode:'global',priceSyncedAt:nowISO()};
 }
 // SQLite REST multi-path PATCH: write only fields that actually changed, never replace the whole row mid-flight.
 function appendServicePricePatch(out,key,values){for(const [field,value] of Object.entries(values))out[String(key)+'/'+field]=value;}
@@ -5442,29 +5473,30 @@ function appendChangedServicePatch(out,key,current,values){
   return Object.keys(changed).length;
 }
 async function applyCachedGlobalMarkup(pct){
+  pct=FIXED_PROVIDER_MARKUP_PCT;
   await ensureLocalServiceCatalogSeeded();
   return withCatalogMutationLock(async()=>{
     const root=readJSON('services.json',{});if(!root||typeof root!=='object'||Array.isArray(root))return {updated:0,skipped:0};
     const remoteRoot=catalogObject(await firebaseGetJson('services',18000));
     const patch={};let updated=0,skipped=0,remoteMissing=0;
     for(const [key,s] of Object.entries(root)){
-      if(!s||typeof s!=='object'||s.unapprovedAutoImport===true||s.adminFreeService===true||s.serviceKind==='manual_support')continue;
+      if(!s||typeof s!=='object'||s.unapprovedAutoImport===true||s.adminFreeService===true||s.free===true||s.isFree===true||s.serviceKind==='manual_support')continue;
       const pid=String(s.providerId||'').trim(),sid=providerServiceKey(s);if(!pid||!sid){skipped++;continue}
       const remoteRow=remoteRoot[key];if(!remoteRow||typeof remoteRow!=='object'||String(remoteRow.providerId||'').trim()!==pid||providerServiceKey(remoteRow)!==sid){skipped++;remoteMissing++;continue;}
-      if(!catalogValuesEqual(remoteRow.markupPct??null,s.markupPct??null)||!catalogValuesEqual(remoteRow.markupMode??null,s.markupMode??null)||!catalogValuesEqual(catalogRate(remoteRow),catalogRate(s))){skipped++;remoteMissing++;continue;}
-      const hasStoredMarkup=s.markupPct!==undefined&&s.markupPct!==null&&String(s.markupPct).trim()!=='';
-      // Saving the global default must not overwrite an explicitly stored per-service margin.
-      if(hasStoredMarkup&&String(s.markupMode||'').toLowerCase()!=='global'){skipped++;continue;}
-      const base=catalogRate(s);if(base===null){skipped++;continue}
-      const priced=pricedPatch(s,base,pct);appendServicePricePatch(patch,key,priced);updated++;
+      const base=catalogRate(s);if(base===null||!Number.isFinite(base)||base<=0){skipped++;continue;}
+      // A site-wide margin action is intentionally a bulk override: every provider service
+      // follows the saved global margin, replacing stale per-service percentages.
+      const forced={...s,markupPct:Number(pct),markupMode:'global'};
+      const priced={...pricedPatch(forced,base,pct),rateUsd:Number((base*(1+Number(pct)/100)).toFixed(8)),rate:Number((base*(1+Number(pct)/100)).toFixed(8)),markupMode:'global'};
+      const changed=appendChangedServicePatch(patch,key,s,priced);if(changed)updated++;
     }
     if(updated){
       patch['settings/svcsVersion']=String(Date.now());
-      await persistSQLiteCatalogPatch(patch,{verify:true,batchSize:150,timeoutMs:25000});
+      await persistSQLiteCatalogPatch(patch,{verify:true,batchSize:150,timeoutMs:30000});
       for(const [composite,value] of Object.entries(patch)){const split=composite.indexOf('/');if(split<1)continue;const key=composite.slice(0,split),field=composite.slice(split+1);if(root[key]&&typeof root[key]==='object')root[key][field]=value;}
       writeCatalogNonStructuralJSON('services.json',root);const catalogSettings=readJSON('catalog_settings.json',{});catalogSettings.firebaseSvcsVersion=patch['settings/svcsVersion'];writeJSON('catalog_settings.json',catalogSettings);markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();
     }
-    return {updated,skipped,remoteMissing,localUpdated:updated,storage:'firebase+hosting-json',verified:updated>0};
+    return {updated,skipped,remoteMissing,localUpdated:updated,storage:'sqlite-catalog',verified:true,markupMode:'global',markupPct:Number(pct)};
   });
 }
 // ===== Real-time provider price guard (patch 1.6.29-p1) =====
@@ -5475,7 +5507,7 @@ async function applyCachedGlobalMarkup(pct){
 //     the provider without waiting for the hourly sync. Disable with PRICE_GUARD=off.
 const PRICE_GUARD_ENABLED=String(process.env.PRICE_GUARD||'on').trim().toLowerCase()!=='off';
 const PRICE_GUARD_TTL_MS=Math.max(5,Math.min(900,Number(process.env.PRICE_GUARD_TTL_SECONDS)||60))*1000;
-const PRICE_WATCH_MS=Math.max(10,Math.min(7200,Number(process.env.PRICE_WATCH_SECONDS)||(Number(process.env.PRICE_WATCH_MINUTES)||5)*60))*1000;
+const PRICE_WATCH_MS=60_000; // One-minute cadence is a fixed business-safety requirement, not an overridable UI preference.
 const PRICE_WATCH_FIRST_MS=Math.max(2,Math.min(300,Number(process.env.PRICE_WATCH_FIRST_DELAY_SECONDS)||45))*1000;
 const PRICE_GUARD_FETCH_MS=Math.max(3000,Math.min(60000,Number(process.env.PRICE_GUARD_FETCH_TIMEOUT_MS)||20000));
 const PRICE_GUARD_STALE_MS=PRICE_GUARD_TTL_MS;
@@ -5490,22 +5522,28 @@ async function priceGuardConfig(){
 }
 async function priceGuardProviderRates(pid,opts={}){
   let c=PRICE_GUARD_CACHE.get(pid);
-  if(!c){c={at:0,byId:null,inflight:null};PRICE_GUARD_CACHE.set(pid,c);}
+  if(!c){c={at:0,byId:null,inflight:null,lastError:'',flightStartedAt:0};PRICE_GUARD_CACHE.set(pid,c);}
   if(!opts.force&&c.byId&&Date.now()-c.at<PRICE_GUARD_TTL_MS)return c.byId;
+  const beforeFetchAt=c.at;
   if(!c.inflight){
+    c.flightStartedAt=Date.now();c.lastError='';
     c.inflight=(async()=>{
       await ensureProviderRuntime(pid);
       const found=getProviderById(pid,{allowSingleFallback:false});
       if(!found.prov?.url||!found.prov?.key)throw new Error('provider credentials unavailable');
-      const raw=normalizeProviderServices(await providerRequest(found.prov,{action:'services'},PRICE_GUARD_FETCH_MS));
+      const payload=await providerRequest(found.prov,{action:'services'},PRICE_GUARD_FETCH_MS);
+      const raw=normalizeProviderServices(payload);
       const byId=new Map();
       for(const r of raw){const id=String(r?.service??r?.service_id??r?.serviceId??r?.id??r?.serviceID??'').trim();if(id)byId.set(id,providerServiceRate(r));}
       if(!byId.size)throw new Error('provider returned an empty catalog');
-      byId.catalogComplete=providerCatalogLooksComplete(raw,byId);c.byId=byId;c.at=Date.now();
-    })().finally(()=>{c.inflight=null;});
+      byId.catalogComplete=providerCatalogLooksComplete(raw,byId);c.byId=byId;c.at=Date.now();c.lastError='';
+    })().catch(error=>{c.lastError=String(error?.message||error);throw error;}).finally(()=>{c.inflight=null;});
   }
   try{await c.inflight;}
-  catch(e){PRICE_GUARD_STATUS.lastError=(pid+': '+String(e.message||e)).slice(0,200);}
+  catch(e){PRICE_GUARD_STATUS.lastError=(pid+': '+String(e.message||e)).slice(0,200);if(opts.force)return null;}
+  // A forced order check may use the in-flight request started by another request, but it
+  // must never fall back to a previous cached catalogue if that fresh request failed.
+  if(opts.force&&(!c.byId||c.at<=beforeFetchAt||c.lastError))return null;
   return c.byId&&Date.now()-c.at<PRICE_GUARD_STALE_MS?c.byId:null;
 }
 // True when the saved price is out of date: the provider cost moved, or we would sell below cost plus markup.
@@ -5514,10 +5552,13 @@ function priceGuardNeeds(row,live,pct){
   const stored=catalogRate(row),sell=Number(row?.sellingUsd);
   // A sudden zero from the provider is treated as a glitch, never as a reason to give a paid service away.
   if(live===0&&(stored===null||stored>0||(Number.isFinite(sell)&&sell>0)))return false;
-  const expected=live*(1+pct/100);
+  const expected=live*(1+pct/100),expectedIqd=expected*FIXED_RATE,expectedBaseIqd=live*FIXED_RATE;
   const costMoved=stored===null||Math.abs(live-stored)>Math.max(1e-9,stored*1e-6);
-  const undercharged=!Number.isFinite(sell)||sell<expected*(1-1e-6);
-  return costMoved||undercharged;
+  const priceMismatch=!Number.isFinite(sell)||Math.abs(sell-expected)>Math.max(1e-9,Math.abs(expected)*1e-6);
+  const aliasMismatch=['rateUsd','rate','sellingPriceUsd'].some(key=>{const n=Number(row?.[key]);return !Number.isFinite(n)||Math.abs(n-expected)>Math.max(1e-9,Math.abs(expected)*1e-6);});
+  const siteCurrencyMismatch=!Number.isFinite(Number(row?.price))||Math.abs(Number(row.price)-expectedIqd)>Math.max(1e-5,Math.abs(expectedIqd)*1e-6);
+  const baseCurrencyMismatch=!Number.isFinite(Number(row?.basePrice))||Math.abs(Number(row.basePrice)-expectedBaseIqd)>Math.max(1e-5,Math.abs(expectedBaseIqd)*1e-6);
+  return costMoved||priceMismatch||aliasMismatch||siteCurrencyMismatch||baseCurrencyMismatch;
 }
 async function priceGuardPersist(pid,sid,fbKey,patch){
   return withCatalogMutationLock(async()=>{
@@ -5568,11 +5609,11 @@ function providerCatalogLooksComplete(raw,byId){
 }
 function recordProviderMissingCheck(row,completeCatalog,now=nowISO()){
   if(!row||typeof row!=='object'||hasExplicitSiteServiceDisable(row)||!completeCatalog)return {changed:false,removed:false};
-  // A deletion needs two successful, complete supplier catalogs separated by at least four minutes.
+  // A deletion needs two successful, complete supplier catalogs separated by at least one minute.
   // Hide it from new purchases but retain its row so historical orders remain explainable.
   const nowMs=Date.parse(now)||Date.now();
   const previousCheck=Date.parse(String(row.providerMissingLastCheckedAt||''))||0;
-  if(previousCheck&&nowMs-previousCheck<4*60*1000)return {changed:false,removed:false};
+  if(previousCheck&&nowMs-previousCheck<60*1000)return {changed:false,removed:false};
   row.providerMissingChecks=Math.max(0,Number(row.providerMissingChecks)||0)+1;
   row.providerMissingLastCheckedAt=now;
   row.providerLastCatalogVerifiedAt=now;
@@ -5626,7 +5667,7 @@ async function guardServicePrice(svc){
   try{
     const cfg=await priceGuardConfig();
     const rowMarkupPct=serviceMarkupPct(svc,cfg.pct);
-    const rates=await priceGuardProviderRates(pid);
+    const rates=await priceGuardProviderRates(pid,{force:true});
     if(!rates)return transientProviderCheckFailure(svc,'provider_catalog_unverified');
     if(!rates.has(sid))return transientProviderCheckFailure(svc,'not_found_in_live_supplier_catalog');
     const live=rates.get(sid);
@@ -5688,7 +5729,7 @@ async function runPriceWatch(){
             const mayRestoreAvailability=canRestoreProviderAvailability(row);
             const availablePatch=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',providerCheckedAt:nowISO()}:{ };
             const availabilityWasChanged=Object.keys(availablePatch).length>0&&(row.providerAvailable!==true||String(row.availabilityStatus||'')!=='available'||String(row.providerAvailabilityReason||'')!=='');
-            const rowMarkupPct=serviceMarkupPct(row,cfg.pct);
+            const rowMarkupPct=Number(cfg.pct);
             if(priceGuardNeeds(row,Number(live),rowMarkupPct)){
               const patch={...pricedPatch(row,Number(live),rowMarkupPct),...availablePatch};
               if(samples.length<10)samples.push({providerServiceId:sid,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellUsd:Number(row.sellingUsd),newSellUsd:patch.sellingUsd,markupPct:rowMarkupPct});
@@ -5714,7 +5755,7 @@ async function runPriceWatch(){
             }
             if(Object.keys(remotePatch).length){remotePatch['settings/svcsVersion']=String(Date.now());await persistSQLiteCatalogPatch(remotePatch,{verify:true,batchSize:150,timeoutMs:25000});}
             writeJSON('services.json',fresh);const catalogSettings=readJSON('catalog_settings.json',{});if(remotePatch['settings/svcsVersion'])catalogSettings.firebaseSvcsVersion=remotePatch['settings/svcsVersion'];writeJSON('catalog_settings.json',catalogSettings);markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();
-            if(changed)try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'watcher',providerId:pid,count:changed,availabilityChanged:availability,pricingMode:'per-service-markup-with-global-fallback',sqlitePersisted:true,samples});}catch(_){}
+            if(changed)try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'watcher',providerId:pid,count:changed,availabilityChanged:availability,pricingMode:'single-global-markup',sqlitePersisted:true,samples});}catch(_){}
           }
           return {changed,availability,unverified:localUnverified};
         });
@@ -5732,6 +5773,141 @@ function startPriceWatcher(){
   if(!PRICE_GUARD_ENABLED)return;
   const t=setInterval(()=>{runPriceWatch().catch(()=>{});},PRICE_WATCH_MS);t.unref();
   const first=setTimeout(()=>{runPriceWatch().catch(()=>{});},PRICE_WATCH_FIRST_MS);first.unref();
+}
+async function autoImportMappedProviderServices(candidates=[],globalMarkupPct=DEFAULT_GLOBAL_PRICING.markupPct){
+  const list=Array.isArray(candidates)?candidates:[];
+  const report={imported:0,pending:0,errors:[],items:[]};
+  if(!list.length)return report;
+  await ensureLocalServiceCatalogSeeded();
+  return withCatalogMutationLock(async()=>{
+    const services=catalogObject(readJSON('services.json',{}));
+    const meta=catalogObject(readJSON('category_meta.json',{}));
+    const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
+    const orderRoot=catalogObject(catalogSettings.catalogOrder);
+    const deletedNames=new Set(Object.values(catalogObject(catalogSettings.catalogDeletedSections)).map(row=>normalizeCatalogLabel(row?.normalizedName||row?.name||'')).filter(Boolean));
+    const pct=FIXED_PROVIDER_MARKUP_PCT;
+    const importedRows=[],metaUpdates={};
+    const normList=values=>[...new Set((Array.isArray(values)?values:[]).map(value=>normalizeCatalogLabel(value)).filter(Boolean))];
+    const scopesForMeta=row=>{
+      const raw=Array.isArray(row?.platforms)?row.platforms:(row?.platform?[row.platform]:[]);
+      const values=[row?.platformScope,...raw].filter(Boolean).map(value=>String(value).trim());
+      if(row?.globalCatalogSection===true||row?.isGlobalCatalogSection===true||values.some(value=>normalizeCatalogLabel(value)==='all'))return ['all'];
+      const mapped=[...new Set(values.map(catalogPlatformScope).filter(Boolean))];
+      return mapped.length?mapped:[];
+    };
+    const targetsFor=(pid,categoryIds,categoryNames)=>{
+      const ids=new Set(categoryIds.map(String)),names=new Set(normList(categoryNames)),targets=new Map();
+      const addTarget=(name,scope)=>{
+        const label=decodeCatalogDisplayLabel(name),normalized=normalizeCatalogLabel(label),platform=catalogPlatformScope(scope)||String(scope||'').toLowerCase();
+        if(!label||!normalized||deletedNames.has(normalized)||!platform)return;
+        targets.set(platform+'|'+normalized,{name:label,scope:platform});
+      };
+      for(const [metaKey,row] of Object.entries(meta)){
+        if(!row||typeof row!=='object')continue;
+        const sectionName=decodeCatalogDisplayLabel(row.name||metaKey),sectionNorm=normalizeCatalogLabel(sectionName);
+        if(!sectionNorm||deletedNames.has(sectionNorm))continue;
+        const maps=Array.isArray(row.providerCategoryMappings)?row.providerCategoryMappings:[];
+        for(const mapping of maps){
+          if(String(mapping?.providerId||'')!==pid)continue;
+          const mIds=new Set((Array.isArray(mapping.providerCategoryIds)?mapping.providerCategoryIds:[]).map(String));
+          const mNames=new Set(normList(mapping.providerCategoryNames));
+          const idMatch=[...ids].some(id=>mIds.has(id));
+          const nameMatch=[...names].some(name=>mNames.has(name));
+          if(!idMatch&&!nameMatch)continue;
+          const scope=String(mapping.platformScope||row.platformScope||row.platform||'').trim();
+          addTarget(mapping.targetCategoryName||sectionName,scope);
+        }
+        // Safe legacy fallback: exact supplier-category name equals an existing site section.
+        if(names.has(sectionNorm))for(const scope of scopesForMeta(row))addTarget(sectionName,scope);
+      }
+      // Legacy sections can be inferred only from an already-approved service from the same provider
+      // carrying matching supplier category IDs/names. This avoids guessing a section from platform alone.
+      for(const row of Object.values(services)){
+        if(!row||typeof row!=='object'||String(row.providerId||'').trim()!==pid)continue;
+        const oldIds=new Set((Array.isArray(row.providerCategoryIds)?row.providerCategoryIds:row.providerCategoryId?[row.providerCategoryId]:[]).map(String));
+        const oldNames=new Set(normList(row.providerCategoryNames||[row.providerCategory||'']));
+        if(![...ids].some(id=>oldIds.has(id))&&![...names].some(name=>oldNames.has(name)))continue;
+        const scope=String(row.platformScope||row.servicePlatform||row.platform||row.app||'').trim();
+        for(const group of catalogRowGroups(row))addTarget(group,scope);
+      }
+      return [...targets.values()];
+    };
+    for(const candidate of list){
+      const pid=String(candidate.providerId||'').trim(),latest=candidate.latest||{};
+      const sid=String(latest.service??latest.service_id??latest.serviceId??latest.id??latest.serviceID??'').trim();
+      if(!pid||!sid)continue;
+      const existingKey=Object.keys(services).find(key=>String(services[key]?.providerId||'').trim()===pid&&providerServiceKey(services[key])===sid);
+      if(existingKey)continue;
+      const providerRate=providerServiceRate(latest);
+      const names=providerServiceCategories(latest,candidate.categoryIdMap instanceof Map?candidate.categoryIdMap:new Map(Object.entries(candidate.categoryIdMap||{})),'ar');
+      const ids=providerServiceCategoryIds(latest);
+      const chosen=targetsFor(pid,ids,names);
+      if(!Number.isFinite(Number(providerRate))||Number(providerRate)<=0||!chosen.length){
+        report.pending++;
+        if(report.items.length<100)report.items.push({providerId:pid,providerServiceId:sid,name:providerServiceName(latest,sid,'ar'),category:names.join('، '),rateUsd:Number.isFinite(Number(providerRate))?Number(providerRate):null,requiresApproval:true,reason:providerRate<=0?'provider-rate-not-positive':'no-explicit-site-category-mapping'});
+        continue;
+      }
+      const scopes=[...new Set(chosen.map(item=>item.scope))];
+      if(scopes.length!==1){
+        report.pending++;if(report.items.length<100)report.items.push({providerId:pid,providerServiceId:sid,name:providerServiceName(latest,sid,'ar'),category:names.join('، '),rateUsd:Number(providerRate),requiresApproval:true,reason:'ambiguous-platform-mapping'});continue;
+      }
+      const scope=scopes[0],platformSections=catalogSectionIndexForPlatform(scope);
+      if(!platformSections.ok){report.pending++;continue;}
+      const availableNames=new Map(platformSections.sections.map(section=>[normalizeCatalogLabel(section.name),section.name]));
+      const categories=[...new Map(chosen.map(item=>{const label=availableNames.get(normalizeCatalogLabel(item.name));return label? [normalizeCatalogLabel(label),label]:null;}).filter(Boolean)).values()];
+      if(!categories.length){report.pending++;if(report.items.length<100)report.items.push({providerId:pid,providerServiceId:sid,name:providerServiceName(latest,sid,'ar'),category:names.join('، '),rateUsd:Number(providerRate),requiresApproval:true,reason:'mapped-section-not-active'});continue;}
+      const base=Number(providerRate),selling=Number((base*(1+pct/100)).toFixed(8));
+      if(!Number.isFinite(selling)||selling<=0){report.pending++;continue;}
+      const stable='provider_'+crypto.createHash('sha256').update(pid+'|'+sid).digest('hex').slice(0,28);
+      let key=stable;if(services[key]&&String(services[key].providerId||'')!==pid)key=stable+'_'+crypto.randomBytes(3).toString('hex');
+      const name=providerServiceName(latest,sid,'ar'),description=providerServiceDescription(latest);
+      const min=Math.max(1,Math.floor(Number(latest.min||latest.minimum||1)||1));
+      const max=Math.max(min,Math.floor(Number(latest.max||latest.maximum||1000000)||1000000));
+      const global=scope==='all';
+      const imagePath=catalogPlatformIconPath(global?'Other':scope);
+      const row={key,fbKey:key,name,providerServiceName:name,nameSource:'provider',app:scope,apps:[scope],platforms:[scope],serviceApp:scope,servicePlatform:scope,platformScope:scope,globalCatalogSection:global,isGlobalCatalogSection:global,isSadaOffers:scope==='sadairaq',platformsExplicit:true,explicitPlatformMembership:true,scope:global?'all':scope,showInAll:true,visibility:'all',groups:categories,categories,category:categories[0],section:categories[0],sectionName:categories[0],providerCategory:names[0]||'',providerCategoryNames:names,providerCategoryIds:ids,providerCategoryId:ids[0]||'',providerId:pid,providerName:String(candidate.providerName||pid),providerServiceId:sid,smmpartyId:sid,serviceId:sid,source:'provider-auto-mapped',sourceProviderId:pid,image:imagePath,serviceImage:imagePath,platformIcon:imagePath,providerRateUsd:base,smmRateUsd:base,smmRate:base,sellingUsd:selling,rateUsd:selling,rate:selling,markupPct:pct,markupMode:'global',basePrice:Number((base*FIXED_RATE).toFixed(4)),price:Number((selling*FIXED_RATE).toFixed(4)),min,max,desc:description,description,descriptionSource:'provider',providerDescription:description,providerDescriptionSource:'provider',refill:!!latest.refill,cancel:!!latest.cancel,quality:String(latest.rawType||latest.type||'SMM'),active:true,enabled:true,deleted:false,providerAvailable:true,availabilityStatus:'available',providerCheckedAt:nowISO(),createdAt:nowISO(),updatedAt:nowISO(),autoImportedAt:nowISO(),autoImportMapping:'provider-category-explicit'};
+      services[key]=row;
+      for(const category of categories){
+        const metaKey=Object.keys(meta).find(mk=>normalizeCatalogLabel(meta[mk]?.name||mk)===normalizeCatalogLabel(category))||normalizeCatalogKey(category);
+        const oldMeta=meta[metaKey]&&typeof meta[metaKey]==='object'?meta[metaKey]:{};
+        const serviceKeys=[...new Set([...(Array.isArray(oldMeta.serviceKeys)?oldMeta.serviceKeys.map(String):[]),key])];
+        const mappings=Array.isArray(oldMeta.providerCategoryMappings)?oldMeta.providerCategoryMappings:[];
+        meta[metaKey]={...oldMeta,name:category,platformScope:scope,platform:scope,platforms:global?['all']:[scope],platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:global,isGlobalCatalogSection:global,providerCategoryMappings:mappings,serviceKeys,updatedAt:nowISO(),lastAutoImportedAt:nowISO()};
+      }
+      const order={...orderRoot,categories:Array.isArray(orderRoot.categories)?orderRoot.categories.slice():[],services:catalogObject(orderRoot.services),platforms:catalogObject(orderRoot.platforms)};
+      if(!order.platforms[scope])order.platforms[scope]={};
+      order.platforms[scope]={...catalogObject(order.platforms[scope]),categories:Array.isArray(order.platforms[scope].categories)?order.platforms[scope].categories.slice():[],services:catalogObject(order.platforms[scope].services)};
+      const addUnique=(arr,value)=>{if(!arr.some(item=>normalizeCatalogLabel(item)===normalizeCatalogLabel(value)))arr.push(value);};
+      for(const category of categories){
+        addUnique(order.categories,category);addUnique(order.platforms[scope].categories,category);
+        const bucket=normalizeCatalogKey(category);
+        order.services[bucket]=Array.isArray(order.services[bucket])?order.services[bucket].map(String):[];
+        order.platforms[scope].services[bucket]=Array.isArray(order.platforms[scope].services[bucket])?order.platforms[scope].services[bucket].map(String):[];
+        if(!order.services[bucket].includes(key))order.services[bucket].push(key);
+        if(!order.platforms[scope].services[bucket].includes(key))order.platforms[scope].services[bucket].push(key);
+      }
+      Object.assign(orderRoot,order);
+      importedRows.push({key,row,providerId:pid,providerServiceId:sid,categories,scope});
+      report.imported++;
+    }
+    if(importedRows.length){
+      const patch={'settings/catalogOrder':orderRoot,'settings/svcsVersion':String(Date.now())};
+      for(const item of importedRows)patch['services/'+item.key]=item.row;
+      for(const [key,value] of Object.entries(meta))patch['categoryMeta/'+key]=value;
+      await persistSQLiteCatalogPatch(patch,{verify:true,atomic:true,batchSize:120,timeoutMs:45000});
+      writeJSON('services.json',services);writeJSON('category_meta.json',meta);
+      const nextSettings={...catalogSettings,catalogOrder:orderRoot,firebaseSvcsVersion:patch['settings/svcsVersion'],catalogUpdatedAt:nowISO()};
+      writeJSON('catalog_settings.json',nextSettings);
+      SITE_SERVICE_IDS_DIRTY=true;ensureNumericSiteServiceIds();
+      for(const item of importedRows){
+        const saved=await firebaseGetJson('services/'+item.key,10000);
+        if(!saved||String(saved.providerId||'')!==item.providerId||providerServiceKey(saved)!==item.providerServiceId||!/^\d{4}$/.test(String(saved.siteServiceId||'')))throw new Error('تعذر التحقق من حفظ الخدمة المضافة تلقائياً: '+item.providerServiceId);
+        report.items.push({providerId:item.providerId,providerServiceId:item.providerServiceId,name:item.row.name,siteServiceId:String(saved.siteServiceId),categories:item.categories,scope:item.scope,imported:true});
+      }
+      markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();
+    }
+    return report;
+  });
 }
 let GLOBAL_PRICE_SYNC_RUNNING=false;
 async function runProviderPriceSync(options={}){
@@ -5760,7 +5936,7 @@ async function runProviderPriceSync(options={}){
     const providerIds=[...rowsByProvider.keys()];
     if(!providerIds.length){result.ok=false;result.providerErrors.push('لا توجد خدمات مرتبطة بمزود وسعر تكلفة محفوظ');}
     const pct=cleanGlobalPricing(cfg).markupPct;
-    const allPatches={},availabilitySnapshots={};
+    const allPatches={},availabilitySnapshots={},pendingProviderCandidates=[];
     // Manual admin refresh also repairs legacy provider/free rows imported into a section
     // before the All-visibility rule existed. Keep the section membership, add All visibility,
     // and never unhide rows intentionally hidden by an administrator.
@@ -5887,7 +6063,7 @@ async function runProviderPriceSync(options={}){
             if(rowMetadataChanges)pUpdated++;
             continue;
           }
-          const rowMarkupPct=serviceMarkupPct(svc,pct);
+          const rowMarkupPct=Number(pct);
           const expectedSell=Number((Number(base)*(1+rowMarkupPct/100)).toFixed(8));
           const storedSell=Number(svc.sellingUsd);
           const priceNeeds=priceGuardNeeds(svc,Number(base),rowMarkupPct)||!Number.isFinite(storedSell)||Math.abs(storedSell-expectedSell)>Math.max(1e-9,Math.abs(expectedSell)*1e-6);
@@ -5899,13 +6075,13 @@ async function runProviderPriceSync(options={}){
           if(priceNeeds&&priceFieldsChanged){result.pricesChanged++;result.updated++;if(result.priceChanges.length<100)result.priceChanges.push({providerId:pid,providerServiceId:sid,siteServiceId:String(svc.siteServiceId||svc.internalServiceId||''),name:String(svc.name||svc.providerServiceName||('خدمة '+sid)).slice(0,160),oldCostUsd:oldBase===null?null:Number(oldBase),newCostUsd:Number(base),oldSellingUsd:Number.isFinite(storedSell)?storedSell:null,newSellingUsd:Number(priced.sellingUsd??expectedSell),markupPct:rowMarkupPct,oldSitePrice:Number.isFinite(Number(svc.price))?Number(svc.price):null,newSitePrice:Number.isFinite(Number(priced.price))?Number(priced.price):(Number.isFinite(Number(svc.price))?Number(svc.price):null)});}
           pUpdated++;result.priceVerified++;
         }
-        // Automatic synchronization refreshes approved service metadata and prices, but does not publish new unreviewed provider rows.
-        // New services are imported only through the admin's explicit selected-service import UI.
+        // Keep newly discovered supplier rows queued; after existing catalog writes, import only
+        // those whose supplier category is explicitly mapped to an active site section.
         for(const latest of raw){
           const sid=String(latest?.service??latest?.service_id??latest?.serviceId??latest?.id??latest?.serviceID??'').trim();
-          if(sid&&!existingIds.has(sid)){result.newServicesRequireApproval++;if(result.newServices.length<100){const nr=providerServiceRate(latest);result.newServices.push({providerId:pid,providerServiceId:sid,name:String(latest.name||latest.serviceName||latest.service_name||('خدمة '+sid)).slice(0,160),category:String(latest.category||latest.category_name||latest.group||'').slice(0,100),rateUsd:nr===null?null:Number(nr),requiresApproval:true});}}
+          if(sid&&!existingIds.has(sid))pendingProviderCandidates.push({providerId:pid,providerName:String(found.prov.name||pid),latest,categoryIdMap:new Map(categoryIdMap)});
         }
-        result.providers++;if(!pUpdated&&!pMetadata&&!pRemoved&&result.newServicesRequireApproval===pendingBeforeProvider)result.providerErrors.push(pid+': لم تتم مطابقة معرّفات الخدمات أو لم يوجد سعر صالح');
+        result.providers++;const hasNewCandidatesForProvider=pendingProviderCandidates.some(item=>String(item.providerId)===String(pid));if(!pUpdated&&!pMetadata&&!pRemoved&&!hasNewCandidatesForProvider&&result.newServicesRequireApproval===pendingBeforeProvider)result.providerErrors.push(pid+': لم تتم مطابقة معرّفات الخدمات أو لم يوجد سعر صالح');
       }catch(e){result.ok=false;result.providerErrors.push(pid+': '+String(e.message||e).slice(0,160))}
     }
     if(Object.keys(allPatches).length||result.availabilityChanged){
@@ -5978,13 +6154,28 @@ async function runProviderPriceSync(options={}){
         writeCatalogNonStructuralJSON('services.json',persistRoot);const catalogSettings=readJSON('catalog_settings.json',{});catalogSettings.firebaseSvcsVersion=String(Date.now());writeJSON('catalog_settings.json',catalogSettings);markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();if(LOCAL_DATABASE_PRIMARY)result.storage='sqlite-local-primary';else if(!result.storage)result.storage='firebase-cached-catalog';result.fieldsApplied=applied;
       }
     }
+    // Add new supplier services only when the manager previously mapped their supplier category
+    // to an active Sada Iraq section. Unknown/ambiguous categories remain in the review list.
+    if(pendingProviderCandidates.length){
+      try{
+        const auto=await autoImportMappedProviderServices(pendingProviderCandidates,pct);
+        result.imported=Number(auto.imported||0);result.newServicesRequireApproval=Number(auto.pending||0);result.newServices=Array.isArray(auto.items)?auto.items.filter(item=>item.requiresApproval===true).slice(0,100):[];
+        result.autoImportedServices=Number(auto.imported||0);result.autoImportErrors=Array.isArray(auto.errors)?auto.errors:[];
+      }catch(autoImportError){
+        result.providerErrors.push('استيراد الخدمات الجديدة المطابقة للأقسام: '+String(autoImportError.message||autoImportError).slice(0,180));
+        result.newServicesRequireApproval=pendingProviderCandidates.length;
+        result.newServices=pendingProviderCandidates.slice(0,100).map(item=>({providerId:item.providerId,providerServiceId:String(item.latest?.service||item.latest?.service_id||item.latest?.id||''),name:providerServiceName(item.latest,'','ar'),requiresApproval:true,reason:'auto-import-persistence-failed'}));
+      }
+    }
     // api_services.json is a compatibility mirror only. Avoid rewriting the whole legacy mirror on every price poll.
     // The authoritative approved catalog above powers API service discovery and order validation.
     result.localUpdated=0;
-    cfg=localGlobalPricing();cfg.lastAttemptAt=nowISO();cfg.lastResult={updated:result.updated,pricesChanged:result.pricesChanged,descriptionsUpdated:result.descriptionsUpdated,categoriesUpdated:result.categoriesUpdated,namesUpdated:result.namesUpdated,metadataUpdated:result.metadataUpdated,availabilityChanged:result.availabilityChanged,removedConfirmed:result.removedConfirmed,sqlitePersisted:result.sqlitePersisted,sqliteServicesUpdated:result.sqliteServicesUpdated,visibilityUpdated:result.visibilityUpdated,skipped:result.skipped,providers:result.providers,localUpdated:result.localUpdated,namesFixed:Number(result.namesFixed||0),imported:0,newServicesRequireApproval:result.newServicesRequireApproval,newServicesReported:result.newServices.length,missingServicesReported:result.missingServices.length,priceChangesReported:result.priceChanges.length,unavailable:result.unavailable,unverified:result.unverified,recovered:result.recovered,priceVerified:result.priceVerified};cfg.lastError=result.providerErrors.join(' | ').slice(0,700);if(result.providers>0&&!result.providerErrors.length){cfg.lastSuccessAt=nowISO();cfg.lastSuccessfulResult=cfg.lastResult;}else if(!result.providerErrors.length){cfg.lastError='لم يتم العثور على مزودين مرتبطين بالخدمات أو خدمات صالحة للمزامنة'};
-    const st=readJSON('settings.json',{});st.pricing=cfg;writeJSON('settings.json',st);if(!LOCAL_DATABASE_PRIMARY)try{await firebaseWriteJson('config/pricing',cfg,7000)}catch(_){}
-    result.importPolicy='manual-approval-required';result.safetyPolicy='Automatic sync refreshes approved service prices, provider descriptions/names/types/category metadata, limits and refill/cancel flags; preserves admin-customized labels/sections; after two complete supplier-catalog misses separated by at least four minutes, hides and disables the service while preserving its catalog row and old order history. New provider services still require an explicit admin import.';result.pricing=cfg;return result;
-  }catch(e){result.ok=false;result.providerErrors.push(String(e.message||e).slice(0,180));const st=readJSON('settings.json',{});const p=cleanGlobalPricing(st.pricing||{});p.lastAttemptAt=nowISO();p.lastError=result.providerErrors.join(' | ').slice(0,700);st.pricing=p;writeJSON('settings.json',st);if(!LOCAL_DATABASE_PRIMARY)try{await firebaseWriteJson('config/pricing',p,5000)}catch(_){}return result;
+    cfg=localGlobalPricing();cfg.lastAttemptAt=nowISO();cfg.lastResult={updated:result.updated,pricesChanged:result.pricesChanged,descriptionsUpdated:result.descriptionsUpdated,categoriesUpdated:result.categoriesUpdated,namesUpdated:result.namesUpdated,metadataUpdated:result.metadataUpdated,availabilityChanged:result.availabilityChanged,removedConfirmed:result.removedConfirmed,sqlitePersisted:result.sqlitePersisted,sqliteServicesUpdated:result.sqliteServicesUpdated,visibilityUpdated:result.visibilityUpdated,skipped:result.skipped,providers:result.providers,localUpdated:result.localUpdated,namesFixed:Number(result.namesFixed||0),imported:Number(result.imported||0),newServicesRequireApproval:result.newServicesRequireApproval,newServicesReported:result.newServices.length,missingServicesReported:result.missingServices.length,priceChangesReported:result.priceChanges.length,unavailable:result.unavailable,unverified:result.unverified,recovered:result.recovered,priceVerified:result.priceVerified};cfg.lastError=result.providerErrors.join(' | ').slice(0,700);if(result.providers>0&&!result.providerErrors.length){cfg.lastSuccessAt=nowISO();cfg.lastSuccessfulResult=cfg.lastResult;}else if(!result.providerErrors.length){cfg.lastError='لم يتم العثور على مزودين مرتبطين بالخدمات أو خدمات صالحة للمزامنة'};
+    const st=readJSON('settings.json',{});st.pricing=cfg;writeJSON('settings.json',st);
+    try{const pricingPath=LOCAL_DATABASE_PRIMARY?'pricing/settings':'config/pricing';await firebaseWriteJson(pricingPath,cfg,9000);const savedPricing=await firebaseGetJson(pricingPath,7000);if(!savedPricing||String(savedPricing.lastAttemptAt||'')!==String(cfg.lastAttemptAt||''))throw new Error('لم يتأكد حفظ نتيجة مزامنة الأسعار في قاعدة البيانات');}
+    catch(persistPricingError){result.ok=false;result.providerErrors.push('تعذر حفظ حالة مزامنة الأسعار في قاعدة البيانات: '+String(persistPricingError.message||persistPricingError).slice(0,130));cfg.lastError=result.providerErrors.join(' | ').slice(0,700);}
+    result.importPolicy='auto-import-only-when-provider-category-is-explicitly-mapped-to-an-active-site-section';result.safetyPolicy='Every minute, synchronize approved services and prices using the saved global markup. A new supplier service is automatically imported only when its supplier category is mapped to one unambiguous active site section; unmatched/ambiguous services remain pending review. After two complete supplier catalogs miss a service at least one minute apart, the service is hidden/disabled for new orders while its row and historical orders are preserved.';result.pricing=cfg;return result;
+  }catch(e){result.ok=false;result.providerErrors.push(String(e.message||e).slice(0,180));const st=readJSON('settings.json',{});const p=cleanGlobalPricing(st.pricing||{});p.lastAttemptAt=nowISO();p.lastError=result.providerErrors.join(' | ').slice(0,700);st.pricing=p;writeJSON('settings.json',st);try{await firebaseWriteJson(LOCAL_DATABASE_PRIMARY?'pricing/settings':'config/pricing',p,7000)}catch(persistError){result.providerErrors.push('تعذر حفظ فشل المزامنة: '+String(persistError.message||persistError).slice(0,100));}return result;
   }finally{GLOBAL_PRICE_SYNC_RUNNING=false}
 }
 function isLegacyAutoImportedProviderRow(key,row={}){
@@ -6002,29 +6193,28 @@ function quarantineUnapprovedAutoImportedServices(){
   // Backwards-compatible no-op. Historical releases could move provider rows and section metadata
   // out of the live catalog during startup, page reads, or price sync. That made existing services
   // disappear without an administrator action. Keep all existing rows in place; the only path that
-  // creates a provider service now is POST /api/admin/services/import after an explicit selection.
+  // Provider services may now be auto-imported only after a supplier-category mapping has been explicitly approved by an admin.
   const root=readJSON('services.json',{});
-  return {changed:0,preserved:Object.keys(root&&typeof root==='object'&&!Array.isArray(root)?root:{}).length,automatic:false,policy:'manual-import-only'};
+  return {changed:0,preserved:Object.keys(root&&typeof root==='object'&&!Array.isArray(root)?root:{}).length,automatic:'explicit-active-category-mapping-only',policy:'mapped-auto-import-review-unmatched'};
 }
 
 function startGlobalPriceSyncScheduler(){
   // In SQLite-primary mode the requested one-minute provider refresh is independent
   // from the ten-minute Telegram backup job. Never overlap provider requests.
   if(process.env.SADA_NETLIFY_FUNCTION==='true'||process.env.NODE_ENV==='test')return;
-  const localInterval=LOCAL_DATABASE_PRIMARY?Math.max(60_000,Number(process.env.SADA_PROVIDER_SYNC_INTERVAL_MS)||60_000):null;
   const runIfDue=async()=>{
     try{
       if(DATABASE_RESTORE_RUNNING||SHUTDOWN_STARTED||GLOBAL_PRICE_SYNC_RUNNING)return;
       const p=await getGlobalPricing();if(!p.autoSync)return;
       const last=Date.parse(p.lastAttemptAt||p.lastSuccessAt||'')||0;
-      const gap=LOCAL_DATABASE_PRIMARY?localInterval:Math.max(5,Number(p.intervalMinutes)||10)*60*1000;
+      const gap=60_000;
       if(Date.now()-last<gap)return;
       if(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!LOCAL_DB.status().nodeCount))return;
       await runProviderPriceSync({automatic:true,scheduled:true});
     }catch(e){console.error('Sada pricing scheduler:',String(e.message||e))}
   };
   const t=setInterval(runIfDue,60*1000);t.unref?.();
-  const first=setTimeout(runIfDue,LOCAL_DATABASE_PRIMARY?25_000:120_000);first.unref?.();
+  const first=setTimeout(runIfDue,25_000);first.unref?.();
 }
 
 async function firebaseServiceByKey(fbKey){ const k=firebaseSafeKey(fbKey); const v=await firebaseGetJson('services/'+k); return v&&typeof v==='object'?{...v,fbKey:String(fbKey)}:null; }
@@ -7046,8 +7236,8 @@ async function apiCreateOrder(auth,body){
   const svc=await guardServicePrice(findInternalApiService(serviceId));if(!svc)return {http:404,body:{error:'Service not found'}};const canonicalServiceId=String(svc.siteServiceId||serviceId).trim();if(!/^\d{4}$/.test(canonicalServiceId))return {http:409,body:{error:'The service does not have a verified four-digit Sada Iraq ID',stage:'site_service_id'}};
   if(svc.providerAvailable===false||String(svc.availabilityStatus||'').toLowerCase()==='unavailable')return {http:409,body:{error:'Service is unavailable at the supplier or its live price could not be verified; no balance was charged and no provider order was sent.',stage:'provider_service_unavailable'}};
   if(quantity<Number(svc.min)||quantity>Number(svc.max))return {http:422,body:{error:'Quantity outside service limits',min:Number(svc.min),max:Number(svc.max)}};
-  const rate=Number(svc.sellingUsd);if(!Number.isFinite(rate)||rate<0)return {http:409,body:{error:'Service sale price is not configured'}};
-  const providerRateUsd=catalogRate(svc);if(providerRateUsd===null||!Number.isFinite(providerRateUsd)||providerRateUsd<0)return {http:409,body:{error:'Live supplier cost is not verified; no balance was charged and no provider order was sent.',stage:'provider_cost_unverified'}};
+  const rate=Number(svc.sellingUsd);if(!Number.isFinite(rate)||rate<=0)return {http:409,body:{error:'Service sale price must be positive; no zero-price paid order is allowed',stage:'zero_paid_service_price'}};
+  const providerRateUsd=catalogRate(svc);if(providerRateUsd===null||!Number.isFinite(providerRateUsd)||providerRateUsd<=0)return {http:409,body:{error:'Live supplier cost must be positive and verified; no balance was charged and no provider order was sent.',stage:'provider_cost_unverified'}};
   const idempotency=String(body.idempotency_key||body.request_id||'').trim()||String(body.__headerIdempotencyKey||'').trim();if(idempotency.length>200)return {http:422,body:{error:'Idempotency key is too long'}};
   const idemHash=idempotency?sha256(auth.username+'|'+idempotency):'';
   const payloadHash=sha256([auth.username,canonicalServiceId,link,String(quantity)].join('|'));
@@ -7055,7 +7245,7 @@ async function apiCreateOrder(auth,body){
   let wallet;try{wallet=await resolveApiWallet(auth);}catch(e){return {http:e.code==='wallet_user_not_found'?404:503,body:{error:apiSafeError(e),stage:'wallet_lookup'}};}
   const {pct,total}=calcApiChargeUsd({...svc,sellingUsd:rate},quantity,wallet.user);
   const providerCostUsd=Number((providerRateUsd*quantity/1000).toFixed(6));
-  const requiredMarkupPct=Math.max(0,Math.min(5000,Number.isFinite(Number(svc.markupPct))?Number(svc.markupPct):100));
+  const requiredMarkupPct=FIXED_PROVIDER_MARKUP_PCT;
   const minimumChargeUsd=Number((providerCostUsd*(1+requiredMarkupPct/100)).toFixed(6));
   if(total+0.000001<minimumChargeUsd)return {http:422,body:{error:'The requested price does not meet the configured pricing policy. No balance was charged and no provider order was sent.',stage:'sale_below_required_markup'}};
   const chargeIQD=Number((total*FIXED_RATE).toFixed(4));
@@ -7092,7 +7282,7 @@ async function apiCreateOrder(auth,body){
   const grossProfitUsd=Number((total-providerCostUsd).toFixed(6));
   const actualMarkupPct=providerCostUsd>0?Number((grossProfitUsd/providerCostUsd*100).toFixed(2)):null;
   const profitMarginPct=total>0?Number((grossProfitUsd/total*100).toFixed(2)):null;
-  const order={id,localId:id,publicOrderNo:String(publicOrderNo),user:auth.username,userName:String(wallet.user.fullName||wallet.user.displayName||wallet.user.username||wallet.user.userName||auth.username),memberId:String(wallet.user.id||wallet.user.userId||wallet.user.user_id||wallet.user.uid||wallet.user.firebaseUid||wallet.user.authUid||auth.username),email:String(wallet.user.email||wallet.user.emailAddress||''),serviceId:canonicalServiceId,siteServiceId:canonicalServiceId,providerServiceId:String(svc.providerServiceId),serviceName:String(svc.name||'خدمة'),category:String(svc.category||''),link,quantity,unitSellingUsd:rate,discountPct:pct,chargeUsd:total,sellingPriceUsd:total,total:chargeIQD,totalIQD:chargeIQD,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:requiredMarkupPct,actualMarkupPct,profitMarginPct,status:'pending',providerStatus:String(providerResponse?.status||''),providerStatusConfirmed:false,statusSyncState:'retry_pending',providerId:String(svc.providerId),providerName:String(prov.name||svc.providerId),providerOrderId:String(providerOrderId),apiCreated:true,orderSource:'api',origin:'api',source:'public-api',free:!!svc.free||total<=0,apiIdempotencyHash:idemHash||'',idempotencyKey:idempotency||null,refillAllowed:!!svc.refill,cancelAllowed:!!svc.cancel,createdAt:now,updatedAt:now};
+  const order={id,localId:id,publicOrderNo:String(publicOrderNo),user:auth.username,userName:String(wallet.user.fullName||wallet.user.displayName||wallet.user.username||wallet.user.userName||auth.username),memberId:String(wallet.user.id||wallet.user.userId||wallet.user.user_id||wallet.user.uid||wallet.user.firebaseUid||wallet.user.authUid||auth.username),email:String(wallet.user.email||wallet.user.emailAddress||''),serviceId:canonicalServiceId,siteServiceId:canonicalServiceId,providerServiceId:String(svc.providerServiceId),serviceName:String(svc.name||'خدمة'),category:String(svc.category||''),link,quantity,unitSellingUsd:rate,discountPct:pct,chargeUsd:total,sellingPriceUsd:total,total:chargeIQD,totalIQD:chargeIQD,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:FIXED_PROVIDER_MARKUP_PCT,actualMarkupPct,profitMarginPct,status:'pending',providerStatus:String(providerResponse?.status||''),providerStatusConfirmed:false,statusSyncState:'retry_pending',providerId:String(svc.providerId),providerName:String(prov.name||svc.providerId),providerOrderId:String(providerOrderId),apiCreated:true,orderSource:'api',origin:'api',source:'public-api',free:!!svc.free||total<=0,apiIdempotencyHash:idemHash||'',idempotencyKey:idempotency||null,refillAllowed:!!svc.refill,cancelAllowed:!!svc.cancel,createdAt:now,updatedAt:now};
   try{await persistOrderToSQLite(order);upsertLocalApiOrder(order);}catch(e){try{await apiMarkRequest(wallet.path,requestKey,'uncertain',{providerOrderId:String(providerOrderId),publicOrderNo:String(publicOrderNo),uncertainAt:nowISO(),error:'provider accepted order but SQLite order persistence was not confirmed'});}catch(_){}appendJsonLedger('provider_failures.json',{stage:'api_order_persist',uncertain:true,username:auth.username,siteServiceId:canonicalServiceId,providerServiceId:svc.providerServiceId,providerOrderId:String(providerOrderId),requestKey,error:apiSafeError(e),createdAt:nowISO()});return {http:503,body:{error:'Provider accepted this order, but SQLite did not confirm its saved order record. Do not retry it with a new key.',order:String(publicOrderNo),internal_order_id:id,providerOrderId:String(providerOrderId),uncertain:true}};}
   try{
     const done=await apiMarkRequest(wallet.path,requestKey,'complete_and_account',{orderId:id,publicOrderNo:String(publicOrderNo),providerOrderId:String(providerOrderId),completedAt:nowISO()});
@@ -8185,7 +8375,7 @@ async function handleManualSupportOrder(req,res,b,username,orderSession){
   if(oldOrder){
     if(serviceKey&&String(oldOrder.manualServiceKey||'')!==serviceKey)return {status:409,body:{ok:false,error:'رقم التتبع مستخدم مسبقاً لطلب خدمة مختلفة.',stage:'manual_duplicate'}};
     const supportMessage=String(oldOrder.supportMessage||manualSupportMessage(oldOrder));
-    return {status:200,body:{ok:true,idempotent:true,siteOrderId:String(oldOrder.id||localId),publicOrderNo:String(oldOrder.publicOrderNo||''),siteServiceId:String(oldOrder.siteServiceId||''),serviceId:String(oldOrder.siteServiceId||''),serviceName:String(oldOrder.serviceName||'خدمة خاصة'),quantity:Number(oldOrder.quantity||0),balanceBeforeIQD:Number.isFinite(Number(oldOrder.balanceBeforeIQD))?Number(oldOrder.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(oldOrder.balanceAfterIQD))?Number(oldOrder.balanceAfterIQD):null,providerId:'manual-support',providerName:'التنفيذ عبر الدعم الفني',providerOrderId:'',chargeUsd:Number(oldOrder.chargeUsd||0),totalIQD:Number(oldOrder.totalIQD??oldOrder.total??0),createdAt:oldOrder.createdAt||nowISO(),supportWhatsappUrl,supportMessage,order:oldOrder}};
+    return {status:200,body:{ok:true,idempotent:true,siteOrderId:String(oldOrder.id||localId),publicOrderNo:String(oldOrder.publicOrderNo||''),siteServiceId:String(oldOrder.siteServiceId||''),serviceId:String(oldOrder.siteServiceId||''),serviceName:String(oldOrder.serviceName||'خدمة خاصة'),quantity:Number(oldOrder.quantity||0),balanceBeforeIQD:nullableFiniteNumber(oldOrder.balanceBeforeIQD),balanceAfterIQD:nullableFiniteNumber(oldOrder.balanceAfterIQD),providerId:'manual-support',providerName:'التنفيذ عبر الدعم الفني',providerOrderId:'',chargeUsd:Number(oldOrder.chargeUsd||0),totalIQD:Number(oldOrder.totalIQD??oldOrder.total??0),createdAt:oldOrder.createdAt||nowISO(),supportWhatsappUrl,supportMessage,order:oldOrder}};
   }
   if(!serviceKey)return {status:422,body:{ok:false,error:'معرّف الخدمة اليدوية مطلوب.',stage:'manual_service_key'}};
   let found=findAdminManualService(serviceKey,requestedSiteId);
@@ -8735,7 +8925,7 @@ async function routeAPI(req,res,urlObj){
     const dbStatus=safe('قراءة SQLite',()=>LOCAL_DB?.status?.()||{ready:false,nodeCount:0},{ready:false,nodeCount:0});
     const last=safe('آخر نسخة',()=>readJSON('database-backup-status.json',{}),{});
     const bot=safe('إعدادات بوت النسخ',()=>databaseBackupBotConfig(),{token:'',chatId:'',backupKey:'',tokenConfigured:false,chatConfigured:false,encryptionKeyConfigured:false,storedToken:false,botUsername:''});
-    const pricing=safe('إعدادات الأسعار',()=>localGlobalPricing(),{lastResult:null,intervalMinutes:5,lastAttemptAt:null,lastSuccessAt:null});
+    const pricing=safe('إعدادات الأسعار',()=>localGlobalPricing(),{lastResult:null,intervalMinutes:1,lastAttemptAt:null,lastSuccessAt:null});
     const summary=safe('ملخص البيانات',()=>buildDatabaseBackupSummary(),{});
     const databaseFile=safe('ملف قاعدة البيانات',()=>{const st=fs.statSync(LOCAL_DATABASE_FILE);return {exists:st.isFile(),path:LOCAL_DATABASE_FILE,size:st.size,updatedAt:st.mtime.toISOString(),persistent:DATA_IS_PERSISTENT};},{exists:false,path:LOCAL_DATABASE_FILE,size:0,updatedAt:null,persistent:DATA_IS_PERSISTENT});
     const volumeProbe=safe('فحص التخزين',()=>{fs.mkdirSync(DATA,{recursive:true});const probe=path.join(DATA,'.sada-volume-probe-'+process.pid);fs.writeFileSync(probe,'ok',{flag:'w',mode:0o600});fs.unlinkSync(probe);return {writable:true,mountPath:PERSISTENT_VOLUME_ROOT||null};},{writable:false,mountPath:PERSISTENT_VOLUME_ROOT||null});
@@ -9388,7 +9578,7 @@ async function routeAPI(req,res,urlObj){
     const providerId=String(b.providerId||'').trim(),providerServiceId=String(b.providerServiceId||'').trim();
     const platform=String(b.platform||'').trim();
     const normalizedTargetPlatform=platform;
-    const markupPct=Number(b.markupPct);
+    const requestedMarkupPct=Number(b.markupPct);
     const categories=[...new Map((Array.isArray(b.categories)?b.categories:[]).map(x=>String(x??'').trim()).filter(Boolean).map(x=>[normalizeCatalogLabel(x),x])).values()];
     const categoryMode=String(b.categoryMode||'existing');
     const validPlatforms=new Set(['SadaIraq','Instagram','Tiktok','Youtube','Facebook','Telegram','Twitter','Snapchat','Whatsapp','Linkedin','Other','all']);
@@ -9397,20 +9587,24 @@ async function routeAPI(req,res,urlObj){
     if(!['existing','new'].includes(categoryMode))return json(res,422,{ok:false,error:'حدد هل تريد الإضافة إلى قسم موجود أو إنشاء قسم جديد.'});
     if(!categories.length||categories.length>12)return json(res,422,{ok:false,error:'اختر اسماً لقسم واحد على الأقل، وبحد أقصى 12 قسماً للخدمة الواحدة؛ حتى منصة الكل تحتاج اسماً للقسم.'});
     if(platform!=='all'&&categoryMode==='new'&&categories.length!==1)return json(res,422,{ok:false,error:'إنشاء قسم جديد يقبل اسماً واحداً فقط.'});
-    if(!Number.isFinite(markupPct)||markupPct<0||markupPct>1000)return json(res,422,{ok:false,error:'نسبة الربح يجب أن تكون بين 0 و1000 بالمئة.'});
+    if(requestedMarkupPct!==FIXED_PROVIDER_MARKUP_PCT)return json(res,422,{ok:false,error:'نسبة الربح ثابتة على 50% لجميع الخدمات؛ حدّث النموذج ثم أعد المحاولة.'});
     if(providerServiceId.length>100)return json(res,422,{ok:false,error:'رقم الخدمة طويل أو غير صالح.'});
+    const globalPricing=await getGlobalPricing();const markupPct=Number(globalPricing.markupPct);
     try{
       await ensureProviderRuntime(providerId);
       const {prov}=getProviderById(providerId,{allowSingleFallback:false});
       if(!prov?.url||!prov?.key)return json(res,404,{ok:false,error:'المزود غير موجود أو بيانات API غير مكتملة.'});
-      const remote=normalizeProviderServices(await providerRequest(prov,{action:'services'},25000));
+      const providerPayload=await providerRequest(prov,{action:'services',lang:'ar',language:'ar'},25000);
+      const firstProviderCategories=providerCategoryCatalog(providerPayload,[],'ar');
+      const providerCategoryIdMap=new Map(firstProviderCategories.filter(x=>x.id).map(x=>[String(x.id),String(x.name)]));
+      const remote=normalizeProviderServices(providerPayload,providerCategoryIdMap);
       const found=remote.find(row=>String(row.service||'').trim()===providerServiceId);
       if(!found)return json(res,404,{ok:false,verified:false,error:'رقم الخدمة غير موجود في كتالوج المزود المحدد. لم تتم أي إضافة.'});
       const providerServiceName=String(found.name||'').trim();
       const nameOverride=String(b.nameOverride??b.displayName??'').trim().slice(0,240);
       const serviceName=nameOverride||providerServiceName;
       if(!serviceName)return json(res,422,{ok:false,verified:false,error:'المزود لم يرجع اسم الخدمة؛ اكتب اسماً للخدمة قبل الحفظ.'});
-      if(found.ratePresent!==true||!Number.isFinite(Number(found.rate))||Number(found.rate)<0)return json(res,422,{ok:false,verified:false,error:'المزود لم يرجع تكلفة رقمية موثوقة لهذه الخدمة؛ لم تتم إضافتها.'});
+      if(found.ratePresent!==true||!Number.isFinite(Number(found.rate))||Number(found.rate)<=0)return json(res,422,{ok:false,verified:false,error:'المزود لم يرجع تكلفة موجبة وموثوقة لهذه الخدمة؛ لم تتم إضافتها حتى لا تصبح خدمة مجانية بالخطأ.'});
       await ensureLocalServiceCatalogSeeded();
       await ensureAdminFreeServicesSQLite();
       ensureNumericSiteServiceIds();
@@ -9434,17 +9628,19 @@ async function routeAPI(req,res,urlObj){
       const targetScope=platform==='all'?'all':(catalogPlatformScope(normalizedTargetPlatform)||'other');
       const isGlobalCatalog=targetScope==='all';
       const targetCategories=categories;
+      const supplierCategoryNames=providerServiceCategories(found,providerCategoryIdMap,'ar');
+      const supplierCategoryIds=providerServiceCategoryIds(found);
       // A provider-backed service is moved to the selected platform and can belong to
       // several sections on that platform. Cross-platform membership is managed explicitly
       // from the service membership editor to avoid leaking one platform's groups into another.
       const mergedGroups=[...new Map(targetCategories.map(name=>[normalizeCatalogLabel(name),name])).values()];
       const apps=[targetScope];
-      const baseRate=Number(found.rate),sellingUsd=Number((baseRate*(1+markupPct/100)).toFixed(6));
+      const baseRate=Number(found.rate),sellingUsd=Number((baseRate*(1+FIXED_PROVIDER_MARKUP_PCT/100)).toFixed(8));
       const providerDescription=String(providerServiceDescription(found)||found.description||found.providerDescription||'').trim().slice(0,5000);
       const descriptionOverrideProvided=b.descriptionOverrideProvided===true;
       const description=String(descriptionOverrideProvided?(b.descriptionOverride??''):providerDescription).trim().slice(0,5000);
       const at=nowISO(),serviceImage=String(existingRow?.customImage===true&&existingRow?.image?existingRow.image:catalogPlatformIconPath(isGlobalCatalog?'Other':normalizedTargetPlatform));
-      const serviceRow={...(existingRow||{}),key:serviceKey,fbKey:serviceKey,name:serviceName,providerServiceName,serviceNameOverride:nameOverride,nameSource:nameOverride&&normalizeCatalogLabel(nameOverride)!==normalizeCatalogLabel(providerServiceName)?'manual':'provider',app:targetScope,apps,platforms:apps,serviceApp:targetScope,servicePlatform:targetScope,platformScope:targetScope,globalCatalogSection:isGlobalCatalog,isGlobalCatalogSection:isGlobalCatalog,isSadaOffers:targetScope==='sadairaq',platformsExplicit:true,explicitPlatformMembership:true,groups:mergedGroups,categories:mergedGroups,category:mergedGroups[0]||targetCategories[0],section:mergedGroups[0]||targetCategories[0],sectionName:mergedGroups[0]||targetCategories[0],categoryDescription:String(found.categoryDescription||found.providerCategoryDescription||'').trim().slice(0,4000),providerCategoryDescription:String(found.categoryDescription||found.providerCategoryDescription||'').trim().slice(0,4000),providerId,providerName:String(prov.name||providerId),providerServiceId,smmpartyId:providerServiceId,serviceId:providerServiceId,source:'smmparty',sourceProviderId:providerId,image:serviceImage,serviceImage,platformIcon:serviceImage,providerRateUsd:baseRate,smmRateUsd:baseRate,smmRate:baseRate,sellingUsd,rateUsd:sellingUsd,markupPct,markupMode:'service',basePrice:Number((baseRate*FIXED_RATE).toFixed(4)),price:Number((sellingUsd*FIXED_RATE).toFixed(4)),min:Math.max(1,Math.floor(Number(found.min||found.minimum||1)||1)),max:Math.max(Math.max(1,Math.floor(Number(found.min||found.minimum||1)||1)),Math.floor(Number(found.max||found.maximum||1000000)||1000000)),desc:description,description,descriptionSource:descriptionOverrideProvided?'manual':'provider',descriptionManuallySet:descriptionOverrideProvided,providerDescription,providerDescriptionSource:'provider',refill:!!found.refill,cancel:!!found.cancel,quality:String(found.rawType||found.type||'SMM'),active:existingRow?.active!==false,enabled:existingRow?.enabled!==false,deleted:false,createdAt:existingRow?.createdAt||at,updatedAt:at,updatedBy:String(currentSession?.username||ADMIN_USER)};
+      const serviceRow={...(existingRow||{}),key:serviceKey,fbKey:serviceKey,name:serviceName,providerServiceName,serviceNameOverride:nameOverride,nameSource:nameOverride&&normalizeCatalogLabel(nameOverride)!==normalizeCatalogLabel(providerServiceName)?'manual':'provider',app:targetScope,apps,platforms:apps,serviceApp:targetScope,servicePlatform:targetScope,platformScope:targetScope,globalCatalogSection:isGlobalCatalog,isGlobalCatalogSection:isGlobalCatalog,isSadaOffers:targetScope==='sadairaq',platformsExplicit:true,explicitPlatformMembership:true,groups:mergedGroups,categories:mergedGroups,category:mergedGroups[0]||targetCategories[0],section:mergedGroups[0]||targetCategories[0],sectionName:mergedGroups[0]||targetCategories[0],categoryDescription:String(found.categoryDescription||found.providerCategoryDescription||'').trim().slice(0,4000),providerCategoryDescription:String(found.categoryDescription||found.providerCategoryDescription||'').trim().slice(0,4000),providerCategoryNames:supplierCategoryNames,providerCategoryIds:supplierCategoryIds,providerCategory:supplierCategoryNames[0]||'',providerCategoryId:supplierCategoryIds[0]||'',providerId,providerName:String(prov.name||providerId),providerServiceId,smmpartyId:providerServiceId,serviceId:providerServiceId,source:'smmparty',sourceProviderId:providerId,image:serviceImage,serviceImage,platformIcon:serviceImage,providerRateUsd:baseRate,smmRateUsd:baseRate,smmRate:baseRate,sellingUsd,sellingPriceUsd:sellingUsd,rateUsd:sellingUsd,rate:sellingUsd,markupPct:FIXED_PROVIDER_MARKUP_PCT,markupMode:'global',basePrice:Number((baseRate*FIXED_RATE).toFixed(4)),price:Number((sellingUsd*FIXED_RATE).toFixed(4)),min:Math.max(1,Math.floor(Number(found.min||found.minimum||1)||1)),max:Math.max(Math.max(1,Math.floor(Number(found.min||found.minimum||1)||1)),Math.floor(Number(found.max||found.maximum||1000000)||1000000)),desc:description,description,descriptionSource:descriptionOverrideProvided?'manual':'provider',descriptionManuallySet:descriptionOverrideProvided,providerDescription,providerDescriptionSource:'provider',refill:!!found.refill,cancel:!!found.cancel,quality:String(found.rawType||found.type||'SMM'),active:existingRow?.active!==false,enabled:existingRow?.enabled!==false,deleted:false,createdAt:existingRow?.createdAt||at,updatedAt:at,updatedBy:String(currentSession?.username||ADMIN_USER)};
       const labelIdentity=value=>normalizeCatalogLabel(value).normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/[\s._-]+/g,'');
       const platformSections=catalogSectionIndexForPlatform(targetScope);
       if(!platformSections.ok)return json(res,422,{ok:false,error:platformSections.error||'المنصة غير معروفة.'});
@@ -9461,7 +9657,11 @@ async function routeAPI(req,res,urlObj){
         const serviceKeys=[...new Set([...(Array.isArray(oldMeta.serviceKeys)?oldMeta.serviceKeys.map(String):[]),serviceKey])];
         const metaPlatforms=isGlobalCatalog?['all']:[targetScope];
         const categoryDescription=String(found.categoryDescription||found.providerCategoryDescription||oldMeta.description||oldMeta.categoryDescription||'').trim().slice(0,4000);
-        metaUpdates['categoryMeta/'+metaKey]={...oldMeta,name,image:oldMeta.image||(targetScope==='sadairaq'?'/sadairaq-app-logo.webp':'sadairaq-logo.jpg'),platform:isGlobalCatalog?'all':targetScope,platformScope:targetScope,platforms:metaPlatforms,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalCatalog,isGlobalCatalogSection:isGlobalCatalog,description:categoryDescription,categoryDescription,providerCategoryDescription:categoryDescription,serviceKeys,updatedAt:at,updatedBy:String(currentSession?.username||ADMIN_USER)};
+        const providerMappings=Array.isArray(oldMeta.providerCategoryMappings)?oldMeta.providerCategoryMappings.slice():[];
+        const mappingKey=providerId+'|'+targetScope+'|'+normalizeCatalogLabel(name);
+        const nextMapping={key:mappingKey,providerId,providerName:String(prov.name||providerId),providerCategoryIds:supplierCategoryIds,providerCategoryNames:supplierCategoryNames,targetCategoryName:name,platformScope:targetScope,updatedAt:at};
+        const filteredMappings=providerMappings.filter(item=>String(item?.key||'')!==mappingKey);filteredMappings.push(nextMapping);
+        metaUpdates['categoryMeta/'+metaKey]={...oldMeta,name,image:oldMeta.image||(targetScope==='sadairaq'?'/sadairaq-app-logo.webp':'sadairaq-logo.jpg'),platform:isGlobalCatalog?'all':targetScope,platformScope:targetScope,platforms:metaPlatforms,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalCatalog,isGlobalCatalogSection:isGlobalCatalog,description:categoryDescription,categoryDescription,providerCategoryDescription:categoryDescription,providerCategoryMappings:filteredMappings.slice(-100),serviceKeys,updatedAt:at,updatedBy:String(currentSession?.username||ADMIN_USER)};
       }
       const settings=readJSON('catalog_settings.json',{}),oldOrder=catalogObject(settings.catalogOrder),order={...oldOrder,categories:Array.isArray(oldOrder.categories)?oldOrder.categories.slice():[],services:catalogObject(oldOrder.services),platforms:catalogObject(oldOrder.platforms),sortModes:catalogObject(oldOrder.sortModes)};
       const platformScope=targetScope;
@@ -11036,8 +11236,9 @@ async function routeAPI(req,res,urlObj){
     const importedIdentities=new Set();
     for(const item of services){
       const data=item&&item.data&&typeof item.data==='object'?item.data:null;if(!data){skipped++;continue;}
-      const providerId=String(data.providerId||'').trim(),sourceId=String(data.providerServiceId||data.smmpartyId||data.sourceServiceId||data.serviceId||'').trim(),name=String(data.name||'').trim(),price=Number(data.sellingUsd??(Number(data.price||0)/FIXED_RATE));
-      if(!providerId||!sourceId||!name||!Number.isFinite(price)||price<0){skipped++;continue;}
+      const providerId=String(data.providerId||'').trim(),sourceId=String(data.providerServiceId||data.smmpartyId||data.sourceServiceId||data.serviceId||'').trim(),name=String(data.name||'').trim(),baseRate=Number(data.providerRateUsd??data.smmRateUsd??data.smmRate??data.baseProviderRateUsd??data.sellingUsd??data.rateUsd??data.price);
+      if(!providerId||!sourceId||!name||!Number.isFinite(baseRate)||baseRate<=0){skipped++;continue;}
+      const price=Number((baseRate*(1+FIXED_PROVIDER_MARKUP_PCT/100)).toFixed(8));
       const identity=providerId+'|'+sourceId;if(importedIdentities.has(identity)){skipped++;continue;}importedIdentities.add(identity);
       const identityMatch=serviceIdentityIndex.resolve(providerId,sourceId);
       let key=identityMatch.key;
@@ -11050,7 +11251,7 @@ async function routeAPI(req,res,urlObj){
       const existingManualDescription=existing&&(existing.descriptionSource==='manual'||existing.manualDescriptionSource==='admin'||existing.descriptionManuallySet===true);
       const finalDescription=existingManualDescription?String(existing.description||existing.desc||'').trim().slice(0,4000):(incomingDescription||String(existing?.description||existing?.desc||'').trim().slice(0,4000));
       const incomingCategoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||'').trim().slice(0,4000);
-      const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,serviceId:sourceId,name,category,groups:savedGroups,categories:savedGroups,scope:importScope==='all'?'all':'',showInAll:importScope==='all',visibility:importScope==='all'?'all':'platform',app:importScope,apps:membership,platform:importScope,platforms:membership,serviceApp:importScope,servicePlatform:importScope,platformScope:importScope,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,isSadaOffers:importScope==='sadairaq',description:finalDescription,desc:finalDescription,providerDescription:incomingDescription||String(existing?.providerDescription||''),providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish:String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||existing?.providerDescriptionEnglish||'').trim().slice(0,4000),providerDescriptionSource:incomingDescription?'provider':(existing?.providerDescriptionSource||''),descriptionSource:existingManualDescription?'manual':(incomingDescription?'provider':(existing?.descriptionSource||'')),providerCategoryDescription:incomingCategoryDescription||String(existing?.providerCategoryDescription||'').trim().slice(0,4000),categoryDescription:incomingCategoryDescription||String(existing?.categoryDescription||'').trim().slice(0,4000),sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,...(wasQuarantined?{unapprovedAutoImport:false,active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:String(session(req)?.username||ADMIN_USER)}:{})};
+      const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,serviceId:sourceId,name,category,groups:savedGroups,categories:savedGroups,scope:importScope==='all'?'all':'',showInAll:importScope==='all',visibility:importScope==='all'?'all':'platform',app:importScope,apps:membership,platform:importScope,platforms:membership,serviceApp:importScope,servicePlatform:importScope,platformScope:importScope,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,isSadaOffers:importScope==='sadairaq',description:finalDescription,desc:finalDescription,providerDescription:incomingDescription||String(existing?.providerDescription||''),providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish:String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||existing?.providerDescriptionEnglish||'').trim().slice(0,4000),providerDescriptionSource:incomingDescription?'provider':(existing?.providerDescriptionSource||''),descriptionSource:existingManualDescription?'manual':(incomingDescription?'provider':(existing?.descriptionSource||'')),providerCategoryDescription:incomingCategoryDescription||String(existing?.providerCategoryDescription||'').trim().slice(0,4000),categoryDescription:incomingCategoryDescription||String(existing?.categoryDescription||'').trim().slice(0,4000),sellingUsd:Number(price.toFixed(8)),sellingPriceUsd:Number(price.toFixed(8)),rateUsd:Number(price.toFixed(8)),rate:Number(price.toFixed(8)),providerRateUsd:baseRate,smmRateUsd:baseRate,smmRate:baseRate,markupPct:FIXED_PROVIDER_MARKUP_PCT,markupMode:'global',price:Number((price*FIXED_RATE).toFixed(4)),basePrice:Number((baseRate*FIXED_RATE).toFixed(4)),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,...(wasQuarantined?{unapprovedAutoImport:false,active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:String(session(req)?.username||ADMIN_USER)}:{})};
       // Preserve Sada Iraq's own public service ID across provider catalog
       // refreshes and archive restores. Never trust a replacement ID from an
       // incoming provider payload when a valid local ID already exists.
@@ -11445,8 +11646,8 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/admin/pricing' && req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    const b=await bodyJSON(req);const pct=Number(b.markupPct);if(!Number.isFinite(pct)||pct<0||pct>1000)return json(res,422,{ok:false,error:'نسبة الزيادة على تكلفة المزود يجب أن تكون بين 0 و1000%.'});
-    const minutes=Number(b.intervalMinutes??5);if(![5,10,15,30,60].includes(minutes))return json(res,422,{ok:false,error:'اختر فترة تحديث من 5 أو 10 أو 15 أو 30 أو 60 دقيقة'});
+    const b=await bodyJSON(req);const pct=FIXED_PROVIDER_MARKUP_PCT;
+    const minutes=Number(b.intervalMinutes??1);if(minutes!==1)return json(res,422,{ok:false,error:'تحديث الأسعار والخدمات مضبوط على دقيقة واحدة لحماية الأسعار من التغيير.'});
     const previous=await getGlobalPricing();const saved=await saveGlobalPricing({...previous,markupPct:pct,autoSync:b.autoSync!==false,intervalMinutes:minutes,lastAttemptAt:previous.lastAttemptAt,lastSuccessAt:previous.lastSuccessAt});
     if(!saved.persistedRemotely)return json(res,503,{ok:false,persistedRemotely:false,error:'لم يتم تأكيد حفظ نسبة الربح في SQLite. لم نعلن نجاح الحفظ ولم نشغّل تحديث الأسعار. السبب: '+String(saved.remoteError||'تعذر التحقق من قاعدة البيانات').slice(0,180),pricing:saved.pricing});
     let cached={updated:0,skipped:0,localUpdated:0},cachedError='';try{cached=await applyCachedGlobalMarkup(pct)}catch(e){cachedError=String(e.message||e).slice(0,180)}
@@ -12473,7 +12674,7 @@ async function routeAPI(req,res,urlObj){
           appendJsonLedger('provider_failures.json',{stage:'idempotent_initial_status_check',uncertain:true,user:username,providerId:String(existing.providerId||providerId),providerOrderId:String(existing.providerOrderId),siteOrderId:existingSiteId,error:String(statusError.message||statusError).slice(0,160),createdAt:nowISO()});
         }
       }
-      return json(res,200,{ok:true,idempotent:true,siteOrderId:existingSiteId,publicOrderNo:String(currentExisting.publicOrderNo||''),siteServiceId:String(currentExisting.siteServiceId||currentExisting.serviceId||''),serviceId:String(currentExisting.siteServiceId||currentExisting.serviceId||''),providerOrderId:String(currentExisting.providerOrderId),serviceName:String(currentExisting.serviceName||'خدمة'),quantity:Number(currentExisting.quantity||0),totalIQD:Number(currentExisting.totalIQD??currentExisting.total??0),balanceBeforeIQD:Number.isFinite(Number(currentExisting.balanceBeforeIQD))?Number(currentExisting.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(currentExisting.balanceAfterIQD))?Number(currentExisting.balanceAfterIQD):null,status:String(currentExisting.status||'pending'),providerStatus:String(currentExisting.providerStatus||''),providerStatusConfirmed:currentExisting.providerStatusConfirmed===true,lastCheckedAt:currentExisting.lastCheckedAt||null,remains:currentExisting.remains??null,createdAt:currentExisting.createdAt||new Date().toISOString()});
+      return json(res,200,{ok:true,idempotent:true,billingMode:String(currentExisting.billingMode||'user'),siteOrderId:existingSiteId,publicOrderNo:String(currentExisting.publicOrderNo||''),siteServiceId:String(currentExisting.siteServiceId||currentExisting.serviceId||''),serviceId:String(currentExisting.siteServiceId||currentExisting.serviceId||''),providerOrderId:String(currentExisting.providerOrderId),serviceName:String(currentExisting.serviceName||'خدمة'),quantity:Number(currentExisting.quantity||0),totalIQD:Number(currentExisting.totalIQD??currentExisting.total??0),balanceBeforeIQD:nullableFiniteNumber(currentExisting.balanceBeforeIQD),balanceAfterIQD:nullableFiniteNumber(currentExisting.balanceAfterIQD),status:String(currentExisting.status||'pending'),providerStatus:String(currentExisting.providerStatus||''),providerStatusConfirmed:currentExisting.providerStatusConfirmed===true,lastCheckedAt:currentExisting.lastCheckedAt||null,remains:currentExisting.remains??null,createdAt:currentExisting.createdAt||new Date().toISOString()});
     }
     const canonicalService=await authoritativeWebsiteService(providerId,requestedProviderServiceId||legacyServiceId,firebaseServiceKey||requestedSiteServiceId);
     const svc=canonicalService?await guardServicePrice(canonicalService):null;
@@ -12492,26 +12693,36 @@ async function routeAPI(req,res,urlObj){
     const serviceRate=Number(rawServiceRate); const localUser=readJSON('users.json',{users:{}}).users?.[username]||{};
     let verifiedUser=null,walletUserPath='';
     if(!isAdminSession){try{verifiedUser=await findRemoteUserByUsername(username);walletUserPath=String(verifiedUser?.firebasePath||'');}catch(e){return json(res,503,{ok:false,error:'تعذر التحقق من مسار رصيد المستخدم في SQLite: '+String(e.message||e).slice(0,130),stage:'wallet_lookup'});}if(!verifiedUser?.user||!walletUserPath)return json(res,503,{ok:false,error:'سجل المستخدم غير موجود في مسار SQLite المتوقع؛ لم يتم خصم الرصيد أو إرسال الطلب.',stage:'wallet_lookup'});}
-    const userDiscount=Math.max(0,Math.min(100,Number(verifiedUser?.user?.discountPct??verifiedUser?.user?.discount??localUser.discountPct??orderSession?.discountPct??0)||0));
+    const requestedDiscount=Math.max(0,Math.min(100,Number(verifiedUser?.user?.discountPct??verifiedUser?.user?.discount??localUser.discountPct??orderSession?.discountPct??0)||0));
+    const isAdminFreeService=svc.adminFreeService===true;
+    // Paid services cannot use a 100% user discount: administrator orders are free by role,
+    // while regular users must always pay a positive amount for provider-backed services.
+    if(!isAdminSession&&!isAdminFreeService&&requestedDiscount>=100)return json(res,409,{ok:false,error:'الخصم الكامل غير مسموح للخدمات المدفوعة. لم يتم إرسال الطلب أو خصم الرصيد.',stage:'free_order_blocked'});
+    const userDiscount=requestedDiscount;
     const chargeUsd=Number((Math.max(0,quantity/1000*serviceRate*(1-userDiscount/100))).toFixed(6));
+    const chargeIqd=Number((chargeUsd*FIXED_RATE).toFixed(4));
     const expectedSellingRaw=b.expectedSellingUsd;
+    if(!isAdminSession&&!isAdminFreeService&&(expectedSellingRaw===undefined||expectedSellingRaw===null||expectedSellingRaw===''))return json(res,428,{ok:false,code:'price_consent_required',error:'يجب إعادة تحميل سعر الخدمة والموافقة عليه قبل تنفيذ الطلب. لم يُخصم الرصيد ولم يُرسل الطلب.',stage:'price_consent',currentSellingUsd:serviceRate,newTotalIQD:Number((quantity/1000*serviceRate*(1-userDiscount/100)*FIXED_RATE).toFixed(4)),quantity,siteServiceId});
     if(expectedSellingRaw!==undefined&&expectedSellingRaw!==null&&expectedSellingRaw!==''){
       const expectedSellingUsd=Number(expectedSellingRaw);
       if(!Number.isFinite(expectedSellingUsd)||expectedSellingUsd<0)return json(res,422,{ok:false,error:'السعر الذي وافق عليه المستخدم غير صالح؛ لم يُخصم أي رصيد.',stage:'price_consent'});
       const priceDelta=Math.abs(expectedSellingUsd-serviceRate),priceTolerance=Math.max(0.000001,Math.abs(serviceRate)*0.000001);
-      if(priceDelta>priceTolerance){const oldCharge=Number((Math.max(0,quantity/1000*expectedSellingUsd*(1-userDiscount/100)*FIXED_RATE)).toFixed(4));return json(res,409,{ok:false,code:'price_changed',error:'تغير سعر الخدمة منذ عرضها. راجع السعر الجديد ووافق عليه قبل تنفيذ الطلب.',stage:'price_consent',expectedSellingUsd,currentSellingUsd:serviceRate,oldTotalIQD:oldCharge,newTotalIQD:chargeIqd,quantity,siteServiceId:String(svc.siteServiceId||siteServiceId||'')});}
+      if(priceDelta>priceTolerance){const oldCharge=Number((Math.max(0,quantity/1000*expectedSellingUsd*(1-userDiscount/100)*FIXED_RATE)).toFixed(4));const freshCharge=Number((Math.max(0,quantity/1000*serviceRate*(1-userDiscount/100)*FIXED_RATE)).toFixed(4));return json(res,409,{ok:false,code:'price_changed',error:'تغير سعر الخدمة منذ عرضها. راجع السعر الجديد ووافق عليه قبل تنفيذ الطلب.',stage:'price_consent',expectedSellingUsd,currentSellingUsd:serviceRate,oldTotalIQD:oldCharge,newTotalIQD:freshCharge,quantity,siteServiceId:String(svc.siteServiceId||siteServiceId||'')});}
     }
-    const isAdminFreeService=svc.adminFreeService===true;
     const providerRateUsd=catalogRate(svc);
-    if((providerRateUsd===null||!Number.isFinite(providerRateUsd)||providerRateUsd<0)&&!isAdminFreeService)return json(res,409,{ok:false,error:'لا توجد تكلفة موثوقة حديثة للمزود؛ أوقفنا الطلب حتى لا يُباع بخسارة. حدّث كتالوج الأسعار من لوحة الإدارة.',stage:'provider_cost_unverified'});
+    if((providerRateUsd===null||!Number.isFinite(providerRateUsd)||providerRateUsd<=0)&&!isAdminFreeService)return json(res,409,{ok:false,error:'لا توجد تكلفة موجبة وموثوقة حديثة للمزود؛ أوقفنا الطلب حتى لا تُنفذ خدمة مدفوعة مجاناً أو بخسارة. حدّث كتالوج الأسعار من لوحة الإدارة.',stage:'provider_cost_unverified'});
+    if(!isAdminFreeService&&(!Number.isFinite(serviceRate)||serviceRate<=0))return json(res,409,{ok:false,error:'سعر بيع الخدمة يساوي صفراً أو غير صالح. أوقفنا الطلب ولم نخصم رصيداً ولم نرسل طلباً للمزود.',stage:'zero_paid_service_price'});
+    if(!isAdminSession&&!isAdminFreeService&&(!Number.isFinite(chargeUsd)||chargeUsd<=0))return json(res,409,{ok:false,error:'قيمة الطلب بعد الخصم تساوي صفراً؛ لا ننفذ طلباً مدفوعاً مجاناً. راجع الخصم أو السعر.',stage:'zero_paid_order_total'});
     const effectiveProviderRateUsd=providerRateUsd===null?0:providerRateUsd;
     const providerCostUsd=Number((effectiveProviderRateUsd*quantity/1000).toFixed(6));
-    const requiredMarkupPct=Math.max(0,Math.min(5000,Number.isFinite(Number(svc.markupPct))?Number(svc.markupPct):100));const minimumChargeUsd=Number((providerCostUsd*(1+requiredMarkupPct/100)).toFixed(6));
-    if(!isAdminFreeService&&chargeUsd+0.000001<minimumChargeUsd)return json(res,422,{ok:false,error:'تعذر تنفيذ الطلب بالسعر الحالي وفق سياسة التسعير. لم يُخصم أي رصيد؛ يرجى التواصل مع الدعم.',stage:'sale_below_provider_cost',siteServiceId});
+    const livePricingConfig=await priceGuardConfig();
+    const requiredMarkupPct=serviceMarkupPct(svc,livePricingConfig.pct);const minimumChargeUsd=Number((providerCostUsd*(1+requiredMarkupPct/100)).toFixed(6));
+    if(!isAdminFreeService&&chargeUsd+0.000001<minimumChargeUsd)return json(res,422,{ok:false,error:'تعذر تنفيذ الطلب بالسعر الحالي وفق سياسة التسعير. لم يُخصم أي رصيد؛ وافق على السعر الجديد أو تواصل مع الدعم.',stage:'sale_below_provider_cost',siteServiceId,requiredMarkupPct,providerCostUsd,minimumChargeUsd});
+    if(!isAdminFreeService&&(!Number.isFinite(chargeUsd)||chargeUsd<=0))return json(res,409,{ok:false,error:'المبلغ النهائي للطلب يساوي صفراً. لا يمكن تنفيذ خدمة مدفوعة مجاناً؛ لم يُخصم أي رصيد.',stage:'zero_paid_order_total'});
+    if(!isAdminSession&&!isAdminFreeService&&chargeIqd<=0)return json(res,409,{ok:false,error:'المبلغ بالدينار أقل من أقل وحدة قابلة للخصم؛ أوقفنا الطلب حتى لا يصبح مجانياً.',stage:'zero_rounded_wallet_charge'});
     const grossProfitUsd=Number((chargeUsd-providerCostUsd).toFixed(6));
     const actualMarkupPct=providerCostUsd>0?Number((grossProfitUsd/providerCostUsd*100).toFixed(2)):null;
     const profitMarginPct=chargeUsd>0?Number((grossProfitUsd/chargeUsd*100).toFixed(2)):null;
-    const chargeIqd=Number((chargeUsd*FIXED_RATE).toFixed(4));
     await ensureProviderRuntime(providerId); const {prov}=getProviderById(providerId); if(!prov)return json(res,404,{ok:false,error:'المزود المرتبط بالخدمة غير موجود',stage:'provider_lookup'});
     const result=await withApiUserLock(username,async()=>{
       // Admin-created free offers have their own per-account limit; ordinary/free supplier services are untouched.
@@ -12527,20 +12738,31 @@ async function routeAPI(req,res,urlObj){
       let reserved=false,before=0,after=0;
       async function markReservation(state){
         if(isAdminSession||chargeIqd<=0)return;
-        try{const reservationTx=await firebaseTransaction(walletUserPath||('users/'+firebaseSafeKey(username)),current=>{
-          if(!current||typeof current!=='object'||Array.isArray(current))return {write:false,result:{error:'user-record-not-found'}};
-          const map=current.sadaOrderReservations&&typeof current.sadaOrderReservations==='object'?{...current.sadaOrderReservations}:{};
-          if(!map[reservationId])return {write:false,result:{missing:true}};
-          if(state==='complete'){const seen=current.sadaOrderAccounting&&typeof current.sadaOrderAccounting==='object'?{...current.sadaOrderAccounting}:{};if(!seen[reservationId]){const charge=Math.max(0,Number(map[reservationId]?.amountIQD||chargeIqd)||0);current.totalSpent=Number((Math.max(0,Number(current.totalSpent)||0)+charge).toFixed(4));current.totalOrders=Math.max(0,Math.floor(Number(current.totalOrders)||0))+1;seen[reservationId]={localId,amountIQD:charge,createdAt:map[reservationId]?.createdAt||nowISO(),countedAt:nowISO()};const ordered=Object.entries(seen).sort((a,b)=>(Date.parse(a[1]?.countedAt||0)||0)-(Date.parse(b[1]?.countedAt||0)||0));while(ordered.length>1500){const [oldKey]=ordered.shift();delete seen[oldKey];}}delete map[reservationId];current.sadaOrderAccounting=seen;current.sadaOrderReservations=map;current.updatedAt=nowISO();return {write:true,value:current,result:{completed:true,totalSpent:current.totalSpent,totalOrders:current.totalOrders}};}
-          if(state==='release'){
-            const amount=Math.max(0,Number(map[reservationId].amountIQD||chargeIqd));
-            current.balance=Number((Number(current.balance||0)+amount).toFixed(4));delete map[reservationId];
-            current.sadaOrderReservations=map;current.updatedAt=nowISO();
-            return {write:true,value:current,result:{released:true,amountIQD:amount,balanceIQD:current.balance}};
+        try{
+          const reservationTx=await firebaseTransaction(walletUserPath||('users/'+firebaseSafeKey(username)),current=>{
+            if(!current||typeof current!=='object'||Array.isArray(current))return {write:false,result:{error:'user-record-not-found'}};
+            const map=current.sadaOrderReservations&&typeof current.sadaOrderReservations==='object'?{...current.sadaOrderReservations}:{};
+            if(!map[reservationId])return {write:false,result:{missing:true}};
+            if(state==='complete'){
+              const reservation=map[reservationId],seen=current.sadaOrderAccounting&&typeof current.sadaOrderAccounting==='object'?{...current.sadaOrderAccounting}:{};
+              if(!seen[reservationId]){const charge=Math.max(0,Number(reservation?.amountIQD||chargeIqd)||0);current.totalSpent=Number((Math.max(0,Number(current.totalSpent)||0)+charge).toFixed(4));current.totalOrders=Math.max(0,Math.floor(Number(current.totalOrders)||0))+1;seen[reservationId]={localId,amountIQD:charge,createdAt:reservation?.createdAt||nowISO(),countedAt:nowISO()};const ordered=Object.entries(seen).sort((a,b)=>(Date.parse(a[1]?.countedAt||0)||0)-(Date.parse(b[1]?.countedAt||0)||0));while(ordered.length>1500){const [oldKey]=ordered.shift();delete seen[oldKey];}}
+              delete map[reservationId];current.sadaOrderAccounting=seen;current.sadaOrderReservations=map;current.updatedAt=nowISO();return {write:true,value:current,result:{completed:true,amountIQD:Number(reservation?.amountIQD||chargeIqd),totalSpent:current.totalSpent,totalOrders:current.totalOrders,balanceIQD:Number(current.balance||0)}};
+            }
+            if(state==='release'){
+              const amount=Math.max(0,Number(map[reservationId].amountIQD||chargeIqd)),beforeBalance=Number(current.balance||0);
+              current.balance=Number((beforeBalance+amount).toFixed(4));delete map[reservationId];current.sadaOrderReservations=map;current.updatedAt=nowISO();
+              return {write:true,value:current,result:{released:true,amountIQD:amount,beforeIQD:beforeBalance,afterIQD:current.balance,balanceIQD:current.balance}};
+            }
+            map[reservationId]={...map[reservationId],state,updatedAt:nowISO()};current.sadaOrderReservations=map;current.updatedAt=nowISO();
+            return {write:true,value:current,result:{marked:true}};
+          },10000,8);
+          const result=reservationTx?.result||null;
+          if(result?.completed||result?.released){
+            const amount=Number(result.amountIQD||chargeIqd),beforeBalance=state==='release'?Number(result.beforeIQD??before):Number(before),afterBalance=state==='release'?Number(result.afterIQD??result.balanceIQD):Number(after);
+            recordOrderWalletLedger({id:'order_'+reservationId,user:username,type:state==='complete'?'order_debit':'order_refund',state:state==='complete'?'settled':'released',amountUSD:Number((amount/FIXED_RATE).toFixed(6)),amountIQD:amount,beforeIQD:beforeBalance,afterIQD:afterBalance,reason:state==='complete'?'خصم قيمة الطلب بعد تأكيد قبول المزود':'إعادة رصيد بعد عدم إرسال الطلب أو رفض المزود بشكل مؤكد',admin:'system',reference:localId,siteServiceId,providerId,createdAt:nowISO(),updatedAt:nowISO()});
           }
-          map[reservationId]={...map[reservationId],state,updatedAt:nowISO()};current.sadaOrderReservations=map;current.updatedAt=nowISO();
-          return {write:true,value:current,result:{marked:true}};
-        },10000,8);return reservationTx?.result||null}catch(e){console.warn('order reservation reconciliation:',String(e.message||e).slice(0,140));return null}
+          return result;
+        }catch(e){console.warn('order reservation reconciliation:',String(e.message||e).slice(0,140));return null}
       }
       if(chargeIqd>0 && !isAdminSession){
         if(!localId||localId.length>100)return {walletUnavailable:true,error:'رقم تتبع الطلب مطلوب لإجراء حجز آمن'};
@@ -12550,7 +12772,7 @@ async function routeAPI(req,res,urlObj){
           if(map[reservationId])return {write:false,result:{duplicateReservation:true,state:String(map[reservationId].state||'reserved')}};
           const bal=Number(current.balance||0);if(!Number.isFinite(bal)||bal<chargeIqd)return {write:false,result:{insufficient:true,balanceIQD:Math.max(0,Number.isFinite(bal)?bal:0)}};
           before=bal;after=Number((bal-chargeIqd).toFixed(4));current.balance=after;
-          map[reservationId]={localId,amountIQD:chargeIqd,state:'reserved',createdAt:nowISO(),siteServiceId};current.sadaOrderReservations=map;current.updatedAt=nowISO();
+          map[reservationId]={localId,amountIQD:chargeIqd,state:'reserved',balanceBeforeIQD:before,balanceAfterIQD:after,createdAt:nowISO(),siteServiceId};current.sadaOrderReservations=map;current.updatedAt=nowISO();
           return {write:true,value:current,result:{reserved:true,beforeIQD:before,afterIQD:after}};
         },10000,8)}catch(e){return {walletUnavailable:true,error:'تعذر حجز الرصيد بأمان في قاعدة البيانات: '+String(e.message||e).slice(0,100)}}
         if(tx.result?.error)return {walletUnavailable:true,error:'لم يتم العثور على سجل رصيد موثوق للمستخدم في SQLite'};
@@ -12558,7 +12780,8 @@ async function routeAPI(req,res,urlObj){
         if(tx.result?.duplicateReservation)return {duplicateReservation:true,state:tx.result.state};
         reserved=!!tx.result?.reserved;before=Number(tx.result?.beforeIQD||0);after=Number(tx.result?.afterIQD||0);
         if(!reserved)return {walletUnavailable:true,error:'تعذر تأكيد حجز الرصيد؛ لم يتم إرسال الطلب إلى المزود'};
-        appendJsonLedger('balance_ledger.json',{user:username,type:'order_reservation',amountUSD:Number((chargeIqd/FIXED_RATE).toFixed(6)),amountIQD:chargeIqd,beforeIQD:before,afterIQD:after,reason:'حجز رصيد قبل إرسال الطلب إلى المزود',admin:'system',reference:localId,createdAt:nowISO()});
+        try{recordOrderWalletLedger({id:'order_'+reservationId,user:username,type:'order_reservation',state:'reserved',amountUSD:Number((chargeIqd/FIXED_RATE).toFixed(6)),amountIQD:chargeIqd,beforeIQD:before,afterIQD:after,reason:'حجز رصيد قبل إرسال الطلب إلى المزود',admin:'system',reference:localId,siteServiceId,providerId,createdAt:nowISO()});}
+        catch(ledgerError){const released=await markReservation('release');return {walletUnavailable:true,error:'تم حجز الرصيد لكن تعذر تأكيد سجل الحركة المالي في SQLite؛ أوقفنا إرسال الطلب وأعدنا الحجز إن أمكن. '+String(ledgerError.message||ledgerError).slice(0,110),refundPending:released?.released!==true};}
       }
       const attemptRecord={id:localId,localId,user:username,username,orderSource:'provider-attempt',providerAttemptState:'in_flight',pendingProviderAttempt:true,status:'processing',providerId,providerName:String(prov.name||providerId),siteServiceId,serviceId:siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),link,quantity,total:chargeIqd,totalIQD:chargeIqd,chargeUsd,balanceBeforeIQD:isAdminSession?null:Number(before),balanceAfterIQD:isAdminSession?null:Number(after),billingMode:isAdminSession?'admin-test':'user',createdAt:nowISO(),updatedAt:nowISO()};
       try{
@@ -12612,7 +12835,13 @@ async function routeAPI(req,res,urlObj){
         const createdAt=nowISO(); const siteOrderId=String(localId||('EXT_'+Date.now()));
         providerAcceptedOrderId=providerOrderId;
         providerAcceptedTrackingToken=issueProviderOrderTrackingToken({username,providerId,providerOrderId,siteOrderId});
-        providerAcceptedSnapshot={...attemptRecord,id:siteOrderId,localId:siteOrderId,providerAttemptState:'accepted',pendingProviderAttempt:false,providerOrderId,smmpartyOrderId:providerOrderId,providerTrackingToken:providerAcceptedTrackingToken,status:'pending',providerStatus:'',providerStatusConfirmed:false,statusSyncState:'awaiting_initial_provider_check',acceptedAt:createdAt,createdAt,updatedAt:createdAt,providerRaw:safeProviderResponse(d)};
+        // Allocate the public site number before persisting the accepted provider
+        // attempt. If a previous partial write already created this exact row,
+        // exclude it from legacy sequence backfill so it cannot consume two IDs.
+        let publicOrderNo='';
+        try{publicOrderNo=await nextPublicOrderNumber({excludeOrderIdentity:siteOrderId,excludeOrderOwner:username});}
+        catch(counterError){console.warn('[ORDER_PUBLIC_NUMBER_PENDING]',String(counterError.message||counterError).slice(0,120));}
+        providerAcceptedSnapshot={...attemptRecord,id:siteOrderId,localId:siteOrderId,publicOrderNo,publicOrderNumber:publicOrderNo,providerAttemptState:'accepted',pendingProviderAttempt:false,providerOrderId,smmpartyOrderId:providerOrderId,providerTrackingToken:providerAcceptedTrackingToken,status:'pending',providerStatus:'',providerStatusConfirmed:false,statusSyncState:'awaiting_initial_provider_check',acceptedAt:createdAt,createdAt,updatedAt:createdAt,providerRaw:safeProviderResponse(d)};
         const acceptedSaved=await updateAttemptState('accepted',providerAcceptedSnapshot);
         if(!acceptedSaved){
           let verifiedAccepted=null;try{verifiedAccepted=await firebaseGetJson('orders/'+firebaseSafeKey(localId),7000);}catch(_){}
@@ -12628,7 +12857,6 @@ async function routeAPI(req,res,urlObj){
         await markReservation('complete');
         if(isAdminFreeService&&!isAdminSession){try{await finalizeProviderOrderAccounting(username,localId,0,createdAt)}catch(accountingError){console.warn('admin-funded free order accounting:',String(accountingError.message||accountingError).slice(0,100));}}
         if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'accepted',walletUserPath);
-        let publicOrderNo='';try{publicOrderNo=await nextPublicOrderNumber()}catch(counterError){console.warn('[ORDER_PUBLIC_NUMBER_PENDING]',String(counterError.message||counterError).slice(0,120));}
         if(!publicOrderNo)console.warn('[ORDER_PUBLIC_NUMBER_PENDING] The accepted order is saved with its internal key; the public site number will be assigned by the order-sequence reconciliation.');
         const providerTrackingToken=providerAcceptedTrackingToken;
         const platformFields=canonicalServicePlatform(svc);
@@ -12642,7 +12870,7 @@ async function routeAPI(req,res,urlObj){
         const memberProfile=verifiedUser?.user||localUser||{};
         const receiptBalanceBeforeIQD=isAdminSession?null:(chargeIqd>0?Number(before):Number(verifiedUser?.user?.balance??localUser.balance??0));
         const receiptBalanceAfterIQD=isAdminSession?null:(chargeIqd>0?Number(after):Number(verifiedUser?.user?.balance??localUser.balance??0));
-        let ord={id:siteOrderId,localId:siteOrderId,providerAttemptState:'accepted',pendingProviderAttempt:false,publicOrderNo,providerTrackingToken,user:username,userName:String(memberProfile.fullName||memberProfile.displayName||memberProfile.name||memberProfile.userName||memberProfile.username||username),memberId:String(memberProfile.id||memberProfile.userId||memberProfile.user_id||memberProfile.uid||memberProfile.firebaseUid||memberProfile.authUid||username),orderSource:'app',origin:'app',providerId,providerName:prov.name||providerId,providerOrderId,serviceId:siteServiceId,siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),serviceApp:platformFields.serviceApp,image:orderImage,serviceImage:orderServiceImage||orderImage,categoryImage:orderCategoryImage||'',platformIcon:platformFields.platformIcon,category:String(groups[0]||svc.category||''),link,quantity,unitSellingUsd:serviceRate,discountPct:userDiscount,chargeUsd,sellingPriceUsd:chargeUsd,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:Number.isFinite(Number(svc.markupPct))?Number(svc.markupPct):100,actualMarkupPct,profitMarginPct,total:chargeIqd,totalIQD:chargeIqd,balanceBeforeIQD:receiptBalanceBeforeIQD,balanceAfterIQD:receiptBalanceAfterIQD,status:'pending',billingMode:isAdminSession?'admin-test':'user',free:!!svc.free||chargeUsd<=0,serviceKind:isAdminFreeService?'admin_funded_free':'provider_catalog',adminFreeService:!!isAdminFreeService,adminFreeServiceKey:isAdminFreeService?String(svc.adminFreeServiceKey||svc.fbKey||''):'',providerRaw:safeProviderResponse(d),createdAt}; appendJsonLedger('orders.json',ord);
+        let ord={id:siteOrderId,localId:siteOrderId,providerAttemptState:'accepted',pendingProviderAttempt:false,publicOrderNo,providerTrackingToken,user:username,userName:String(memberProfile.fullName||memberProfile.displayName||memberProfile.name||memberProfile.userName||memberProfile.username||username),memberId:String(memberProfile.id||memberProfile.userId||memberProfile.user_id||memberProfile.uid||memberProfile.firebaseUid||memberProfile.authUid||username),orderSource:'app',origin:'app',providerId,providerName:prov.name||providerId,providerOrderId,serviceId:siteServiceId,siteServiceId,providerServiceId,serviceName:String(svc.name||'خدمة'),serviceApp:platformFields.serviceApp,image:orderImage,serviceImage:orderServiceImage||orderImage,categoryImage:orderCategoryImage||'',platformIcon:platformFields.platformIcon,category:String(groups[0]||svc.category||''),link,quantity,unitSellingUsd:serviceRate,discountPct:userDiscount,chargeUsd,sellingPriceUsd:chargeUsd,providerRateUsd,providerCostUsd,providerCostIQD:Number((providerCostUsd*FIXED_RATE).toFixed(4)),grossProfitUsd,grossProfitIQD:Number((grossProfitUsd*FIXED_RATE).toFixed(4)),markupPct:FIXED_PROVIDER_MARKUP_PCT,actualMarkupPct,profitMarginPct,total:chargeIqd,totalIQD:chargeIqd,balanceBeforeIQD:receiptBalanceBeforeIQD,balanceAfterIQD:receiptBalanceAfterIQD,status:'pending',billingMode:isAdminSession?'admin-test':'user',free:!!svc.free||chargeUsd<=0,serviceKind:isAdminFreeService?'admin_funded_free':'provider_catalog',adminFreeService:!!isAdminFreeService,adminFreeServiceKey:isAdminFreeService?String(svc.adminFreeServiceKey||svc.fbKey||''):'',providerRaw:safeProviderResponse(d),createdAt}; appendJsonLedger('orders.json',ord);
         let orderPersist;
         try{orderPersist=await persistOrderToSQLite(ord);}catch(saveError){
           appendJsonLedger('provider_failures.json',{stage:'firebase_order_persist_after_provider_accept',uncertain:true,providerAccepted:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId,error:String(saveError.message||saveError).slice(0,180),createdAt:nowISO()});
@@ -12687,7 +12915,7 @@ async function routeAPI(req,res,urlObj){
               return {write:true,value:current,result:{released:true,beforeIQD:bal,afterIQD:current.balance,amountIQD:amount}};
             },10000,8);
             refundCredited=!!refundTx.result?.released||!!refundTx.result?.alreadyReleased;
-            if(refundTx.result?.released)appendJsonLedger('balance_ledger.json',{user:username,type:'refund',amountUSD:Number((Number(refundTx.result.amountIQD||chargeIqd)/FIXED_RATE).toFixed(6)),amountIQD:Number(refundTx.result.amountIQD||chargeIqd),beforeIQD:refundTx.result.beforeIQD,afterIQD:refundTx.result.afterIQD,reason:'استرداد حجز بعد رفض المزود للطلب بشكل مؤكد',admin:'system-provider-rejection',reference:localId,createdAt:nowISO()});
+            if(refundTx.result?.released)recordOrderWalletLedger({id:'order_'+reservationId,user:username,type:'order_refund',state:'released',amountUSD:Number((Number(refundTx.result.amountIQD||chargeIqd)/FIXED_RATE).toFixed(6)),amountIQD:Number(refundTx.result.amountIQD||chargeIqd),beforeIQD:refundTx.result.beforeIQD,afterIQD:refundTx.result.afterIQD,reason:'استرداد حجز بعد رفض المزود للطلب بشكل مؤكد',admin:'system-provider-rejection',reference:localId,siteServiceId,providerId,createdAt:nowISO(),updatedAt:nowISO()});
             if(refundTx.result?.error)refundPending=true;
           }catch(refundError){refundPending=true;console.error('Failed to release rejected provider reservation:',String(refundError.message||refundError).slice(0,160));}
           if(refundPending){await markReservation('refund_pending').catch(()=>{});appendJsonLedger('provider_failures.json',{stage:'website_rejection_refund_pending',refundPending:true,uncertain:false,user:username,providerId,siteServiceId,providerServiceId,localId,reservationId,amountIQD:chargeIqd,error:'Provider rejection confirmed but wallet release not confirmed',createdAt:nowISO()});}
@@ -12705,7 +12933,7 @@ async function routeAPI(req,res,urlObj){
     if(result?.duplicateAttempt)return json(res,409,{ok:false,error:'توجد محاولة سابقة بهذا الرقم؛ أوقفنا الإرسال المكرر.',stage:'idempotency_attempt_pending',uncertain:true,state:result.state,traceId:localId,requestId:localId});
     if(result?.duplicateReservation)return json(res,409,{ok:false,error:'يوجد حجز سابق لهذا الطلب قيد التحقق؛ لم نرسل طلباً مكرراً.',uncertain:true,state:result.state,traceId:localId,requestId:localId});
     if(result?.error){const traceId=String(localId||'').slice(0,100);return json(res,502,{ok:false,error:result.refundPending?'لم يتم تأكيد الاسترداد بعد. تم تسجيل الحالة للمراجعة؛ لا تعِد الطلب.':result.uncertain?'تعذر تأكيد نتيجة الطلب لدى المزود. لا تعِد الإرسال قبل مراجعة «طلباتي» أو التواصل مع الدعم.':result.authFailure?'تعذر الاتصال بمصدر الخدمة. لم يتم تأكيد إرسال الطلب.':'تعذر تنفيذ الطلب حالياً. لم يتم تأكيد إرساله؛ راجع «طلباتي» قبل المحاولة مجدداً.',stage:result.stage||'provider_add',uncertain:!!result.uncertain,refundPending:!!result.refundPending,refundCredited:!!result.refundCredited,authFailure:!!result.authFailure,siteServiceId,traceId,requestId:traceId,providerHttpStatus:Number(result.providerHttpStatus||0)||null,providerErrorCode:String(result.providerErrorCode||'').slice(0,60),providerDiagnostic:String(result.providerDiagnostic||'').slice(0,180)});}
-    if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=validPublicOrderNo(result.order.publicOrderNo||result.order.publicOrderNumber);const visibleNo=publicNo?'#'+publicNo:'قيد تخصيص الرقم';const visibleStatus=String(result.order.status||'pending');try{createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:publicNo?'تم استلام طلبك '+visibleNo:'تم استلام طلبك',message:publicNo?'رقم طلبك في صدى العراق: '+visibleNo+' · يمكنك متابعة حالة الطلب من صفحة طلباتي.':'تم استلام طلبك بنجاح، ويجري تثبيت رقم الموقع. يمكنك متابعة الطلب من صفحة طلباتي.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),publicOrderNo:publicNo,siteOrderId:siteId}});}catch(notificationError){console.warn('[ORDER_ACCEPTED_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,140));}notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,siteOrderId:siteId,publicOrderNo:publicNo,siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:Number.isFinite(Number(result.order.balanceBeforeIQD))?Number(result.order.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(result.order.balanceAfterIQD))?Number(result.order.balanceAfterIQD):null,discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),persistenceWarning:result.persistenceWarning===true,warning:result.persistenceWarning?'وصل الطلب إلى المزود وتم حفظ رقم قبوله؛ بعض التفاصيل ستُستكمل بالمزامنة. لا تعِد الطلب.':'',lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt||result.order.acceptedAt||nowISO()});}
+    if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=validPublicOrderNo(result.order.publicOrderNo||result.order.publicOrderNumber);const visibleNo=publicNo?'#'+publicNo:'قيد تخصيص الرقم';const visibleStatus=String(result.order.status||'pending');try{createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:publicNo?'تم استلام طلبك '+visibleNo:'تم استلام طلبك',message:publicNo?'رقم طلبك في صدى العراق: '+visibleNo+' · يمكنك متابعة حالة الطلب من صفحة طلباتي.':'تم استلام طلبك بنجاح، ويجري تثبيت رقم الموقع. يمكنك متابعة الطلب من صفحة طلباتي.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),publicOrderNo:publicNo,siteOrderId:siteId}});}catch(notificationError){console.warn('[ORDER_ACCEPTED_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,140));}notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,billingMode:String(result.order.billingMode||'user'),siteOrderId:siteId,publicOrderNo:publicNo,siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:nullableFiniteNumber(result.order.balanceBeforeIQD),balanceAfterIQD:nullableFiniteNumber(result.order.balanceAfterIQD),discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),persistenceWarning:result.persistenceWarning===true,warning:result.persistenceWarning?'وصل الطلب إلى المزود وتم حفظ رقم قبوله؛ بعض التفاصيل ستُستكمل بالمزامنة. لا تعِد الطلب.':'',lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt||result.order.acceptedAt||nowISO()});}
     return json(res,500,{ok:false,error:'تعذر إنشاء الطلب'});
   }
 
@@ -13647,8 +13875,9 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const data=item&&item.data&&typeof item.data==='object'&&!Array.isArray(item.data)?item.data:null;
       if(!data){skipped++;continue;}
       const providerId=String(data.providerId||'').trim(),sourceId=String(data.providerServiceId||data.smmpartyId||data.sourceServiceId||data.serviceId||'').trim();
-      const name=String(data.name||'').trim(),price=Number(data.sellingUsd??(Number(data.price||0)/FIXED_RATE));
-      if(!providerId||!sourceId||!name||!Number.isFinite(price)||price<0){skipped++;continue;}
+      const name=String(data.name||'').trim(),baseRate=Number(data.providerRateUsd??data.smmRateUsd??data.smmRate??data.baseProviderRateUsd??data.sellingUsd??data.rateUsd??data.price);
+      if(!providerId||!sourceId||!name||!Number.isFinite(baseRate)||baseRate<=0){skipped++;continue;}
+      const price=Number((baseRate*(1+FIXED_PROVIDER_MARKUP_PCT/100)).toFixed(8));
       const identity=providerId+'|'+sourceId;
       const incomingGroups=safeGroups([...(Array.isArray(data.groups)?data.groups:[]),...(Array.isArray(data.categories)?data.categories:[]),data.category].filter(Boolean));
       const globalImport=hasExplicitDestinationPlatform?(requestedPlatformScope==='all'):(globalImportRequested||isGlobalRowForImport(data)||incomingGroups.some(group=>[normalizeCatalogLabel('عروض صدى العراق'),normalizeCatalogLabel('خدمات مجانية من صدى العراق')].includes(normalizeCatalogLabel(group))));
@@ -13659,6 +13888,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
         duplicate.row.groups=mergedGroups;duplicate.row.categories=mergedGroups.slice();duplicate.row.category=mergedGroups[0]||duplicate.row.category||'عام';
         if(globalImport){duplicate.row.app='all';duplicate.row.apps=['all'];duplicate.row.platform='all';duplicate.row.platforms=['all'];duplicate.row.serviceApp='all';duplicate.row.servicePlatform='all';duplicate.row.platformScope='all';duplicate.row.platformsExplicit=true;duplicate.row.explicitPlatformMembership=true;duplicate.row.globalCatalogSection=true;duplicate.row.isGlobalCatalogSection=true;}else if(hasExplicitDestinationPlatform){duplicate.row.app=importPlatformName;duplicate.row.apps=[importPlatformName];duplicate.row.platform=importPlatformName;duplicate.row.platforms=[importPlatformName];duplicate.row.serviceApp=importPlatformName;duplicate.row.servicePlatform=importPlatformName;duplicate.row.platformScope=importPlatformName;duplicate.row.platformsExplicit=true;duplicate.row.explicitPlatformMembership=true;duplicate.row.globalCatalogSection=false;duplicate.row.isGlobalCatalogSection=false;duplicate.row.isSadaOffers=requestedPlatformScope==='sadairaq';}
         duplicate.row.providerCategoryNames=safeGroups([...safeGroups(duplicate.row.providerCategoryNames),...safeGroups(data.providerCategoryNames)]);
+        duplicate.row.providerRateUsd=baseRate;duplicate.row.smmRateUsd=baseRate;duplicate.row.smmRate=baseRate;duplicate.row.sellingUsd=price;duplicate.row.sellingPriceUsd=price;duplicate.row.rateUsd=price;duplicate.row.rate=price;duplicate.row.price=Number((price*FIXED_RATE).toFixed(4));duplicate.row.basePrice=Number((baseRate*FIXED_RATE).toFixed(4));duplicate.row.markupPct=FIXED_PROVIDER_MARKUP_PCT;duplicate.row.markupMode='global';
         const duplicateIncomingDescription=String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||data.providerDescription||data.description||data.desc||'').trim().slice(0,4000);
         const duplicateManualDescription=duplicate.row.descriptionSource==='manual'||duplicate.row.manualDescriptionSource==='admin'||duplicate.row.descriptionManuallySet===true;
         if(duplicateIncomingDescription){duplicate.row.providerDescription=duplicateIncomingDescription;duplicate.row.providerDescriptionArabic=String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||duplicate.row.providerDescriptionArabic||'').trim().slice(0,4000);duplicate.row.providerDescriptionEnglish=String(data.providerDescriptionEnglish||data.descriptionEnglish||data.description_en||data.desc_en||duplicate.row.providerDescriptionEnglish||'').trim().slice(0,4000);duplicate.row.providerDescriptionSource='provider';if(!duplicateManualDescription){duplicate.row.description=duplicateIncomingDescription;duplicate.row.desc=duplicateIncomingDescription;duplicate.row.descriptionSource='provider';}}
@@ -13687,7 +13917,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const existingManualDescription=existing&&(existing.descriptionSource==='manual'||existing.manualDescriptionSource==='admin'||existing.descriptionManuallySet===true);
       const finalDescription=existingManualDescription?String(existing.description||existing.desc||'').trim().slice(0,4000):(providerDescription||String(existing?.description||existing?.desc||'').trim().slice(0,4000));
       const categoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||existing?.providerCategoryDescription||'').trim().slice(0,4000);
-      const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:finalDescription,desc:finalDescription,descriptionSource:existingManualDescription?'manual':(providerDescription?'provider':(existing?.descriptionSource||'')),providerDescription,providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish,providerDescriptionSource:providerDescription?'provider':(existing?.providerDescriptionSource||''),categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',sellingUsd:Number(price.toFixed(6)),price:Number((price*FIXED_RATE).toFixed(4)),basePrice:(Number.isFinite(Number(data.basePrice))&&Number(data.basePrice)>=0?Number(Number(data.basePrice).toFixed(4)):Number((price*FIXED_RATE).toFixed(4))),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
+      const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:finalDescription,desc:finalDescription,descriptionSource:existingManualDescription?'manual':(providerDescription?'provider':(existing?.descriptionSource||'')),providerDescription,providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish,providerDescriptionSource:providerDescription?'provider':(existing?.providerDescriptionSource||''),categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',providerRateUsd:baseRate,smmRateUsd:baseRate,smmRate:baseRate,sellingUsd:Number(price.toFixed(8)),sellingPriceUsd:Number(price.toFixed(8)),rateUsd:Number(price.toFixed(8)),rate:Number(price.toFixed(8)),markupPct:FIXED_PROVIDER_MARKUP_PCT,markupMode:'global',price:Number((price*FIXED_RATE).toFixed(4)),basePrice:Number((baseRate*FIXED_RATE).toFixed(4)),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
         ...(wasQuarantined?{active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:actor}: {})};
       if(/^\d{4}$/.test(preservedSiteId)&&[...(siteServiceIdOwners.get(preservedSiteId)||[])].some(owner=>owner!==String(key)))throw Object.assign(new Error('رقم الخدمة الداخلي '+preservedSiteId+' مستخدم في سجل خدمة آخر؛ لم نحفظ دفعة جزئية.'),{statusCode:409});
       const assignedSiteServiceId=/^\d{4}$/.test(preservedSiteId)?preservedSiteId:allocateFourDigitSiteServiceId(usedSiteServiceIds);
