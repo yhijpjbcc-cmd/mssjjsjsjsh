@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R21.48-PUBLIC-CAPTCHA-SESSION-RESTORE-FIX-AR-20261129-R21.75-ANDROID-BOOT-LOOP-FIX-20261203-R21.76-MOBILE-TOUCH-SCROLL-FIX-20261203-R21.77-FAST-CATALOG-DATABASE-20261203-R21.78-SQLITE-LOCAL-DATABASE-TELEGRAM-BACKUP-20261203-R21.79-ADMIN-DATABASE-PANEL-ZIP-RESTORE-20261203-R21.80-ROOT-RESTORE-SCRIPT-RAILWAY-BUILD-FIX-20261204-R21.81-STABLE-RAILWAY-START-AND-SAFE-PREFLIGHT-20261204-R21.82-VISIBLE-ADMIN-DATABASE-QUICK-ACTION-20261204-R21.83-SQLITE-CATALOG-SINGLE-SOURCE-20261204-R21.85-LOCAL-PRIMARY-NO-FIREBASE-TELEGRAM-HYDRATION-20261204-R21.87-RAILWAY-FLAT-ROOT-DEPLOY-FIX-20261204-R21.88-RAILWAY-NO-VOLUME-GRACEFUL-BOOT-20261204-R21.89-PROVIDER-LINK-TELEGRAM-CONFIRMATION-20261204-R21.90-TELEGRAM-BOT-POLLING-SAVED-TOKEN-UI-20261204-R21.91-COMPREHENSIVE-AUDIT-PERSISTENCE-TELEGRAM-ADMIN-FIX-20261204-R21.93-PROVIDER-PANEL-NAV-FIX-20261204-R21.96-ORIGINAL-ADMIN-PROVIDER-CONNECT-PREFLIGHT-TELEGRAM-BACKUP-20261204-R21.97-SQLITE-10MIN-TELEGRAM-REAL-SUMMARY-PREDEPLOY-ORIGINAL-PROVIDER-FORM-20261204-R21.98-AUTO-ARABIC-PROVIDER-SERVICE-CATEGORY-DESCRIPTIONS-20261204-R21.99-DIRECT-ZIP-RESTORE-NO-START-ARABIC-PROVIDER-CHOICE-20261204-R22.00-PROVIDER-NATIVE-AR-EN-SQLITE-METADATA-VERIFY-20261204-R23-DESCRIPTION-SERVICE-ID-PASTE-PROVIDER-AR-EN-20261204-R23.1-VERIFIED-CATALOG-PAIR-AND-DEDICATED-REGRESSION-20261204-R24.1-LANGUAGE-SCANNER-RESTORE-UI-HTTP502-DIAGNOSTICS-TRANSLATION-CACHE-AUDIT-20261205-R24.2-PROVIDER-ONLY-DESCRIPTION-INTERNAL-ID-AND-FINAL-AUDIT-20261205-R25.0-ATOMIC-RESTORE-ROLLBACK-SECRET-EXCLUSION-DURABLE-ORDER-IDEMPOTENCY-GLOBAL-LANGUAGE-AUDIT-20261205-R25.2-STABLE-ONE-TAP-BILINGUAL-LANGUAGE-CACHE-20261205-R25.3-DATABASE-BACKED-PER-USER-LANGUAGE-20261205-R25.4-FIXED-LAYOUT-TEXT-ONLY-LANGUAGE-20261205-R25.5-PROVIDER-RESTORE-LIVE-STATUS-SQLITE-ORDER-COUNT-20261205-R25.6-PROVIDER-PLAINTEXT-BACKUP-REAL-CATALOG-IDENTITY-LIVE-LANG-TRANSLATOR-20261205-R25.7-PREMIUM-USD-IQD-CURRENCY-SWITCH-20261205-R25.8-CURRENCY-UI-VISIBILITY-AND-LIVE-PRICE-REGRESSION-20261205-R25.9-WALLET-RATE-VISIBILITY-AND-CURRENCY-AWARE-SERVICE-MENU-20261206';
+const BUILD_ID = 'SADA-4.0-R26.4-WALLET-RATE-ONE-LAST-20261206';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -362,7 +362,20 @@ const BUNDLED_ADMIN_AUTH = loadBundledAdminAuth();
 const ADMIN_USER = BUNDLED_ADMIN_AUTH.email || process.env.ADMIN_EMAIL || 'hsydgyg5@gmail.com';
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '').trim();
 const FIXED_RECEIVER = process.env.ASIACELL_RECEIVER || '07763308188';
-const FIXED_RATE = 1250; // 1 USD = 1,250 IQD
+const FIXED_RATE = 1250; // Legacy wallet/accounting unit: stored balance IQD per USD.
+const ASIACELL_RECHARGE_RATE = 50000 / 30; // Customer's agreed cash conversion: 1 USD ≈ 1,667 IQD.
+function asiacellUsdFromIqd(amountIQD,rate=ASIACELL_RECHARGE_RATE){
+  const amount=Number(amountIQD),exchangeRate=Number(rate);
+  if(!Number.isFinite(amount)||amount<0||!Number.isFinite(exchangeRate)||exchangeRate<=0)return 0;
+  return Number((amount/exchangeRate).toFixed(6));
+}
+function asiacellWalletCreditUnits(amountIQD,rate=ASIACELL_RECHARGE_RATE){
+  // The historical `users.balance` field is stored in accounting units where $1 = 1,250.
+  // Convert the actual IQD collected to USD at the agreed AsiaCell rate, then into that
+  // unchanged internal unit so all existing order debits and wallet displays remain consistent.
+  const usd=asiacellUsdFromIqd(amountIQD,rate);
+  return Number((usd*FIXED_RATE).toFixed(4));
+}
 // v1.5.40: signed stateless sessions survive Railway restarts/instance changes.
 const sessions = new Map(); // legacy sessions kept only during rolling deployments
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -3701,7 +3714,13 @@ async function persistAsiacellReceiptMirrors(username,userPath,key,record){
   const amountIQD=Number(record?.amountIQD??record?.amount??0);
   if(!username||!userPath||!key||!transferPid||!Number.isInteger(amountIQD)||amountIQD<1000)throw new Error('بيانات إيصال آسياسيل غير مكتملة');
   const createdAt=String(record.createdAt||nowISO());
-  const receipt={id:key,user:String(username),username:String(username),amount:amountIQD,amountIQD,amountUSD:Number((amountIQD/FIXED_RATE).toFixed(6)),rate:FIXED_RATE,method:'asiacell',methodName:'آسياسيل',provider:'asiacell',source:'asiacell-auto',type:'deposit',receiver:'backend-only',status:'completed',state:'completed',automatic:true,transferPid,createdAt};
+  // Preserve the conversion stored at confirmation time. Older receipts without a saved
+  // amountUSD/rate retain their historical 1,250 accounting conversion during reconciliation.
+  const storedUsd=Number(record.amountUSD??record.amountUsd);
+  const amountUSD=Number.isFinite(storedUsd)&&storedUsd>=0?Number(storedUsd.toFixed(6)):Number((amountIQD/FIXED_RATE).toFixed(6));
+  const storedRate=Number(record.rate??record.exchangeRate);
+  const conversionRate=Number.isFinite(storedRate)&&storedRate>0?storedRate:(amountUSD>0?Number((amountIQD/amountUSD).toFixed(6)):FIXED_RATE);
+  const receipt={...record,id:key,user:String(username),username:String(username),amount:amountIQD,amountIQD,amountUSD,rate:conversionRate,accountingRate:Number(record.accountingRate||FIXED_RATE),creditedBalanceUnits:Number(record.creditedBalanceUnits??record.creditedAmountIQD??(amountUSD*FIXED_RATE)),method:'asiacell',methodName:'آسياسيل',provider:'asiacell',source:'asiacell-auto',type:'deposit',receiver:'backend-only',status:'completed',state:'completed',automatic:true,transferPid,createdAt};
   await firebasePatchJson('',{
     ['asiacellTransfers/'+key]:receipt,
     ['payments/'+key]:receipt,
@@ -3772,7 +3791,7 @@ async function apiAsiacell(req,res){
         await deleteAsiacellSession(pending.stateKey);s=resumed;
       }else{
         if(s&&!isAsiacellSafetyCritical(s))await deleteAsiacellSession(stateKey);
-        return json(res,200,{ok:true,hasSession:true,pendingProtected:true,state:String(pending.state.step||''),uiStep:4,locked:true,phone:String(pending.state.phone||''),amount:Number(pending.state.amount||1000),resendCount:Number(pending.state.transferResendAttempts||0),message:'هناك عملية تحويل سابقة غير محسومة. أوقفنا بدء جلسة جديدة لحماية رصيدك؛ تواصل مع الدعم للتحقق من رقم العملية قبل المتابعة.'});
+        return json(res,200,{ok:true,hasSession:true,pendingProtected:true,state:String(pending.state.step||''),uiStep:4,locked:true,phone:String(pending.state.phone||''),amount:Number(pending.state.amount||1000),exchangeRate:Number(pending.state.exchangeRate||((pending.state.step==='amount'||pending.state.step==='sms')?ASIACELL_RECHARGE_RATE:FIXED_RATE)),resendCount:Number(pending.state.transferResendAttempts||0),message:'هناك عملية تحويل سابقة غير محسومة. أوقفنا بدء جلسة جديدة لحماية رصيدك؛ تواصل مع الدعم للتحقق من رقم العملية قبل المتابعة.'});
       }
     }
     if(!s)return json(res,200,{ok:true,hasSession:false,state:'none',uiStep:1});
@@ -3780,7 +3799,8 @@ async function apiAsiacell(req,res){
     const locked=['starting_transfer','confirming_transfer','resending_transfer_code','resend_uncertain'].includes(String(s.step||''));
     const last=Number(s.lastTransferResendAt||s.transferStartedAt||s.updatedAt||Date.now());
     const resendAfterSeconds=s.step==='transfer_sms'?Math.max(0,Math.ceil((ASIACELL_RESEND_COOLDOWN_MS-(Date.now()-last))/1000)):0;
-    return json(res,200,{ok:true,hasSession:true,state:String(s.step||''),uiStep,locked,providerConfirmed:s.step==='provider_confirmed',phone:String(s.phone||''),amount:Number(s.amount||1000),resendCount:Number(s.transferResendAttempts||0),resendAfterSeconds,message:locked?'هناك طلب تحويل سابق غير محسوم؛ لا تبدأ طلباً جديداً.':undefined});
+    const sessionExchangeRate=Number(s.exchangeRate||((s.step==='amount'||s.step==='sms')?ASIACELL_RECHARGE_RATE:FIXED_RATE));
+    return json(res,200,{ok:true,hasSession:true,state:String(s.step||''),uiStep,locked,providerConfirmed:s.step==='provider_confirmed',phone:String(s.phone||''),amount:Number(s.amount||1000),exchangeRate:sessionExchangeRate,resendCount:Number(s.transferResendAttempts||0),resendAfterSeconds,message:locked?'هناك طلب تحويل سابق غير محسوم؛ لا تبدأ طلباً جديداً.':undefined});
   }
   if(action==='login'&&s&&isAsiacellSafetyCritical(s)){return json(res,409,{ok:false,error:'توجد حالة تحويل سابقة يجب الحفاظ عليها حتى لا يتكرر التحويل أو يضيع الرصيد. تواصل مع الدعم قبل بدء جلسة جديدة.',transferStateUncertain:true,sessionResetDeferred:true,step:s.step});}
   if(action==='login'){
@@ -3821,7 +3841,7 @@ async function apiAsiacell(req,res){
     if(!accountCheck?.user||!accountCheck.firebasePath)return json(res,404,{error:'لم يبدأ التحويل لأن حسابك غير موجود في قاعدة المستخدمين الحالية.'});
     const amount=Number(inBody.amount||0);
     if(!Number.isInteger(amount) || amount<1000 || amount>10000 || amount%1000!==0) return json(res,422,{error:'المبلغ يجب أن يكون بين 1,000 و10,000 د.ع وبمضاعفات 1,000'});
-    s.firebaseUserPath=accountCheck.firebasePath;s.amount=amount;s.step='starting_transfer';s.updatedAt=Date.now();
+    s.firebaseUserPath=accountCheck.firebasePath;s.amount=amount;s.exchangeRate=ASIACELL_RECHARGE_RATE;s.accountingRate=FIXED_RATE;s.step='starting_transfer';s.updatedAt=Date.now();
     if(!await saveAsiacellSession(stateKey,s)){s.step='amount';delete s.amount;delete s.firebaseUserPath;ASIACELL_SESSIONS.set(stateKey,s);return json(res,503,{error:LOCAL_DATABASE_PRIMARY?'لم يبدأ التحويل. تعذر حفظ جلسة آسياسيل المشفّرة في SQLite المحلية؛ لم نرسل طلب تحويل مالي. تحقق من التخزين الدائم ومفتاح التشفير ثم أعد المحاولة.':'لم يبدأ التحويل. تعذر حفظ جلسة آسياسيل مشفّرة في SQLite، لذلك لم نرسل طلب تحويل مالي. تحقق من رابط قاعدة البيانات وحساب الخدمة ومفتاح التشفير ثم أعد المحاولة.'});}
     try{
       const d=await acPost(`${ASIACELL_API_BASE}/credit-transfer/start?lang=ar`,s.headers,{amount,receiverMsisdn:FIXED_RECEIVER});
@@ -3829,10 +3849,10 @@ async function apiAsiacell(req,res){
       s.pid_transfer=String(d.PID);s.amount=amount;s.step='transfer_sms';s.transferStartedAt=Date.now();s.lastTransferResendAt=s.transferStartedAt;s.transferResendAttempts=0;s.updatedAt=Date.now();
       const durable=await saveAsiacellSession(stateKey,s);
       if(!durable)return json(res,503,{error:'طلب التحويل بدأ لدى آسياسيل، لكن تعذر حفظ رقم العملية بشكل دائم. لا تبدأ تحويلاً آخر؛ احتفظ بالرسالة وتواصل مع الدعم قبل إعادة المحاولة.',transferStarted:true});
-      return json(res,200,{ok:true,message:'تم طلب رمز تأكيد التحويل من آسياسيل. إذا لم تصلك الرسالة بعد انتهاء العدّ التنازلي، استخدم إعادة إرسال رمز التأكيد.',usd:amount/FIXED_RATE,transferPid:s.pid_transfer,resendAfterSeconds:Math.ceil(ASIACELL_RESEND_COOLDOWN_MS/1000),resendCount:0});
+      return json(res,200,{ok:true,message:'تم طلب رمز تأكيد التحويل من آسياسيل. إذا لم تصلك الرسالة بعد انتهاء العدّ التنازلي، استخدم إعادة إرسال رمز التأكيد.',usd:asiacellUsdFromIqd(amount),exchangeRate:ASIACELL_RECHARGE_RATE,creditedBalanceUnits:asiacellWalletCreditUnits(amount),transferPid:s.pid_transfer,resendAfterSeconds:Math.ceil(ASIACELL_RESEND_COOLDOWN_MS/1000),resendCount:0});
     }catch(e){
       const message=String(e.message||e).slice(0,200);
-      if(/^HTTP (400|401|403|422)\b/i.test(message)||/رمز|مبلغ غير صالح|invalid amount/i.test(message)){s.step='amount';delete s.pid_transfer;delete s.amount;delete s.firebaseUserPath;await saveAsiacellSession(stateKey,s);}
+      if(/^HTTP (400|401|403|422)\b/i.test(message)||/رمز|مبلغ غير صالح|invalid amount/i.test(message)){s.step='amount';delete s.pid_transfer;delete s.amount;delete s.firebaseUserPath;delete s.exchangeRate;delete s.accountingRate;await saveAsiacellSession(stateKey,s);}
       return json(res,502,{error:s.step==='starting_transfer'?'لم يتأكد الخادم هل أنشأ مزود آسياسيل طلب التحويل أم لا. لا تضغط بدء التحويل مرة أخرى؛ راجع الدعم لتجنب تكرار التحويل. تفاصيل المزود: '+message:message,transferStateUncertain:s.step==='starting_transfer'});
     }
   }
@@ -3896,11 +3916,16 @@ async function apiAsiacell(req,res){
       const ids=current.asiacellTransferIds&&typeof current.asiacellTransferIds==='object'?{...current.asiacellTransferIds}:{};
       const pending=current.asiacellReceiptMirrorPending&&typeof current.asiacellReceiptMirrorPending==='object'?{...current.asiacellReceiptMirrorPending}:{};
       if(ids[key]){pending[key]=ids[key];current.asiacellReceiptMirrorPending=pending;current.updatedAt=nowISO();return {write:true,value:current,result:{alreadyCredited:true,record:ids[key],balanceIQD:Number(current.balance||0)}};}
-      const before=Number(current.balance||0),after=Number((before+amount).toFixed(4)),createdAt=nowISO();
-      const receipt={id:key,transferPid,amountIQD:amount,amountUSD:Number((amount/FIXED_RATE).toFixed(6)),createdAt,method:'asiacell',status:'completed'};
+      const savedTransferRate=Number(s.exchangeRate),savedAccountingRate=Number(s.accountingRate);
+      // Existing in-flight transfers keep their captured rate; malformed/missing legacy values fall back safely.
+      const transferRate=Number.isFinite(savedTransferRate)&&savedTransferRate>0?savedTransferRate:FIXED_RATE;
+      const accountingRate=Number.isFinite(savedAccountingRate)&&savedAccountingRate>0?savedAccountingRate:FIXED_RATE;
+      const depositUsd=asiacellUsdFromIqd(amount,transferRate),creditedBalanceUnits=Number((depositUsd*accountingRate).toFixed(4));
+      const before=Number(current.balance||0),after=Number((before+creditedBalanceUnits).toFixed(4)),createdAt=nowISO();
+      const receipt={id:key,transferPid,amountIQD:amount,amountUSD:depositUsd,rate:transferRate,exchangeRate:transferRate,accountingRate,creditedBalanceUnits,createdAt,method:'asiacell',methodName:'آسياسيل',provider:'asiacell',source:'asiacell-auto',type:'deposit',automatic:true,status:'completed'};
       current.balance=after;current.lastRecharge=createdAt;ids[key]=receipt;current.asiacellTransferIds=ids;pending[key]=receipt;current.asiacellReceiptMirrorPending=pending;current.updatedAt=createdAt;
       const history=Array.isArray(current.rechargeHistory)?current.rechargeHistory.filter(x=>String(x?.transferPid||'')!==transferPid).slice(-99):[];history.push(receipt);current.rechargeHistory=history;
-      return {write:true,value:current,result:{alreadyCredited:false,beforeIQD:before,balanceIQD:after,record:receipt}};
+      return {write:true,value:current,result:{alreadyCredited:false,beforeIQD:before,balanceIQD:after,creditedBalanceUnits,depositUsd,record:receipt}};
     },12000,8)}catch(e){return json(res,503,{error:'أكدت آسياسيل التحويل، لكن تعذر تثبيت الرصيد مركزياً. لا تعِد التحويل؛ أعد المحاولة من نفس نافذة التأكيد لتثبيت الرصيد فقط أو تواصل مع الدعم. رقم العملية '+transferPid+'. التفاصيل: '+String(e.message||e).slice(0,100),transferConfirmed:true,transferPid,amountIQD:amount});}
     if(tx.result?.error)return json(res,503,{error:'تم تأكيد آسياسيل لكن لم يُعثر على حساب المستخدم لتثبيت الرصيد. لا تعِد التحويل؛ رقم العملية '+transferPid,transferConfirmed:true,transferPid,amountIQD:amount});
     const record=tx.result.record||{};const createdAt=record.createdAt||nowISO();
@@ -3908,9 +3933,11 @@ async function apiAsiacell(req,res){
     let receiptSaved=true,receiptError='';
     try{await persistAsiacellReceiptMirrors(username,s.firebaseUserPath,key,record);}
     catch(e){receiptSaved=false;receiptError=String(e.message||e).slice(0,120);console.warn('AsiaCell receipt mirror queued for reconciliation; user balance/receipt remain authoritative:',receiptError)}
-    try{createUserNotification(username,{type:'recharge_completed',orderId:key,status:'completed',title:'تم تأكيد شحن آسياسيل',message:'تم تأكيد تحويل آسياسيل وإضافة '+amount.toLocaleString('ar-IQ')+' د.ع إلى رصيدك.',meta:{providerName:'آسياسيل',serviceName:'شحن رصيد',quantity:1,providerOrderId:transferPid}})}catch(notificationError){console.warn('[ASIACELL_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,120))}
+    const storedReceipt=tx.result.record||{};
+    const creditedUsd=Number(storedReceipt.amountUSD??asiacellUsdFromIqd(amount));
+    try{createUserNotification(username,{type:'recharge_completed',orderId:key,status:'completed',title:'تم تأكيد شحن آسياسيل',message:'تم استلام '+amount.toLocaleString('ar-IQ')+' د.ع وتحويلها إلى '+creditedUsd.toFixed(2)+' دولار حسب سعر الشحن المعتمد.',meta:{providerName:'آسياسيل',serviceName:'شحن رصيد',quantity:1,providerOrderId:transferPid,amountIQD:amount,amountUSD:creditedUsd}})}catch(notificationError){console.warn('[ASIACELL_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,120))}
     await deleteAsiacellSession(stateKey);
-    return json(res,200,{ok:true,credited:true,alreadyCredited:!!tx.result.alreadyCredited,receiptSaved,balanceIQD,balanceUSD:Number((balanceIQD/FIXED_RATE).toFixed(6)),message:tx.result.alreadyCredited?'هذه العملية مسجلة سابقاً ولم يُضف الرصيد مرة ثانية.':'تم تأكيد التحويل وإضافة الرصيد إلى حسابك بنجاح.',usd:amount/FIXED_RATE,amountIQD:amount,phone:s.phone||'',transferPid,createdAt,receiptWarning:receiptError||undefined});
+    return json(res,200,{ok:true,credited:true,alreadyCredited:!!tx.result.alreadyCredited,receiptSaved,balanceIQD,balanceUSD:Number((balanceIQD/FIXED_RATE).toFixed(6)),message:tx.result.alreadyCredited?'هذه العملية مسجلة سابقاً ولم يُضف الرصيد مرة ثانية.':'تم تأكيد التحويل وإضافة الرصيد إلى حسابك بنجاح.',usd:creditedUsd,amountIQD:amount,exchangeRate:Number(storedReceipt.rate||storedReceipt.exchangeRate||ASIACELL_RECHARGE_RATE),creditedBalanceUnits:Number(storedReceipt.creditedBalanceUnits??tx.result.creditedBalanceUnits??0),phone:s.phone||'',transferPid,createdAt,receiptWarning:receiptError||undefined});
   }
   return json(res,422,{error:'عملية غير معروفة'});
   }finally{await releaseAsiacellOperationLock(operationLock);}
@@ -8531,6 +8558,35 @@ async function routeAPI(req,res,urlObj){
       return json(res,503,{ok:false,code:'account_ban_check_unavailable',error:'تعذر التحقق من حالة الحساب في قاعدة البيانات؛ لم نسمح بمتابعة الجلسة حفاظاً على أمان الحساب.'});
     }
   }
+  // Per-account currency preference. SQLite is the durable source; the browser is only a guest/offline fallback.
+  if(p==='/api/user/preferences/currency'&&(req.method==='GET'||req.method==='POST')){
+    const activeCurrencySession=session(req);
+    if(!activeCurrencySession||!['user','admin'].includes(String(activeCurrencySession.role||'')))return json(res,401,{ok:false,authenticated:false,error:'يجب تسجيل الدخول لحفظ عملة الحساب.'});
+    if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return json(res,503,{ok:false,authenticated:true,error:'قاعدة البيانات المركزية غير جاهزة؛ لم نغيّر اختيار العملة.'});
+    const username=String(activeCurrencySession.username||'').trim();
+    if(!username)return json(res,401,{ok:false,authenticated:false,error:'جلسة الحساب غير مكتملة.'});
+    const preferenceKey=crypto.createHash('sha256').update(username.toLowerCase()).digest('hex');
+    const preferencePath='userPreferences/'+preferenceKey;
+    if(req.method==='GET'){
+      const saved=LOCAL_DB.get(preferencePath);
+      const currency=['USD','IQD'].includes(String(saved?.currency||'').toUpperCase())?String(saved.currency).toUpperCase():null;
+      return json(res,200,{ok:true,authenticated:true,currency,saved:!!currency,source:'sqlite-user-preference'});
+    }
+    let body={};try{body=await bodyJSON(req,4*1024)}catch(error){return json(res,400,{ok:false,error:'اختيار العملة غير صالح.'});}
+    const currency=String(body.currency||'').trim().toUpperCase();
+    if(!['USD','IQD'].includes(currency))return json(res,422,{ok:false,error:'اختر الدولار الأمريكي أو الدينار العراقي فقط.'});
+    try{
+      const previous=LOCAL_DB.get(preferencePath);
+      const record={...(previous&&typeof previous==='object'&&!Array.isArray(previous)?previous:{}),schemaVersion:2,username,currency,updatedAt:nowISO()};
+      LOCAL_DB.set(preferencePath,record);
+      const verified=LOCAL_DB.get(preferencePath);
+      if(!verified||String(verified.currency||'').toUpperCase()!==currency||String(verified.username||'').toLowerCase()!==username.toLowerCase())throw new Error('قراءة التحقق لم تطابق العملة المحفوظة.');
+      return json(res,200,{ok:true,authenticated:true,saved:true,currency,storage:'sqlite',path:'userPreferences/'+preferenceKey,updatedAt:String(verified.updatedAt||'')});
+    }catch(error){
+      console.error('[USER_CURRENCY_PREFERENCE_SAVE_FAILED]',String(error.message||error).slice(0,160));
+      return json(res,503,{ok:false,authenticated:true,error:'تعذر تأكيد حفظ العملة في قاعدة البيانات المركزية؛ لم نطبّق التغيير.'});
+    }
+  }
   // Per-account language preference. SQLite is the only durable source; browser storage is a guest/offline fallback only.
   if(p==='/api/user/preferences/language'&&(req.method==='GET'||req.method==='POST')){
     const activeLanguageSession=session(req);
@@ -8550,7 +8606,7 @@ async function routeAPI(req,res,urlObj){
     if(!['ar','en'].includes(language))return json(res,422,{ok:false,error:'اختر العربية أو الإنجليزية فقط.'});
     try{
       const previous=LOCAL_DB.get(preferencePath);
-      const record={...(previous&&typeof previous==='object'&&!Array.isArray(previous)?previous:{}),schemaVersion:1,username,language,updatedAt:nowISO()};
+      const record={...(previous&&typeof previous==='object'&&!Array.isArray(previous)?previous:{}),schemaVersion:2,username,language,updatedAt:nowISO()};
       LOCAL_DB.set(preferencePath,record);
       const verified=LOCAL_DB.get(preferencePath);
       if(!verified||String(verified.language||'')!==language||String(verified.username||'').toLowerCase()!==username.toLowerCase())throw new Error('قراءة التحقق لم تطابق اللغة المحفوظة.');
@@ -11832,7 +11888,7 @@ async function routeAPI(req,res,urlObj){
     // A not-yet-connected app must not wait for or silently query the old bundled RTDB.
     if(FIREBASE_ENABLED){try{const remote=await firebaseGetJson('config/telegramChannelUrl',1800);if(typeof remote==='string'&&remote.trim())telegramChannelUrl=remote.trim();else if(remote&&typeof remote.url==='string')telegramChannelUrl=remote.url.trim();}catch(_){}}
     if(!isValidTelegramChannelUrl(telegramChannelUrl)||['https://t.me/jgkhfcvn','https://t.me/hddjh55'].includes(telegramChannelUrl.replace(/\/$/,'')))telegramChannelUrl='https://t.me/jbhbhg58';
-    return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':(FIREBASE_ENABLED?'firebase+local':'local-only'),database:LOCAL_DB?.status?.()||null,firebase:null,firebaseVapidKey:'',maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,fixedRecharge:'5000 IQD = 4 USD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:i/FIXED_RATE})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl});
+    return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':(FIREBASE_ENABLED?'firebase+local':'local-only'),database:LOCAL_DB?.status?.()||null,firebase:null,firebaseVapidKey:'',maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,accountingExchangeRate:FIXED_RATE,asiacellRechargeRate:ASIACELL_RECHARGE_RATE,displayExchangeRate:ASIACELL_RECHARGE_RATE,fixedRecharge:'AsiaCell: 5,000 IQD = 3 USD; wallet accounting unit remains 1 USD = 1,250 IQD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:asiacellUsdFromIqd(i)})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl});
   }
   if(p==='/api/auth/google-config'&&req.method==='GET'){return json(res,200,{ok:true,enabled:!!String(process.env.GOOGLE_CLIENT_ID||'').trim(),clientId:String(process.env.GOOGLE_CLIENT_ID||'').trim()});}
   if(p==='/api/auth/captcha'&&req.method==='GET'){const wait=rateLimit(req,'captcha');if(wait)return json(res,429,{ok:false,error:'طلبات تحقق كثيرة؛ أعد المحاولة بعد قليل.'},{'Retry-After':String(wait)});return json(res,200,{ok:true,...issueMathCaptcha(req)});}
