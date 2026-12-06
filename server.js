@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.1-ORIGINAL-ANIMATED-SIDEBAR-CURRENCY-NO-FLAGS-20261206';
+const BUILD_ID = 'SADA-4.0-R27.2-ORDER-RECEIPT-STATUS-SEQUENCE-STATIC-OFFER-LOGO-CLEAN-SERVICE-NAMES-20261206';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -791,6 +791,9 @@ function publicUserOrderRow(order){
   if(!order||typeof order!=='object'||Array.isArray(order))return null;const out={...order};
   const providerBacked=!!(order.providerId||order.provider_id)&&!!(order.providerOrderId||order.smmpartyOrderId||order.provider_order_id);
   if(providerBacked){out.providerBacked=true;if(order.providerStatusConfirmed!==true){out.status='awaiting_provider';delete out.remains;delete out.remaining;}}
+  const rawPublicNo=String(order.publicOrderNo||order.publicOrderNumber||'').trim();
+  const publicNo=/^[1-9]\d{0,8}$/.test(rawPublicNo)?String(Number(rawPublicNo)):'';
+  out.publicOrderNo=publicNo;out.publicOrderNumber=publicNo;
   for(const key of ['providerId','provider_id','providerName','providerServiceId','provider_service_id','smmpartyId','sourceProviderId','providerRateUsd','provider_rate_usd','smmRateUsd','smmRate','baseProviderRateUsd','basePrice','markupPct','actualMarkupPct','profitMarginPct','providerCostUsd','providerCostIQD','provider_cost_usd','provider_cost_iqd','grossProfitUsd','grossProfitIQD','providerRaw','providerResponse','providerHttpStatus','providerDiagnostic','providerErrorCode'])delete out[key];
   delete out.providerTrackingToken;delete out.provider_tracking_token;delete out._firebaseKey;delete out.firebaseKey;return out;
 }
@@ -3590,72 +3593,125 @@ async function nextSiteOrderId(){
     cfg.orderCounter=n; writeJSON('settings.json',cfg); return String(n);
   });
 }
-let PUBLIC_ORDER_COUNTER_CACHE={at:0,value:0};
+let PUBLIC_ORDER_COUNTER_CACHE={at:0,value:0,initialized:false};
 let PUBLIC_ORDER_COUNTER_INIT_PROMISE=null;
 const PUBLIC_ORDER_COUNTER_CACHE_MS=15000;
-function publicOrderCounterNumber(value){return /^\d{1,9}$/.test(String(value??'').trim())?Number(String(value).trim()):0;}
+const PUBLIC_ORDER_COUNTER_PATH='config/counters/siteOrderSequenceR272';
+const PUBLIC_ORDER_COUNTER_META_PATH='config/counters/siteOrderSequenceR272Meta';
+function publicOrderCounterNumber(value){return /^[0-9]{1,9}$/.test(String(value??'').trim())?Number(String(value).trim()):0;}
+function validPublicOrderNo(value){const raw=String(value??'').trim();return /^[1-9]\d{0,8}$/.test(raw)?String(Number(raw)):'';}
 function maxPublicOrderNumberFromRows(root){
-  let max=2999;
+  let max=0;
   for(const [,o] of collectionEntries(root)){
     if(!o||typeof o!=='object'||Array.isArray(o)||o.event)continue;
-    for(const candidate of [o.publicOrderNo,o.publicOrderNumber,o.orderNumber,o.siteOrderId,o.id]){
-      const n=publicOrderCounterNumber(candidate);if(n>=3000)max=Math.max(max,n);
-    }
+    const n=publicOrderCounterNumber(o.publicOrderNo||o.publicOrderNumber);
+    if(n>max)max=n;
   }
   return max;
 }
-async function ensurePublicOrderCounter(){
-  const now=Date.now();
-  if(PUBLIC_ORDER_COUNTER_CACHE.value>=2999&&now-PUBLIC_ORDER_COUNTER_CACHE.at<PUBLIC_ORDER_COUNTER_CACHE_MS)return PUBLIC_ORDER_COUNTER_CACHE.value;
+function publicOrderSequenceRows(root){
+  const rows=[],byIdentity=new Map();
+  for(const [key,raw] of collectionEntries(root)){
+    if(!raw||typeof raw!=='object'||Array.isArray(raw)||raw.event)continue;
+    const owner=getOrderOwner(raw),identity=getOrderIdentity(raw)||String(key||'');
+    if(!owner||!identity)continue;
+    const unique=owner.toLowerCase()+'|'+identity;
+    const row={...raw,id:String(raw.id||raw.siteOrderId||raw.localId||raw.orderId||raw.order_id||identity),user:owner,_firebaseKey:String(key||'')};
+    const prior=byIdentity.get(unique);
+    if(!prior){const item={row,keys:[String(key||'')]};byIdentity.set(unique,item);rows.push(item);}
+    else{prior.keys.push(String(key||''));prior.row={...prior.row,...row,_firebaseKey:prior.row._firebaseKey||String(key||'')};}
+  }
+  rows.sort((a,b)=>{
+    const at=auditOrderTime(a.row)||0,bt=auditOrderTime(b.row)||0;
+    return at-bt||String(a.row._firebaseKey||getOrderIdentity(a.row)).localeCompare(String(b.row._firebaseKey||getOrderIdentity(b.row)));
+  });
+  return rows;
+}
+async function ensurePublicOrderCounter(options={}){
+  const now=Date.now(),forceScan=options.forceScan===true;
+  if(PUBLIC_ORDER_COUNTER_CACHE.initialized&&!forceScan&&now-PUBLIC_ORDER_COUNTER_CACHE.at<PUBLIC_ORDER_COUNTER_CACHE_MS)return PUBLIC_ORDER_COUNTER_CACHE.value;
   if(PUBLIC_ORDER_COUNTER_INIT_PROMISE)return PUBLIC_ORDER_COUNTER_INIT_PROMISE;
   PUBLIC_ORDER_COUNTER_INIT_PROMISE=(async()=>{
-    const counterPath='config/counters/publicOrderNo';
-    const cfg=readJSON('settings.json',{});
-    let remote=0;
-    try{remote=publicOrderCounterNumber(await firebaseGetJson(counterPath,4500));}catch(e){throw new Error('تعذر قراءة عدّاد الطلبات من SQLite: '+String(e.message||e).slice(0,100));}
-    if(remote>=2999){
-      cfg.publicOrderCounter=Math.max(publicOrderCounterNumber(cfg.publicOrderCounter),remote);cfg.publicOrderCounterInitialized=true;writeJSON('settings.json',cfg);
-      PUBLIC_ORDER_COUNTER_CACHE={at:Date.now(),value:remote};return remote;
+    let meta=null,counter=0,root=null;
+    try{
+      [meta,counter]=await Promise.all([firebaseGetJson(PUBLIC_ORDER_COUNTER_META_PATH,8000),firebaseGetJson(PUBLIC_ORDER_COUNTER_PATH,8000)]);
+    }catch(e){throw new Error('تعذر قراءة تسلسل أرقام الطلبات من SQLite: '+String(e.message||e).slice(0,110));}
+    let current=publicOrderCounterNumber(counter);
+    const initialized=!!(meta&&typeof meta==='object'&&meta.version==='R27.2'&&meta.initialized===true);
+    if(!initialized||forceScan){
+      try{root=await firebaseGetJson('orders',20000);}catch(e){throw new Error('تعذر قراءة سجل الطلبات لترتيب الأرقام بأمان: '+String(e.message||e).slice(0,110));}
+      const items=publicOrderSequenceRows(root);
+      if(!initialized){
+        const updates={},cachedRows=[];let index=0;
+        for(const item of items){
+          const no=String(++index),row={...item.row,publicOrderNo:no,publicOrderNumber:no};
+          for(const key of item.keys){updates['orders/'+key+'/publicOrderNo']=no;updates['orders/'+key+'/publicOrderNumber']=no;}
+          cachedRows.push(row);
+        }
+        if(Object.keys(updates).length)await firebasePatchJson('',updates,45000);
+        if(cachedRows.length){
+          const archived=persistOrdersInCache(cachedRows,'public-order-sequence-r272',{updateExistingLedger:true});
+          if(archived?.ok===false)throw new Error('تعذر تحديث سجل أرشيف الطلبات بعد إعادة الترقيم.');
+        }
+        // Re-write legacy local ledger entries without changing their technical database IDs.
+        const local=readJSON('orders.json',[]),byKey=new Map(cachedRows.map(r=>[getOrderIdentity(r)+'|'+getOrderOwner(r).toLowerCase(),r]));
+        if(Array.isArray(local)){
+          let changed=false;
+          for(let i=0;i<local.length;i++){
+            const row=local[i];if(!row||typeof row!=='object'||row.event)continue;
+            const updated=byKey.get(getOrderIdentity(row)+'|'+getOrderOwner(row).toLowerCase());
+            if(updated&&String(row.publicOrderNo||'')!==String(updated.publicOrderNo||'')){local[i]={...row,publicOrderNo:updated.publicOrderNo,publicOrderNumber:updated.publicOrderNumber};changed=true;}
+          }
+          if(changed)writeJSON('orders.json',local);
+        }
+        current=index;
+        await firebaseWriteJson(PUBLIC_ORDER_COUNTER_PATH,current,10000);
+        await firebaseWriteJson(PUBLIC_ORDER_COUNTER_META_PATH,{version:'R27.2',initialized:true,total:index,migratedAt:nowISO(),updatedAt:nowISO()},10000);
+      }else{
+        const missing=items.filter(item=>!validPublicOrderNo(item.row.publicOrderNo||item.row.publicOrderNumber));
+        if(missing.length){
+          const updates={},cachedRows=[];
+          for(const item of missing){const no=String(++current),row={...item.row,publicOrderNo:no,publicOrderNumber:no};for(const key of item.keys){updates['orders/'+key+'/publicOrderNo']=no;updates['orders/'+key+'/publicOrderNumber']=no;}cachedRows.push(row);}
+          await firebasePatchJson('',updates,45000);
+          const archived=persistOrdersInCache(cachedRows,'public-order-sequence-r272-incremental',{updateExistingLedger:true});
+          if(archived?.ok===false)throw new Error('تعذر حفظ الأرقام الجديدة في أرشيف الطلبات.');
+          updateExistingOrderLedgerRows(cachedRows);
+          await firebaseWriteJson(PUBLIC_ORDER_COUNTER_PATH,current,10000);
+          await firebaseWriteJson(PUBLIC_ORDER_COUNTER_META_PATH,{...meta,total:current,updatedAt:nowISO()},10000);
+        }else{
+          const maxSeen=maxPublicOrderNumberFromRows(root);
+          if(maxSeen>current){current=maxSeen;await firebaseWriteJson(PUBLIC_ORDER_COUNTER_PATH,current,10000);await firebaseWriteJson(PUBLIC_ORDER_COUNTER_META_PATH,{...meta,total:current,updatedAt:nowISO()},10000);}
+        }
+      }
     }
-    let seed=Math.max(2999,publicOrderCounterNumber(cfg.publicOrderCounter));
-    // One-time migration only: seed a compact SQLite counter from legacy order records.
-    // All subsequent page loads and new orders use the one-number counter node, not the orders root.
-    if(cfg.publicOrderCounterInitialized!==true){
-      let legacy;
-      try{legacy=await firebaseGetJson('orders',15000);}catch(e){throw new Error('تعذر تهيئة عدّاد الطلبات بأمان؛ لم ننشئ رقماً قد يتكرر. '+String(e.message||e).slice(0,100));}
-      seed=Math.max(seed,maxPublicOrderNumberFromRows(legacy));
-    }
-    const tx=await firebaseTransaction(counterPath,current=>{
-      const currentNo=publicOrderCounterNumber(current);
-      if(currentNo>=2999)return {write:false,result:{number:currentNo}};
-      return {write:true,value:seed,result:{number:seed}};
-    },10000,10);
-    const initialized=publicOrderCounterNumber(tx.result?.number??tx.value);
-    if(initialized<2999)throw new Error('تعذر تثبيت عدّاد الطلبات في SQLite.');
-    cfg.publicOrderCounter=Math.max(publicOrderCounterNumber(cfg.publicOrderCounter),initialized);cfg.publicOrderCounterInitialized=true;cfg.publicOrderCounterUpdatedAt=nowISO();writeJSON('settings.json',cfg);
-    PUBLIC_ORDER_COUNTER_CACHE={at:Date.now(),value:initialized};return initialized;
+    PUBLIC_ORDER_COUNTER_CACHE={at:Date.now(),value:current,initialized:true};
+    return current;
   })().finally(()=>{PUBLIC_ORDER_COUNTER_INIT_PROMISE=null;});
   return PUBLIC_ORDER_COUNTER_INIT_PROMISE;
 }
 async function nextPublicOrderNumber(){
   return withSiteOrderLock(async()=>{
     await ensurePublicOrderCounter();
-    const counterPath='config/counters/publicOrderNo';
-    const tx=await firebaseTransaction(counterPath,current=>{
-      const present=publicOrderCounterNumber(current);
-      const next=Math.max(2999,present)+1;
-      if(!Number.isSafeInteger(next)||next<3000||next>999999999)throw new Error('تعذر تخصيص رقم طلب عرض صالح');
+    const tx=await firebaseTransaction(PUBLIC_ORDER_COUNTER_PATH,current=>{
+      const present=publicOrderCounterNumber(current),next=present+1;
+      if(!Number.isSafeInteger(next)||next<1||next>999999999)throw new Error('تعذر تخصيص رقم طلب الموقع');
       return {write:true,value:next,result:{number:next}};
     },10000,10);
     const n=publicOrderCounterNumber(tx.result?.number??tx.value);
-    if(n<3000)throw new Error('لم يرجع عدّاد الطلبات رقماً صالحاً');
-    const cfg=readJSON('settings.json',{});cfg.publicOrderCounter=n;cfg.publicOrderCounterInitialized=true;cfg.publicOrderCounterUpdatedAt=nowISO();writeJSON('settings.json',cfg);
-    PUBLIC_ORDER_COUNTER_CACHE={at:Date.now(),value:n};return String(n);
+    if(n<1)throw new Error('لم يرجع عدّاد الموقع رقماً صالحاً');
+    const meta=await firebaseGetJson(PUBLIC_ORDER_COUNTER_META_PATH,6000).catch(()=>({version:'R27.2',initialized:true}));
+    await firebaseWriteJson(PUBLIC_ORDER_COUNTER_META_PATH,{...meta,version:'R27.2',initialized:true,total:Math.max(Number(meta?.total||0),n),updatedAt:nowISO()},8000);
+    PUBLIC_ORDER_COUNTER_CACHE={at:Date.now(),value:n,initialized:true};
+    return String(n);
   });
 }
 function siteOrderById(id){ return readJSON('orders.json',[]).find(o=>String(o.id||'')===String(id||''))||null; }
 async function persistOrderToSQLite(order){
   if(!order||typeof order!=='object'||!String(order.id||''))throw new Error('لا يمكن حفظ طلب بلا رقم.');
+  if(!validPublicOrderNo(order.publicOrderNo||order.publicOrderNumber)){
+    const publicNo=await nextPublicOrderNumber();
+    order.publicOrderNo=publicNo;order.publicOrderNumber=publicNo;
+  }
   const key=firebaseSafeKey(order.id),pathName='orders/'+key;
   await firebaseWriteJson(pathName,order,10000);
   const check=await firebaseGetJson(pathName,10000);
@@ -4754,7 +4810,7 @@ function auditNormalizeRecord(order={},source='firebase',sourceKey=''){
   const providerStatusConfirmed=o.providerStatusConfirmed===true;
   const rawStatus=String(providerStatusConfirmed&&rawProviderStatus ? rawProviderStatus : (o.status||rawProviderStatus||o.smmStatus||'')).trim();
   return {
-    id,siteOrderId:id,publicOrderNo:String((/^\d{1,9}$/.test(String(o.publicOrderNo||''))&&Number(o.publicOrderNo)>=3000)?o.publicOrderNo:(/^\d{1,9}$/.test(id)&&Number(id)>=3000?id:'')),user,
+    id,siteOrderId:id,publicOrderNo:validPublicOrderNo(o.publicOrderNo||o.publicOrderNumber),user,
     userName:String(o.userName||o.fullName||o.name||o.customerName||user||'').trim(),
     email:String(o.email||o.userEmail||o.customerEmail||'').trim(),
     serviceName:String(o.serviceName||o.serviceTitle||o.service||o.name||'خدمة').trim(),
@@ -4898,7 +4954,7 @@ async function loadOrderMonitorSnapshot(){
 }
 function auditPublicRecord(row,now=Date.now(),delayHours=3){
   const createdMs=Number(row.createdMs||auditOrderTime(row)||0)||null;const ageMs=createdMs?Math.max(0,now-createdMs):null;const status=auditStatus(row.status||row.rawStatus);
-  return {id:String(row.id||''),siteOrderId:String(row.siteOrderId||row.id||''),publicOrderNo:String((/^\d{1,9}$/.test(String(row.publicOrderNo||''))&&Number(row.publicOrderNo)>=3000)?row.publicOrderNo:(/^\d{1,9}$/.test(String(row.id||''))&&Number(row.id)>=3000?row.id:'')),user:String(row.user||''),userName:String(row.userName||row.user||'—'),email:String(row.email||''),serviceName:String(row.serviceName||'خدمة'),serviceId:String(row.serviceId||''),platform:String(row.platform||auditPlatform(row)),serviceApp:String(row.serviceApp||''),link:String(row.link||''),quantity:Number(row.quantity||0),status,rawStatus:String(row.rawStatus||status),createdAt:row.createdAt||null,createdMs,ageMs,overdue:!row.legacyHistory&&!!(ageMs!==null&&ageMs>delayHours*3600000&&!auditTerminalStatus(status)),providerName:String(row.providerName||'—'),providerId:String(row.providerId||''),providerOrderId:String(row.providerOrderId||''),lastCheckedAt:row.lastCheckedAt||null,updatedAt:row.updatedAt||null,completedAt:row.completedAt||null,cancelledAt:row.cancelledAt||null,cancelReason:String(row.cancelReason||''),remains:row.remains??null,startCount:row.startCount??null,amountUsd:Number.isFinite(row.amountUsd)?row.amountUsd:null,source:String(row.source||''),sourceKey:String(row._firebaseKey||row.firebaseKey||''),legacyHistory:!!row.legacyHistory,readOnly:!!row.legacyHistory||!!row.readOnly,sources:Array.isArray(row._auditSources)?row._auditSources:[row.source].filter(Boolean)};
+  return {id:String(row.id||''),siteOrderId:String(row.siteOrderId||row.id||''),publicOrderNo:validPublicOrderNo(row.publicOrderNo||row.publicOrderNumber),user:String(row.user||''),userName:String(row.userName||row.user||'—'),email:String(row.email||''),serviceName:String(row.serviceName||'خدمة'),serviceId:String(row.serviceId||''),platform:String(row.platform||auditPlatform(row)),serviceApp:String(row.serviceApp||''),link:String(row.link||''),quantity:Number(row.quantity||0),status,rawStatus:String(row.rawStatus||status),createdAt:row.createdAt||null,createdMs,ageMs,overdue:!row.legacyHistory&&!!(ageMs!==null&&ageMs>delayHours*3600000&&!auditTerminalStatus(status)),providerName:String(row.providerName||'—'),providerId:String(row.providerId||''),providerOrderId:String(row.providerOrderId||''),lastCheckedAt:row.lastCheckedAt||null,updatedAt:row.updatedAt||null,completedAt:row.completedAt||null,cancelledAt:row.cancelledAt||null,cancelReason:String(row.cancelReason||''),remains:row.remains??null,startCount:row.startCount??null,amountUsd:Number.isFinite(row.amountUsd)?row.amountUsd:null,source:String(row.source||''),sourceKey:String(row._firebaseKey||row.firebaseKey||''),legacyHistory:!!row.legacyHistory,readOnly:!!row.legacyHistory||!!row.readOnly,sources:Array.isArray(row._auditSources)?row._auditSources:[row.source].filter(Boolean)};
 }
 function auditPageFilter(rows,params,settings){
   const now=Date.now(),delayMs=settings.delayHours*3600000;
@@ -4916,7 +4972,7 @@ function auditPageFilter(rows,params,settings){
     if(view==='cancelled'&&r.status!=='cancelled')return false;
     if(view==='lookup'){
       if(numberType==='provider'&&String(r.providerOrderId||'').toLowerCase()!==q)return false;
-      if(numberType!=='provider'&&String(r.siteOrderId||r.id||'').toLowerCase()!==q)return false;
+      if(numberType!=='provider'&&String(r.publicOrderNo||'').toLowerCase()!==q)return false;
     } else if(q){const hay=[r.siteOrderId,r.id,r.user,r.userName,r.email,r.serviceName,r.serviceId,r.link,r.providerName,r.providerOrderId,r.platform].join(' ').toLowerCase();if(!hay.includes(q))return false;}
     // A number lookup is authoritative; stale filters from a previous view must not hide an exact match.
     if(view!=='lookup'&&provider&&r.providerId!==provider&&r.providerName!==provider)return false;
@@ -4953,10 +5009,8 @@ async function saveOrderAuditState(state){
   writeJSON('order_audit_state.json',state);try{await firebaseWriteJson('config/orderAuditState',state,6000);return true}catch(_){return DATA_IS_PERSISTENT;}
 }
 async function ensureOverduePublicOrderNumber(order){
-  const valid=v=>/^\d{4,9}$/.test(String(v??'').trim())&&Number(v)>=3000&&Number(v)<=999999999;
-  if(valid(order?.publicOrderNo))return String(order.publicOrderNo);
-  if(valid(order?.siteOrderId))return String(order.siteOrderId);
-  if(valid(order?.id))return String(order.id);
+  const valid=v=>validPublicOrderNo(v);
+  if(valid(order?.publicOrderNo||order?.publicOrderNumber))return valid(order?.publicOrderNo||order?.publicOrderNumber);
   const publicNo=await nextPublicOrderNumber();let persisted=false;
   const sourceKey=String(order?.sourceKey||order?._firebaseKey||'').trim();
   if(sourceKey){
@@ -6231,10 +6285,9 @@ async function sendTelegram(text){return (await notifyTelegramRecipients(text,{k
 
 function telegramOrderKeys(o={}){
   const rawId=String(o.id||o.siteOrderId||o.orderId||o.order_id||'').trim();
-  const rawPublic=String(o.publicOrderNo||o.publicOrderNumber||o.orderNumber||'').trim();
-  const numericPublic=/^\d{1,12}$/.test(rawPublic)?String(Number(rawPublic)):'';
-  const numericId=/^\d{1,12}$/.test(rawId)?String(Number(rawId)):'';
-  const publicNo=numericPublic||(numericId&&Number(numericId)>=3000?numericId:'');
+  const rawPublic=String(o.publicOrderNo||o.publicOrderNumber||'').trim();
+  const numericPublic=validPublicOrderNo(rawPublic);
+  const publicNo=numericPublic||'';
   const userRaw=String(o.user||o.username||o.userName||'').trim(),user=userRaw.toLocaleLowerCase('en-US');
   const keys=[];
   if(publicNo)keys.push('public:'+publicNo+'|u:'+user);
@@ -6265,8 +6318,8 @@ function isPaidTelegramOrder(o={}){
 function telegramOrderMessage(o={}){
   const text=(v,fallback='—')=>{const x=String(v??'').trim();return x?x:fallback;};
   const numeric=v=>v!==undefined&&v!==null&&v!==''&&Number.isFinite(Number(v))?Number(v):null;
-  const rawOrderNo=String(o.publicOrderNo||o.publicOrderNumber||o.orderNumber||(/^[0-9]{4,9}$/.test(String(o.id||''))&&Number(o.id)>=3000?o.id:'')).trim();
-  const publicNo=/^[0-9]{4,9}$/.test(rawOrderNo)&&Number(rawOrderNo)>=3000?String(Number(rawOrderNo)):'قيد الترقيم';
+  const rawOrderNo=String(o.publicOrderNo||o.publicOrderNumber||'').trim();
+  const publicNo=validPublicOrderNo(rawOrderNo)||'قيد الترقيم';
   const src=String(o.orderSource||o.origin||o.sourceType||o.source||'').trim().toLowerCase();
   let sourceLine='📍 من داخل التطبيق';
   if(o.externalProviderOrder===true||o.providerDirect===true||['provider','provider-direct','external-provider','provider_link'].includes(src))sourceLine='🏢 طلب مباشر من رابط المزود';
@@ -6414,7 +6467,7 @@ async function runTelegramNewOrdersMonitor(){
     }
     const retryAfterMs=5*60*1000;
     const fresh=(snap.rows||[]).filter(row=>isPaidTelegramOrder(row)).filter(row=>{const key=telegramOrderIdentity({...row,id:row.siteOrderId||row.id||'',user:row.user||row.username||''}),previous=key?seen[key]:null;if(row.legacyHistory||!key||previous?.deploymentBaseline||Number(row.createdMs||0)<Number(st.monitorStartedAt||TELEGRAM_ORDER_MONITOR_BOOT_MS))return false;if(!previous)return true;if(telegramOrderWasDelivered(previous))return false;const last=Date.parse(previous.lastAttemptAt||'')||0;return now-last>=retryAfterMs;}).sort((a,b)=>Number(a.createdMs||0)-Number(b.createdMs||0)).slice(0,25);
-    for(const row of fresh){const key=telegramOrderIdentity({...row,id:row.siteOrderId||row.id||'',user:row.user||row.username||''});const siteId=String(row.siteOrderId||row.id||'');const candidateNo=String(row.publicOrderNo||row.publicOrderNumber||row.orderNumber||(/^(?:[3-9]\d{3}|[1-9]\d{4,8})$/.test(String(row.id||''))?row.id:'')).trim();const visibleNo=/^(?:[3-9]\d{3}|[1-9]\d{4,8})$/.test(candidateNo)?candidateNo:'قيد الترقيم';createUserNotification(row.user||row.username,{type:'order_created',orderId:siteId,status:String(row.status||'pending'),title:'تم استلام طلبك #'+visibleNo,message:'تم استلام طلب '+visibleNo+' لخدمة '+String(row.serviceName||'خدمة')+'، وسيتم تحديث الحالة هنا.',meta:{serviceName:String(row.serviceName||'خدمة'),quantity:Number(row.quantity||0),providerName:String(row.providerName||''),providerOrderId:String(row.providerOrderId||'')}});const r=await notifyTelegramNewOrder({...row,id:siteId,_firebaseKey:row._firebaseKey||row.firebaseKey||'',source:row.source||''},{source:'monitor'});const delivered=!!(r.primaryOk||r.delivered||r.ok||(Array.isArray(r.deliveredTo)&&r.deliveredTo.length));seen[key]={...(seen[key]||{}),lastAttemptAt:nowISO(),attempts:Number(seen[key]?.attempts||0)+1,primaryOk:!!r.primaryOk,adminFallbackDelivered:!!r.fallbackSent||(!r.primaryOk&&delivered),delivered,deliveredTo:Array.isArray(r.deliveredTo)?r.deliveredTo:[],...(delivered?{sentAt:nowISO(),deliveredAt:nowISO()}:{}),source:'monitor',lastError:delivered?'':String(r.description||r.error||'تعذر إرسال إشعار القناة').slice(0,300)};}
+    for(const row of fresh){const key=telegramOrderIdentity({...row,id:row.siteOrderId||row.id||'',user:row.user||row.username||''});const siteId=String(row.siteOrderId||row.id||'');const candidateNo=String(row.publicOrderNo||row.publicOrderNumber||'').trim();const visibleNo=validPublicOrderNo(candidateNo)||'قيد الترقيم';createUserNotification(row.user||row.username,{type:'order_created',orderId:siteId,status:String(row.status||'pending'),title:'تم استلام طلبك #'+visibleNo,message:'تم استلام طلب '+visibleNo+' لخدمة '+String(row.serviceName||'خدمة')+'، وسيتم تحديث الحالة هنا.',meta:{serviceName:String(row.serviceName||'خدمة'),quantity:Number(row.quantity||0),providerName:String(row.providerName||''),providerOrderId:String(row.providerOrderId||'')}});const r=await notifyTelegramNewOrder({...row,id:siteId,_firebaseKey:row._firebaseKey||row.firebaseKey||'',source:row.source||''},{source:'monitor'});const delivered=!!(r.primaryOk||r.delivered||r.ok||(Array.isArray(r.deliveredTo)&&r.deliveredTo.length));seen[key]={...(seen[key]||{}),lastAttemptAt:nowISO(),attempts:Number(seen[key]?.attempts||0)+1,primaryOk:!!r.primaryOk,adminFallbackDelivered:!!r.fallbackSent||(!r.primaryOk&&delivered),delivered,deliveredTo:Array.isArray(r.deliveredTo)?r.deliveredTo:[],...(delivered?{sentAt:nowISO(),deliveredAt:nowISO()}:{}),source:'monitor',lastError:delivered?'':String(r.description||r.error||'تعذر إرسال إشعار القناة').slice(0,300)};}
     if(fresh.length&&Object.keys(seen).length)await persistTelegramOrderState({initialized:true,monitorBuildId:BUILD_ID,monitorStartedAt:Number(st.monitorStartedAt||TELEGRAM_ORDER_MONITOR_BOOT_MS),seen});
   }catch(e){console.warn('Telegram new-order monitor:',String(e.message||e).slice(0,180))}finally{TELEGRAM_ORDER_MONITOR_RUNNING=false;}
 }
@@ -6578,7 +6631,7 @@ function customShopSupportMessage(order={}){
   const lines=[
     '📋 طلب جديد — صدى العراق',
     '━━━━━━━━━━━━━━━',
-    '🔢 رقم الطلب: #'+safe(order.publicOrderNo||order.id||'غير متوفر'),
+    '🔢 رقم الطلب في صدى العراق: #'+safe(validPublicOrderNo(order.publicOrderNo||order.publicOrderNumber)||'قيد تخصيص الرقم'),
     '👤 اسم المستخدم: '+safe(order.userName||order.user||'غير متوفر'),
     '🧩 القسم: '+safe(order.category||'غير محدد'),
     '⚡ الخدمة: '+safe(order.serviceName||'خدمة'),
@@ -6664,7 +6717,7 @@ function manualSupportMessage(order={}){
   const lines=[
     '📋 طلب خدمة خاصة — صدى العراق',
     '━━━━━━━━━━━━━━━',
-    '🔢 رقم الطلب: #'+safe(order.publicOrderNo||order.id||'غير متوفر'),
+    '🔢 رقم الطلب في صدى العراق: #'+safe(validPublicOrderNo(order.publicOrderNo||order.publicOrderNumber)||'قيد تخصيص الرقم'),
     '⚡ الخدمة: '+safe(order.serviceName||'خدمة خاصة'),
     ...(safe(order.description)?['📝 الوصف: '+safe(order.description).slice(0,900)]:[]),
     '📱 المنصة: '+safe(order.serviceApp||order.platform||order.category||'غير محددة'),
@@ -6870,8 +6923,8 @@ function findInternalApiService(id){
   const sid=String(id||'').trim();if(!/^\d{4,}$/.test(sid))return null;
   return internalApiServices().find(x=>String(x.siteServiceId)===sid||serviceRowMatchesSiteId(x,sid))||null;
 }
-function apiOrderPublic(o){return {order_id:String(o.publicOrderNo||o.id||''),internal_order_id:String(o.id||''),status:String(o.status||'pending'),service:String(o.siteServiceId||o.serviceId||''),quantity:Number(o.quantity||0),charge:Number(Number(o.chargeUsd||0).toFixed(6)),chargeUsd:Number(Number(o.chargeUsd||0).toFixed(6)),currency:'USD',remains:o.remains===undefined?null:o.remains,start_count:o.startCount===undefined?null:o.startCount,createdAt:o.createdAt||null};}
-function apiSmmStatus(o){const status=String(o?.status||'pending');return {charge:Number(Number(o?.chargeUsd||0).toFixed(6)),currency:'USD',start_count:o?.startCount??null,status,remains:o?.remains??null,order_id:String(o?.publicOrderNo||o?.id||''),service:String(o?.siteServiceId||o?.serviceId||''),quantity:Number(o?.quantity||0),updatedAt:o?.lastCheckedAt||o?.updatedAt||null};}
+function apiOrderPublic(o){return {order_id:validPublicOrderNo(o.publicOrderNo||o.publicOrderNumber),internal_order_id:String(o.id||''),status:String(o.status||'pending'),service:String(o.siteServiceId||o.serviceId||''),quantity:Number(o.quantity||0),charge:Number(Number(o.chargeUsd||0).toFixed(6)),chargeUsd:Number(Number(o.chargeUsd||0).toFixed(6)),currency:'USD',remains:o.remains===undefined?null:o.remains,start_count:o.startCount===undefined?null:o.startCount,createdAt:o.createdAt||null};}
+function apiSmmStatus(o){const status=String(o?.status||'pending');return {charge:Number(Number(o?.chargeUsd||0).toFixed(6)),currency:'USD',start_count:o?.startCount??null,status,remains:o?.remains??null,order_id:validPublicOrderNo(o?.publicOrderNo||o?.publicOrderNumber),service:String(o?.siteServiceId||o?.serviceId||''),quantity:Number(o?.quantity||0),updatedAt:o?.lastCheckedAt||o?.updatedAt||null};}
 
 function apiScopeAllows(auth,scope){
   const scopes=auth?.record?.scopes;
@@ -6929,7 +6982,7 @@ async function persistApiOrderUpdate(order){
   if(!verify||String(verify.id||'')!==id)throw new Error(LOCAL_DATABASE_PRIMARY?'لم يتم تأكيد حفظ تحديث الطلب في SQLite المحلية':'لم يتم تأكيد حفظ تحديث الطلب في SQLite');
   upsertLocalApiOrder({...verify,_firebaseKey:key});return {...verify,_firebaseKey:key};
 }
-function apiOrderLabel(order){return String(order?.publicOrderNo||order?.id||'');}
+function apiOrderLabel(order){return validPublicOrderNo(order?.publicOrderNo||order?.publicOrderNumber);}
 function apiSafeError(e){return String(e?.message||e||'تعذر تنفيذ طلب API').replace(/(authorization|api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/ig,'$1=[redacted]').slice(0,220);}
 function apiLedgerOnce(entry){
   const arr=readJSON('balance_ledger.json',[]),rows=Array.isArray(arr)?arr:[];const id=String(entry?.id||'');
@@ -7012,7 +7065,7 @@ async function apiCreateOrder(auth,body){
   let reserve;try{reserve=await apiReserveBalance(wallet.path,requestKey,requestData,chargeIQD);}catch(e){return {http:503,body:{error:'Could not reserve balance safely in SQLite; no provider request was sent',stage:'wallet_reserve'}};}
   if(reserve.result?.error)return {http:404,body:{error:'User wallet record was not found'}};
   if(reserve.result?.insufficient)return {http:402,body:{error:'Insufficient balance',balance:Number((Number(reserve.result.balanceIQD||0)/FIXED_RATE).toFixed(6)),currency:'USD'}};
-  if(reserve.result?.duplicate){const r=reserve.result.request||{};if(r.state==='completed'&&r.orderId)return {http:200,body:{order:String(r.publicOrderNo||r.orderId),order_id:String(r.publicOrderNo||r.orderId),internal_order_id:String(r.orderId),status:'pending',idempotent:true}};return {http:409,body:{error:'This idempotent request is already in progress or has an uncertain provider result; it was not resent.',uncertain:['reserved','uncertain'].includes(String(r.state||'')),state:String(r.state||'unknown')}};}
+  if(reserve.result?.duplicate){const r=reserve.result.request||{};if(r.state==='completed'&&r.orderId)return {http:200,body:{order:String(r.publicOrderNo||''),order_id:String(r.publicOrderNo||''),internal_order_id:String(r.orderId),status:'pending',idempotent:true}};return {http:409,body:{error:'This idempotent request is already in progress or has an uncertain provider result; it was not resent.',uncertain:['reserved','uncertain'].includes(String(r.state||'')),state:String(r.state||'unknown')}};}
   const before=Number(reserve.result.beforeIQD||0),after=Number(reserve.result.afterIQD||0);
   const reserveEvent={id:'APIRES_'+requestKey,user:auth.username,type:'order_reservation',amountUSD:Number((-total).toFixed(6)),amountIQD:Number((-chargeIQD).toFixed(4)),beforeIQD:before,afterIQD:after,reason:'حجز رصيد لطلب API قبل إرساله للمزود',admin:'api',reference:requestKey,serviceId:canonicalServiceId,providerServiceId:svc.providerServiceId,createdAt:nowISO()};
   apiLedgerOnce(reserveEvent);
@@ -7412,7 +7465,7 @@ function startPublicSiteOrderStatsRefresh(){
     const latest=maxPublicOrderNumberFromRows(rows);
     const result={
       ok:true,count:rows.length,totalOrders:rows.length,
-      latestPublicOrderNo:latest>=3000?latest:null,
+      latestPublicOrderNo:latest>=1?latest:null,
       source:LOCAL_DATABASE_PRIMARY?'sqlite':(firebaseOk?'firebase+local':'local-partial'),complete:firebaseOk,
       warning:LOCAL_DATABASE_PRIMARY?'':(firebaseOk?'':'تم عرض السجلات المحلية فقط لأن الاتصال بقاعدة البيانات تعذر؛ قد لا يشمل العدد كل الطلبات. '+firebaseError),
       updatedAt:nowISO()
@@ -7431,7 +7484,7 @@ async function getPublicSiteOrderStats(options={}){
     const localOrders=readJSON('orders.json',[]);
     const rows=uniqueActualOrders(null,localOrders);
     const latest=maxPublicOrderNumberFromRows(rows);
-    return {ok:true,count:rows.length,totalOrders:rows.length,latestPublicOrderNo:latest>=3000?latest:null,source:'sqlite',complete:true,refreshing:false,updatedAt:nowISO()};
+    return {ok:true,count:rows.length,totalOrders:rows.length,latestPublicOrderNo:latest>=1?latest:null,source:'sqlite',complete:true,refreshing:false,updatedAt:nowISO()};
   }
   const force=options?.force===true;
   if(force)return startPublicSiteOrderStatsRefresh();
@@ -7450,7 +7503,7 @@ async function getPublicSiteOrderStats(options={}){
   const rows=uniqueActualOrders(null,localOrders).filter(row=>statsRowAfterReset(row,resetAt));
   const latest=maxPublicOrderNumberFromRows(rows);
   startPublicSiteOrderStatsRefresh().catch(error=>console.warn('[PUBLIC_ORDER_STATS_REFRESH]',String(error?.message||error).slice(0,140)));
-  return {ok:true,count:rows.length,totalOrders:rows.length,latestPublicOrderNo:latest>=3000?latest:null,source:LOCAL_DATABASE_PRIMARY?'sqlite':'local-partial',complete:LOCAL_DATABASE_PRIMARY,refreshing:true,warning:LOCAL_DATABASE_PRIMARY?'':'يتم تحديث إجمالي الطلبات في الخلفية؛ هذا العدد محلي وقد لا يشمل كل الطلبات.',updatedAt:nowISO()};
+  return {ok:true,count:rows.length,totalOrders:rows.length,latestPublicOrderNo:latest>=1?latest:null,source:LOCAL_DATABASE_PRIMARY?'sqlite':'local-partial',complete:LOCAL_DATABASE_PRIMARY,refreshing:true,warning:LOCAL_DATABASE_PRIMARY?'':'يتم تحديث إجمالي الطلبات في الخلفية؛ هذا العدد محلي وقد لا يشمل كل الطلبات.',updatedAt:nowISO()};
 }
 // Administrator-configured Most Popular section. Counts are derived from confirmed SQLite
 // order records and stable Sada service IDs; no client-supplied counters or provider IDs are trusted.
@@ -7682,7 +7735,7 @@ function collectionEntries(value){if(Array.isArray(value))return value.map((v,i)
 function normalizeCurrentUsers(root){const users=[];const emailMap=new Map(),nameMap=new Map();for(const [key,raw] of collectionEntries(root)){if(!raw||typeof raw!=='object'||Array.isArray(raw))continue;const username=String(raw.username||decodeSQLiteSafeKey(key)||key).trim();if(!username)continue;const item={key,username,user:raw,email:firebaseRecordEmail(raw)};users.push(item);if(item.email){const arr=emailMap.get(item.email)||[];arr.push(item);emailMap.set(item.email,arr);}const n=username.toLowerCase();const arr=nameMap.get(n)||[];arr.push(item);nameMap.set(n,arr);}return {users,emailMap,nameMap};}
 function mapLegacyUsersToCurrent(legacyUsers,currentDirectory){const byLegacyId=new Map(),matchedIds=new Set();for(const old of legacyUsers){let match=null;const email=normalizeEmail(old.email||'');const emailRows=email?currentDirectory.emailMap.get(email)||[]:[];if(emailRows.length===1)match=emailRows[0];else if(emailRows.length>1)match=null;/* Only use user_code as a fallback when the export has no email. With an email that does not match, keep the account separate rather than accidentally merging two people. */if(!match&&!email&&old.user_code){const candidates=currentDirectory.nameMap.get(String(old.user_code).trim().toLowerCase())||[];if(candidates.length===1)match=candidates[0];}if(match){byLegacyId.set(String(old.id),match);matchedIds.add(String(old.id));}else byLegacyId.set(String(old.id),null);}return {byLegacyId,matchedIds};}
 function legacyPublicOrderNumber(old,duplicateOrderNumbers,liveNumbers,allocatedNumbers){const n=String(old.order_number||'').trim();if(/^\d{1,9}$/.test(n)&&duplicateOrderNumbers.get(n)===1&&!liveNumbers.has(n)&&!allocatedNumbers.has(n)){allocatedNumbers.add(n);return n;}let candidate=0;for(const value of [...liveNumbers,...allocatedNumbers])if(/^\d{1,9}$/.test(String(value||'')))candidate=Math.max(candidate,Number(value));candidate++;while(candidate<=999999999&&(liveNumbers.has(String(candidate))||allocatedNumbers.has(String(candidate))||duplicateOrderNumbers.has(String(candidate))))candidate++;if(candidate>999999999)throw new Error('لا توجد مساحة أرقام طلبات قصيرة متاحة؛ لم يتم دمج الطلبات.');const result=String(candidate);allocatedNumbers.add(result);return result;}
-function legacyOrderMatchesLive(old,matchedUsername,liveOrders){if(!matchedUsername)return false;const oldProvider=String(old.provider_id||''),oldProviderOrder=String(old.provider_order_id||'');for(const [,r] of liveOrders){if(!r||typeof r!=='object'||r.legacyHistory)continue;if(String(r.user||r.username||'')!==matchedUsername)continue;const rp=String(r.providerId||r.provider_id||''),rpo=String(r.providerOrderId||r.provider_order_id||r.smmpartyOrderId||'');if(oldProviderOrder&&rpo===oldProviderOrder&&(!oldProvider||!rp||oldProvider===rp))return true;const rid=String(r.publicOrderNo||r.id||r.order_id||'');if(old.order_number&&rid===String(old.order_number)&&String(r.serviceName||r.service||'')===String(old.service_name||'')&&String(r.link||'')===String(old.link||'')&&Number(r.quantity||0)===Number(old.quantity||0))return true;}return false;}
+function legacyOrderMatchesLive(old,matchedUsername,liveOrders){if(!matchedUsername)return false;const oldProvider=String(old.provider_id||''),oldProviderOrder=String(old.provider_order_id||'');for(const [,r] of liveOrders){if(!r||typeof r!=='object'||r.legacyHistory)continue;if(String(r.user||r.username||'')!==matchedUsername)continue;const rp=String(r.providerId||r.provider_id||''),rpo=String(r.providerOrderId||r.provider_order_id||r.smmpartyOrderId||'');if(oldProviderOrder&&rpo===oldProviderOrder&&(!oldProvider||!rp||oldProvider===rp))return true;const rid=String(r.publicOrderNo||r.publicOrderNumber||r.order_id||'');if(old.order_number&&rid===String(old.order_number)&&String(r.serviceName||r.service||'')===String(old.service_name||'')&&String(r.link||'')===String(old.link||'')&&Number(r.quantity||0)===Number(old.quantity||0))return true;}return false;}
 function buildLegacyOrderRecord(old,legacyUser,matched,currentDirectory,publicOrderNo){
   const username=matched?.username||legacyAliasUser(old.user_id);const currentName=matched?.user?.name||matched?.user?.fullName||matched?.user?.full_name||'';const priceUsd=Math.max(0,Number(old.total_price||0)||0);const costUsd=Math.max(0,Number(old.cost||0)||0);const qty=Math.max(0,Number(old.quantity||0)||0);
   return {id:String(publicOrderNo),publicOrderNo:String(publicOrderNo),user:username,userName:String(currentName||legacyUser?.arabic_name||legacyUser?.full_name||old.user_name||username),serviceId:String(old.service_id||''),serviceName:String(old.service_name||'خدمة'),serviceApp:String(old.platform_name||''),platform:String(old.platform_name||''),link:String(old.link||''),quantity:qty,total:Number((priceUsd*FIXED_RATE).toFixed(4)),totalIQD:Number((priceUsd*FIXED_RATE).toFixed(4)),chargeUsd:Number(priceUsd.toFixed(6)),providerCostUsd:Number(costUsd.toFixed(6)),unitSellingUsd:qty?Number((priceUsd*1000/qty).toFixed(6)):0,discountPct:0,status:legacyStatus(old.status),rawLegacyStatus:String(old.status||''),providerStatus:String(old.provider_status||''),providerId:'',providerOrderId:'',providerName:'',legacyProviderId:String(old.provider_id||''),legacyProviderOrderId:String(old.provider_order_id||''),legacyProviderName:String(old.provider_name||''),free:!!old.is_free,remains:old.remains??null,startCount:old.start_count??null,createdAt:String(old.created_date||''),updatedAt:String(old.updated_date||old.created_date||''),legacyHistory:true,readOnly:true,legacyImportKey:String(old.id),legacyOrderId:String(old.id),legacyOrderNumber:String(old.order_number||''),legacyUserId:String(old.user_id||''),legacyEmailHash:legacyUser?.email?sha256(normalizeEmail(legacyUser.email)):'' ,legacySource:'Base44 export'};
@@ -7708,7 +7761,7 @@ function createLegacyPlan(stage,remoteUsers,remoteOrders){
   const allocated=new Set(),upserts={},balanceCandidates=[],oldUserById=new Map(stage.users.map(u=>[String(u.id),u])),legacyOrderCountsByUsername={};let alreadyImported=0,liveDuplicates=0,unmatchedOrderUsers=0;
   for(const old of stage.orders){const oldId=String(old.id),oldUser=oldUserById.get(String(old.user_id));const matched=mapped.byLegacyId.get(String(old.user_id))||null;const existing=legacyById.get(oldId);if(existing)alreadyImported++;
     if(!existing&&legacyOrderMatchesLive(old,matched?.username,liveRows)){liveDuplicates++;continue;}
-    const pub=existing?String(existing.order.publicOrderNo||existing.order.id||legacyPublicOrderNumber(old,numberCounts,liveNumbers,allocated)):legacyPublicOrderNumber(old,numberCounts,liveNumbers,allocated);const row=buildLegacyOrderRecord(old,oldUser,matched,directory,pub);
+    const pub=existing?String(existing.order.publicOrderNo||existing.order.publicOrderNumber||legacyPublicOrderNumber(old,numberCounts,liveNumbers,allocated)):legacyPublicOrderNumber(old,numberCounts,liveNumbers,allocated);const row=buildLegacyOrderRecord(old,oldUser,matched,directory,pub);
     if(!matched)unmatchedOrderUsers++;
     if(matched)legacyOrderCountsByUsername[matched.username]=(legacyOrderCountsByUsername[matched.username]||0)+1;
     if(existing){upserts[existing.key]={...existing.order,...row,legacyImportKey:oldId,legacyHistory:true,readOnly:true,legacyCountedForUser:!!matched,legacyImportedAt:existing.order.legacyImportedAt||nowISO()};}
@@ -9239,27 +9292,35 @@ async function routeAPI(req,res,urlObj){
     const b=await bodyJSON(req,16*1024),firebaseKey=String(b.firebaseKey||'').trim();
     if(!/^[A-Za-z0-9_-]{1,128}$/.test(firebaseKey))return json(res,422,{ok:false,error:'معرّف الطلب المحفوظ غير صالح.'});
     try{
-      const saved=await firebaseGetJson('orders/'+firebaseKey,10000);
+      let saved=await firebaseGetJson('orders/'+firebaseKey,10000);
       if(!saved||typeof saved!=='object'||Array.isArray(saved))return json(res,404,{ok:false,orderSaved:false,error:'لم نعثر على سجل الطلب المحفوظ في SQLite؛ لم نرسل إشعاراً.'});
       const owner=String(saved.user||saved.username||saved.userName||'').trim();
       const actor=String(currentSession.username||'').trim().toLowerCase();
       if(currentSession.role!=='admin'&&(!owner||owner.toLowerCase()!==actor))return json(res,403,{ok:false,error:'هذا الطلب لا يتبع الحساب الحالي.'});
-      const confirmedOrder={...saved,id:String(saved.id||saved.siteOrderId||saved.localId||firebaseKey),siteOrderId:String(saved.siteOrderId||saved.id||firebaseKey),user:owner,_firebaseKey:firebaseKey};
+      let publicNo=validPublicOrderNo(saved.publicOrderNo||saved.publicOrderNumber);
+      if(!publicNo){
+        publicNo=await nextPublicOrderNumber();
+        await firebasePatchJson('orders/'+firebaseKey,{publicOrderNo:publicNo,publicOrderNumber:publicNo},10000);
+        saved={...saved,publicOrderNo:publicNo,publicOrderNumber:publicNo};
+        const verify=await firebaseGetJson('orders/'+firebaseKey,8000);
+        if(!verify||validPublicOrderNo(verify.publicOrderNo||verify.publicOrderNumber)!==publicNo)throw new Error('لم يتم تأكيد رقم الطلب العام بعد حفظه.');
+        saved=verify;
+      }
+      const confirmedOrder={...saved,id:String(saved.id||saved.siteOrderId||saved.localId||firebaseKey),siteOrderId:String(saved.siteOrderId||saved.id||firebaseKey),publicOrderNo:publicNo,publicOrderNumber:publicNo,user:owner,_firebaseKey:firebaseKey};
       const archived=persistOrdersInCache([confirmedOrder],'client-firebase-order-confirmed',{mirrorLedger:true});
       const waitingProvider=['creating_provider','awaiting_provider','draft','reserved'].includes(String(saved.status||'').toLowerCase());
       if(!waitingProvider){
-        const candidateNo=String(saved.publicOrderNo||saved.publicOrderNumber||saved.orderNumber||(/^(?:[3-9]\d{3}|[1-9]\d{4,8})$/.test(String(saved.id||''))?saved.id:'')).trim();
-        const visibleNo=/^(?:[3-9]\d{3}|[1-9]\d{4,8})$/.test(candidateNo)?candidateNo:'قيد الترقيم';
+        const visibleNo=publicNo||'قيد الترقيم';
         createUserNotification(owner,{type:'order_created',orderId:confirmedOrder.siteOrderId,status:String(saved.status||'pending'),title:'تم استلام طلبك #'+visibleNo,message:'تم استلام طلب '+visibleNo+' لخدمة '+String(saved.serviceName||'خدمة')+'، وسيتم تحديث الحالة هنا.',meta:{serviceName:String(saved.serviceName||''),quantity:Number(saved.quantity||0),providerName:String(saved.providerName||''),providerOrderId:String(saved.providerOrderId||'')}});
       }
-      if(waitingProvider)return json(res,202,{ok:true,orderSaved:true,cacheSaved:!!archived.ok,notificationPending:true,notificationSent:false,persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,description:'تم حفظ الطلب في سجل الحساب؛ يجري تأكيد تنفيذه لدى المزود.'});
+      if(waitingProvider)return json(res,202,{ok:true,orderSaved:true,publicOrderNo:publicNo,publicOrderNumber:publicNo,serviceName:String(saved.serviceName||saved.service_name||'الخدمة المطلوبة'),quantity:Number(saved.quantity||saved.qty||0),totalIQD:Number(saved.totalIQD??saved.total??0),status:String(saved.status||'pending'),createdAt:String(saved.createdAt||nowISO()),cacheSaved:!!archived.ok,notificationPending:true,notificationSent:false,persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,description:'تم حفظ الطلب في سجل الحساب؛ يجري تأكيد تنفيذه لدى المزود.'});
       // The in-app notification and durable archive are saved before Telegram is attempted.
       // Do not hold the customer's order response open for an external messaging service.
       notifyTelegramNewOrder({...confirmedOrder},{source:'confirmed-firebase-save'}).then(result=>{
         const sent=!!result.primaryOk;
         if(!sent)console.warn('[TELEGRAM_ORDER_NOTIFY_FAILED]',JSON.stringify({firebaseKey,username:actor,source:'confirmed-firebase-save',error:String(result.description||result.error||'telegram_not_confirmed').slice(0,180),tokenConfigured:!!telegramConfig().token,chatConfigured:!!telegramConfig().activationChat}));
       }).catch(error=>console.warn('[TELEGRAM_ORDER_NOTIFY_FAILED]',String(error?.message||error).slice(0,160)));
-      return json(res,202,{ok:true,orderSaved:true,cacheSaved:!!archived.ok,archiveChanged:!!archived.changed,persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,userNotificationSaved:true,notificationPending:true,description:'تم حفظ الطلب في الأرشيف وإشعار حسابك؛ يجري إرسال إشعار قناة Telegram بالخلفية.'});
+      return json(res,202,{ok:true,orderSaved:true,publicOrderNo:publicNo,publicOrderNumber:publicNo,serviceName:String(saved.serviceName||saved.service_name||'الخدمة المطلوبة'),quantity:Number(saved.quantity||saved.qty||0),totalIQD:Number(saved.totalIQD??saved.total??0),status:String(saved.status||'pending'),createdAt:String(saved.createdAt||nowISO()),cacheSaved:!!archived.ok,archiveChanged:!!archived.changed,persistentStorageConfigured:ORDER_PERSISTENCE_CONFIGURED,userNotificationSaved:true,notificationPending:true,description:'تم حفظ الطلب في الأرشيف وإشعار حسابك؛ يجري إرسال إشعار قناة Telegram بالخلفية.'});
     }catch(e){console.warn('[TELEGRAM_ORDER_NOTIFY_ROUTE_ERROR]',String(e.message||e).slice(0,180));return json(res,200,{ok:true,orderSaved:true,notificationSent:false,error:'تم حفظ الطلب، لكن فشل إرسال إشعار Telegram: '+String(e.message||e).slice(0,120),retryable:true});}
   }
   if(p==='/api/admin/catalog/service-membership'&&req.method==='POST'){
@@ -11345,7 +11406,7 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/admin/order-audit/check' && req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    const b=await bodyJSON(req);const number=String(b.number||b.orderId||'').trim();const numberType=String(b.numberType||'site');
+    await ensurePublicOrderCounter();const b=await bodyJSON(req);const number=String(b.number||b.orderId||'').trim();const numberType=String(b.numberType||'site');
     if(!number)return json(res,422,{ok:false,error:'أدخل رقم الطلب أولاً'});
     const snapshot=await loadOrderAuditSnapshot(true);
     if(!snapshot.firebaseAvailable&&!snapshot.rows.length)return json(res,502,{ok:false,error:'تعذر قراءة سجل الطلبات الأساسي: '+(snapshot.firebaseError||'SQLite unavailable')});
@@ -11732,7 +11793,7 @@ async function routeAPI(req,res,urlObj){
     const orderRows=[...orderMap.values()],allEvents=new Map();const pushEvent=(ev,username,email='')=>{if(!ev||typeof ev!=='object')return;const id=String(ev.id||[username,ev.orderId,ev.providerOrderId,ev.createdAt,ev.amountIQD].join('|'));const prof=profileByUser.get(String(username||ev.user||'').toLowerCase())||profileByEmail.get(String(email||'').toLowerCase())||{};allEvents.set(id,{...(allEvents.get(id)||{}),...ev,id,user:String(ev.user||username||prof.username||''),email:String(email||ev.email||prof.email||'')})};
     for(const ev of readJSON('refunds.json',[]))pushEvent(ev,String(ev?.user||''),String(ev?.email||''));
     for(const [key,u] of collectionEntries(peopleRoot)){if(!u||typeof u!=='object'||Array.isArray(u))continue;const uname=String(u.username||u.userName||u.user||u.handle||decodeSQLiteSafeKey(key)||key).trim(),email=String(firebaseRecordEmail(u)||'').trim().toLowerCase(),maps=u.sadaRefunds&&typeof u.sadaRefunds==='object'?u.sadaRefunds:{};for(const [refundKey,entry] of Object.entries(maps)){if(!entry||typeof entry!=='object')continue;const events=Array.isArray(entry.events)&&entry.events.length?entry.events:[{...entry,id:entry.id||refundKey,orderId:entry.orderId||entry.siteOrderId,amountIQD:entry.totalIQD||entry.amountIQD,amountUSD:entry.amountUSD,status:entry.status,createdAt:entry.updatedAt||entry.createdAt}];for(const ev of events)pushEvent(ev,uname,email)}}
-    const enriched=[...allEvents.values()].map(ev=>{const user=String(ev.user||''),order=orderRows.find(o=>String(o.user||o.username||'').toLowerCase()===user.toLowerCase()&&((ev.orderId&&[o.id,o.siteOrderId,o.orderId,o.publicOrderNo].some(x=>String(x||'')===String(ev.orderId)))||(ev.providerOrderId&&String(o.providerOrderId||o.smmpartyOrderId||'')===String(ev.providerOrderId))))||{},profile=profileByUser.get(user.toLowerCase())||{};const rawChargeIQD=order.totalIQD??order.total??(Number(order.chargeUsd||0)*FIXED_RATE);const chargeIQD=Number(rawChargeIQD||0);return {...ev,username:user,email:String(ev.email||profile.email||order.email||''),name:String(profile.fullName||profile.name||order.userName||user),publicOrderNo:String(order.publicOrderNo||(/^[0-9]+$/.test(String(ev.orderId||''))?ev.orderId:'')||''),siteOrderId:String(order.id||order.siteOrderId||ev.orderId||''),providerOrderId:String(ev.providerOrderId||order.providerOrderId||order.smmpartyOrderId||''),serviceName:String(ev.serviceName||order.serviceName||order.service_name||order.name||'خدمة'),serviceId:String(ev.serviceId||order.serviceId||order.service_id||order.sadaServiceId||order.sada_service_id||''),orderStatus:String(order.status||order.orderStatus||order.order_status||'غير معروف'),refundState:String(order.refundState||ev.refundState||'credited'),refundReason:String(ev.reason||''),link:String(order.link||''),quantity:Number(ev.quantity??order.quantity??order.qty??0),originalChargeIQD:chargeIQD,originalChargeUSD:Number((chargeIQD/FIXED_RATE).toFixed(6)),amountIQD:Math.max(0,Number(ev.amountIQD||0)),amountUSD:Number((Number(ev.amountIQD||0)/FIXED_RATE).toFixed(6))}}).sort((a,b)=>(Date.parse(b.createdAt||0)||0)-(Date.parse(a.createdAt||0)||0));
+    const enriched=[...allEvents.values()].map(ev=>{const user=String(ev.user||''),order=orderRows.find(o=>String(o.user||o.username||'').toLowerCase()===user.toLowerCase()&&((ev.orderId&&[o.id,o.siteOrderId,o.orderId,o.publicOrderNo].some(x=>String(x||'')===String(ev.orderId)))||(ev.providerOrderId&&String(o.providerOrderId||o.smmpartyOrderId||'')===String(ev.providerOrderId))))||{},profile=profileByUser.get(user.toLowerCase())||{};const rawChargeIQD=order.totalIQD??order.total??(Number(order.chargeUsd||0)*FIXED_RATE);const chargeIQD=Number(rawChargeIQD||0);return {...ev,username:user,email:String(ev.email||profile.email||order.email||''),name:String(profile.fullName||profile.name||order.userName||user),publicOrderNo:String(order.publicOrderNo||order.publicOrderNumber||''),siteOrderId:String(order.id||order.siteOrderId||ev.orderId||''),providerOrderId:String(ev.providerOrderId||order.providerOrderId||order.smmpartyOrderId||''),serviceName:String(ev.serviceName||order.serviceName||order.service_name||order.name||'خدمة'),serviceId:String(ev.serviceId||order.serviceId||order.service_id||order.sadaServiceId||order.sada_service_id||''),orderStatus:String(order.status||order.orderStatus||order.order_status||'غير معروف'),refundState:String(order.refundState||ev.refundState||'credited'),refundReason:String(ev.reason||''),link:String(order.link||''),quantity:Number(ev.quantity??order.quantity??order.qty??0),originalChargeIQD:chargeIQD,originalChargeUSD:Number((chargeIQD/FIXED_RATE).toFixed(6)),amountIQD:Math.max(0,Number(ev.amountIQD||0)),amountUSD:Number((Number(ev.amountIQD||0)/FIXED_RATE).toFixed(6))}}).sort((a,b)=>(Date.parse(b.createdAt||0)||0)-(Date.parse(a.createdAt||0)||0));
     const resetState=await getStatsResetState();
     const statsRows=enriched.filter(row=>statsRowAfterReset(row,resetState.resetAt));
     const stats={count:statsRows.length,totalRefundIQD:statsRows.reduce((n,r)=>n+Math.max(0,Number(r.amountIQD||0)),0),totalRefundUSD:0,users:new Set(statsRows.map(r=>String(r.user||'').toLowerCase()).filter(Boolean)).size,resetAt:resetState.resetAt||null};stats.totalRefundUSD=Number((stats.totalRefundIQD/FIXED_RATE).toFixed(6));
@@ -11747,7 +11808,7 @@ async function routeAPI(req,res,urlObj){
       const map=user.sadaRefunds&&typeof user.sadaRefunds==='object'?user.sadaRefunds:{};const rows=[];for(const [refundKey,entry] of Object.entries(map)){if(!entry||typeof entry!=='object')continue;const events=Array.isArray(entry.events)&&entry.events.length?entry.events:[{...entry,id:entry.id||refundKey,orderId:entry.orderId,amountIQD:entry.totalIQD||entry.amountIQD,amountUSD:entry.amountUSD,status:entry.status,createdAt:entry.updatedAt||entry.createdAt}];for(const ev of events)rows.push({...ev,user:username});}
       const global=readJSON('refunds.json',[]);for(const r of global.filter(x=>String(x.user||'').toLowerCase()===username.toLowerCase())){if(!rows.some(y=>y.id&&y.id===r.id))rows.push(r)}
       let orderRows=readJSON('orders.json',[]).filter(o=>o&&typeof o==='object'&&!o.event);try{const remote=await firebaseGetJson('orders',8000);for(const [key,o] of collectionEntries(remote)){if(!o||typeof o!=='object'||o.event)continue;const idx=orderRows.findIndex(x=>String(x.user||x.username||'').toLowerCase()===String(o.user||o.username||'').toLowerCase()&&String(x.id||x.siteOrderId||'')===String(o.id||o.siteOrderId||''));if(idx>=0)orderRows[idx]={...orderRows[idx],...o};else orderRows.push({...o,_firebaseKey:key});}}catch(_){}
-      const profileEmail=String(firebaseRecordEmail(user)||'');for(let i=0;i<rows.length;i++){const r=rows[i],o=orderRows.find(x=>String(x.user||x.username||'').toLowerCase()===username.toLowerCase()&&((r.orderId&&[x.id,x.siteOrderId,x.publicOrderNo,x.orderId].some(v=>String(v||'')===String(r.orderId)))||(r.providerOrderId&&String(x.providerOrderId||x.smmpartyOrderId||'')===String(r.providerOrderId))))||{};const rawCharged=o.totalIQD??o.total??(Number(o.chargeUsd||0)*FIXED_RATE);const charged=Number(rawCharged||0);rows[i]={...r,email:profileEmail,publicOrderNo:String(o.publicOrderNo||(/^[0-9]+$/.test(String(r.orderId||''))?r.orderId:'')||''),siteOrderId:String(o.id||o.siteOrderId||r.orderId||''),providerOrderId:String(r.providerOrderId||o.providerOrderId||o.smmpartyOrderId||''),serviceName:String(r.serviceName||o.serviceName||o.service_name||o.name||'خدمة'),serviceId:String(r.serviceId||o.serviceId||o.service_id||o.sadaServiceId||o.sada_service_id||''),orderStatus:String(o.status||o.orderStatus||o.order_status||'غير معروف'),refundState:String(r.refundState||(normalizeProviderStatus(r.status)==='partial'?'partial_credited':'credited')),link:String(o.link||''),quantity:Number(r.quantity??o.quantity??o.qty??0),originalChargeIQD:charged,originalChargeUSD:Number((charged/FIXED_RATE).toFixed(6)),amountIQD:Math.max(0,Number(r.amountIQD||0)),amountUSD:Number((Number(r.amountIQD||0)/FIXED_RATE).toFixed(6))};}
+      const profileEmail=String(firebaseRecordEmail(user)||'');for(let i=0;i<rows.length;i++){const r=rows[i],o=orderRows.find(x=>String(x.user||x.username||'').toLowerCase()===username.toLowerCase()&&((r.orderId&&[x.id,x.siteOrderId,x.publicOrderNo,x.orderId].some(v=>String(v||'')===String(r.orderId)))||(r.providerOrderId&&String(x.providerOrderId||x.smmpartyOrderId||'')===String(r.providerOrderId))))||{};const rawCharged=o.totalIQD??o.total??(Number(o.chargeUsd||0)*FIXED_RATE);const charged=Number(rawCharged||0);rows[i]={...r,email:profileEmail,publicOrderNo:String(o.publicOrderNo||o.publicOrderNumber||''),siteOrderId:String(o.id||o.siteOrderId||r.orderId||''),providerOrderId:String(r.providerOrderId||o.providerOrderId||o.smmpartyOrderId||''),serviceName:String(r.serviceName||o.serviceName||o.service_name||o.name||'خدمة'),serviceId:String(r.serviceId||o.serviceId||o.service_id||o.sadaServiceId||o.sada_service_id||''),orderStatus:String(o.status||o.orderStatus||o.order_status||'غير معروف'),refundState:String(r.refundState||(normalizeProviderStatus(r.status)==='partial'?'partial_credited':'credited')),link:String(o.link||''),quantity:Number(r.quantity??o.quantity??o.qty??0),originalChargeIQD:charged,originalChargeUSD:Number((charged/FIXED_RATE).toFixed(6)),amountIQD:Math.max(0,Number(r.amountIQD||0)),amountUSD:Number((Number(r.amountIQD||0)/FIXED_RATE).toFixed(6))};}
       rows.sort((a,b)=>(Date.parse(b.createdAt||'')||0)-(Date.parse(a.createdAt||'')||0));const total=rows.reduce((sum,r)=>sum+Math.max(0,Number(r.amountIQD||0)),0);const balanceIQD=Number(user.balance||0);
       return json(res,200,{ok:true,user:username,email:profileEmail,balanceIQD,balanceUSD:Number((balanceIQD/FIXED_RATE).toFixed(6)),totalRefundIQD:total,totalRefundUSD:Number((total/FIXED_RATE).toFixed(6)),refunds:rows.slice(0,500)});
     }catch(e){return json(res,502,{ok:false,error:'تعذر قراءة سجل الاسترداد من قاعدة البيانات: '+String(e.message||e).slice(0,150)});}
@@ -12263,8 +12324,13 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/user/orders' && req.method==='GET'){
     const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
     const username=String(s.username||'');
-    let snapshot=cachedOrdersForUser(username);
     let warning='',syncPending=false;
+    let snapshot=cachedOrdersForUser(username);
+    try{
+      const needsScan=snapshot.orders.some(row=>!validPublicOrderNo(row?.publicOrderNo||row?.publicOrderNumber));
+      await ensurePublicOrderCounter({forceScan:needsScan});
+      if(needsScan)snapshot=cachedOrdersForUser(username);
+    }catch(sequenceError){warning='تعذر تحديث أرقام الطلبات حالياً؛ نحتفظ بالسجلات كما هي ونحاول مجدداً. '+String(sequenceError.message||sequenceError).slice(0,100);}
     const syncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase())||{lastAt:0,lastError:''};
     const shouldSync=!LOCAL_DATABASE_PRIMARY&&(!syncState.lastAt||Date.now()-syncState.lastAt>=USER_ORDER_REMOTE_SYNC_TTL_MS);
     let syncPromise=null;
@@ -12562,8 +12628,8 @@ async function routeAPI(req,res,urlObj){
         await markReservation('complete');
         if(isAdminFreeService&&!isAdminSession){try{await finalizeProviderOrderAccounting(username,localId,0,createdAt)}catch(accountingError){console.warn('admin-funded free order accounting:',String(accountingError.message||accountingError).slice(0,100));}}
         if(freeUsageClaim)await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'accepted',walletUserPath);
-        let publicOrderNo='';try{publicOrderNo=await nextPublicOrderNumber(siteOrderId)}catch(counterError){console.warn('[ORDER_PUBLIC_NUMBER_PENDING]',String(counterError.message||counterError).slice(0,120));}
-        if(!publicOrderNo)publicOrderNo=String(siteOrderId);
+        let publicOrderNo='';try{publicOrderNo=await nextPublicOrderNumber()}catch(counterError){console.warn('[ORDER_PUBLIC_NUMBER_PENDING]',String(counterError.message||counterError).slice(0,120));}
+        if(!publicOrderNo)console.warn('[ORDER_PUBLIC_NUMBER_PENDING] The accepted order is saved with its internal key; the public site number will be assigned by the order-sequence reconciliation.');
         const providerTrackingToken=providerAcceptedTrackingToken;
         const platformFields=canonicalServicePlatform(svc);
         const nonPlatformImage=value=>{const x=String(value||'').trim();return x&&!/\/platform-icons\//i.test(x)&&!/^(?:instagram|tiktok|facebook|youtube|telegram|twitter|snapchat|whatsapp|linkedin|other)\.svg$/i.test(x)&&x!==platformFields.image?x:''};
@@ -12582,7 +12648,7 @@ async function routeAPI(req,res,urlObj){
           appendJsonLedger('provider_failures.json',{stage:'firebase_order_persist_after_provider_accept',uncertain:true,providerAccepted:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId,error:String(saveError.message||saveError).slice(0,180),createdAt:nowISO()});
           // The accepted provider attempt is already stored under the stable localId. Return
           // that same accepted order so the customer sees the receipt instead of a false 502.
-          const fallback={...providerAcceptedSnapshot,...ord,publicOrderNo:publicOrderNo||siteOrderId,status:'pending',providerStatusConfirmed:false,statusSyncState:'retry_pending'};
+          const fallback={...providerAcceptedSnapshot,...ord,publicOrderNo:publicOrderNo||'',publicOrderNumber:publicOrderNo||'',status:'pending',providerStatusConfirmed:false,statusSyncState:'retry_pending'};
           try{persistOrdersInCache([fallback],'accepted-order-persistence-fallback',{updateExistingLedger:true});}catch(_){}
           return {ok:true,order:fallback,providerTrackingToken,persistenceWarning:true,initialStatusChecked:false,initialStatusError:'تعذر تحديث تفاصيل الفاتورة الكاملة، لكن رقم قبول المزود محفوظ في قاعدة البيانات.'};
         }
@@ -12602,7 +12668,7 @@ async function routeAPI(req,res,urlObj){
           if(freeUsageClaim)try{await finalizeAdminFreeServiceUsage(username,String(svc.adminFreeServiceKey||svc.fbKey||siteServiceId),localId,'accepted',walletUserPath)}catch(freeError){console.error('[ACCEPTED_ORDER_FREE_USAGE_SETTLEMENT_PENDING]',String(freeError.message||freeError).slice(0,140));}
           let latestAccepted={};try{const latest=await firebaseGetJson('orders/'+firebaseSafeKey(localId),5000);if(latest&&String(latest.providerOrderId||latest.smmpartyOrderId||'')===providerAcceptedOrderId)latestAccepted=latest;}catch(_){}
           const preserveConfirmed=latestAccepted.providerStatusConfirmed===true;
-          const fallback={...providerAcceptedSnapshot,...latestAccepted,id:String(latestAccepted.id||providerAcceptedSnapshot.id||localId),localId:String(latestAccepted.localId||localId),providerOrderId:providerAcceptedOrderId,smmpartyOrderId:providerAcceptedOrderId,publicOrderNo:String(latestAccepted.publicOrderNo||providerAcceptedSnapshot.publicOrderNo||localId),status:preserveConfirmed?String(latestAccepted.status||'pending'):String(latestAccepted.status||'pending'),providerStatusConfirmed:preserveConfirmed,providerStatus:String(latestAccepted.providerStatus||''),statusSyncState:preserveConfirmed?String(latestAccepted.statusSyncState||'confirmed'):'retry_pending',balanceBeforeIQD:latestAccepted.balanceBeforeIQD??providerAcceptedSnapshot.balanceBeforeIQD??null,balanceAfterIQD:latestAccepted.balanceAfterIQD??providerAcceptedSnapshot.balanceAfterIQD??null,postAcceptanceWarning:String(e.message||e).slice(0,180),reservationSettlementPending:!reservationSettled,receiptReady:true,updatedAt:nowISO()};
+          const fallback={...providerAcceptedSnapshot,...latestAccepted,id:String(latestAccepted.id||providerAcceptedSnapshot.id||localId),localId:String(latestAccepted.localId||localId),providerOrderId:providerAcceptedOrderId,smmpartyOrderId:providerAcceptedOrderId,publicOrderNo:validPublicOrderNo(latestAccepted.publicOrderNo||latestAccepted.publicOrderNumber||providerAcceptedSnapshot.publicOrderNo||providerAcceptedSnapshot.publicOrderNumber)||'',publicOrderNumber:validPublicOrderNo(latestAccepted.publicOrderNo||latestAccepted.publicOrderNumber||providerAcceptedSnapshot.publicOrderNo||providerAcceptedSnapshot.publicOrderNumber)||'',status:preserveConfirmed?String(latestAccepted.status||'pending'):String(latestAccepted.status||'pending'),providerStatusConfirmed:preserveConfirmed,providerStatus:String(latestAccepted.providerStatus||''),statusSyncState:preserveConfirmed?String(latestAccepted.statusSyncState||'confirmed'):'retry_pending',balanceBeforeIQD:latestAccepted.balanceBeforeIQD??providerAcceptedSnapshot.balanceBeforeIQD??null,balanceAfterIQD:latestAccepted.balanceAfterIQD??providerAcceptedSnapshot.balanceAfterIQD??null,postAcceptanceWarning:String(e.message||e).slice(0,180),reservationSettlementPending:!reservationSettled,receiptReady:true,updatedAt:nowISO()};
           try{await persistOrderToSQLite(fallback);}catch(persistError){try{persistOrdersInCache([fallback],'accepted-order-recovery',{updateExistingLedger:true});}catch(_){}appendJsonLedger('provider_failures.json',{stage:'post_acceptance_recovery',uncertain:false,providerAccepted:true,user:username,providerId,siteServiceId,providerServiceId,localId,providerOrderId:providerAcceptedOrderId,error:String(persistError.message||persistError).slice(0,160),createdAt:nowISO()});}
           return {ok:true,order:fallback,providerTrackingToken:providerAcceptedTrackingToken,persistenceWarning:true,initialStatusChecked:false,initialStatusError:String(e.message||e).slice(0,180)};
         }
@@ -12639,7 +12705,7 @@ async function routeAPI(req,res,urlObj){
     if(result?.duplicateAttempt)return json(res,409,{ok:false,error:'توجد محاولة سابقة بهذا الرقم؛ أوقفنا الإرسال المكرر.',stage:'idempotency_attempt_pending',uncertain:true,state:result.state,traceId:localId,requestId:localId});
     if(result?.duplicateReservation)return json(res,409,{ok:false,error:'يوجد حجز سابق لهذا الطلب قيد التحقق؛ لم نرسل طلباً مكرراً.',uncertain:true,state:result.state,traceId:localId,requestId:localId});
     if(result?.error){const traceId=String(localId||'').slice(0,100);return json(res,502,{ok:false,error:result.refundPending?'لم يتم تأكيد الاسترداد بعد. تم تسجيل الحالة للمراجعة؛ لا تعِد الطلب.':result.uncertain?'تعذر تأكيد نتيجة الطلب لدى المزود. لا تعِد الإرسال قبل مراجعة «طلباتي» أو التواصل مع الدعم.':result.authFailure?'تعذر الاتصال بمصدر الخدمة. لم يتم تأكيد إرسال الطلب.':'تعذر تنفيذ الطلب حالياً. لم يتم تأكيد إرساله؛ راجع «طلباتي» قبل المحاولة مجدداً.',stage:result.stage||'provider_add',uncertain:!!result.uncertain,refundPending:!!result.refundPending,refundCredited:!!result.refundCredited,authFailure:!!result.authFailure,siteServiceId,traceId,requestId:traceId,providerHttpStatus:Number(result.providerHttpStatus||0)||null,providerErrorCode:String(result.providerErrorCode||'').slice(0,60),providerDiagnostic:String(result.providerDiagnostic||'').slice(0,180)});}
-    if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=String(result.order.publicOrderNo||result.order.publicOrderNumber||siteId).trim();const visibleNo=/^\d{4,9}$/.test(publicNo)?publicNo:publicNo||'قيد الترقيم';const visibleStatus=String(result.order.status||'pending');try{createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:'تم استلام طلبك #'+visibleNo,message:'رقم طلبك في صدى العراق: #'+visibleNo+' · رقم طلب المزود: '+String(result.order.providerOrderId||'غير متوفر')+' · تُحدّث الحالة من المزود حصراً.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),providerName:String(result.order.providerName||''),publicOrderNo:visibleNo,siteOrderId:siteId,providerOrderId:String(result.order.providerOrderId||'')}});}catch(notificationError){console.warn('[ORDER_ACCEPTED_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,140));}notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,siteOrderId:siteId,publicOrderNo:String(result.order.publicOrderNo||siteId),siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:Number.isFinite(Number(result.order.balanceBeforeIQD))?Number(result.order.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(result.order.balanceAfterIQD))?Number(result.order.balanceAfterIQD):null,discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),persistenceWarning:result.persistenceWarning===true,warning:result.persistenceWarning?'وصل الطلب إلى المزود وتم حفظ رقم قبوله؛ بعض التفاصيل ستُستكمل بالمزامنة. لا تعِد الطلب.':'',lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt||result.order.acceptedAt||nowISO()});}
+    if(result?.ok){const siteId=String(result.order.id||localId||'');const publicNo=validPublicOrderNo(result.order.publicOrderNo||result.order.publicOrderNumber);const visibleNo=publicNo?'#'+publicNo:'قيد تخصيص الرقم';const visibleStatus=String(result.order.status||'pending');try{createUserNotification(username,{type:'order_created',orderId:siteId,status:visibleStatus,title:publicNo?'تم استلام طلبك '+visibleNo:'تم استلام طلبك',message:publicNo?'رقم طلبك في صدى العراق: '+visibleNo+' · يمكنك متابعة حالة الطلب من صفحة طلباتي.':'تم استلام طلبك بنجاح، ويجري تثبيت رقم الموقع. يمكنك متابعة الطلب من صفحة طلباتي.',meta:{serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||0),publicOrderNo:publicNo,siteOrderId:siteId}});}catch(notificationError){console.warn('[ORDER_ACCEPTED_NOTIFICATION_PENDING]',String(notificationError.message||notificationError).slice(0,140));}notifyTelegramNewOrder(result.order,{source:'backend'}).catch(()=>{});return json(res,200,{ok:true,siteOrderId:siteId,publicOrderNo:publicNo,siteServiceId:String(result.order.siteServiceId||siteServiceId),serviceId:String(result.order.siteServiceId||siteServiceId),providerOrderId:String(result.order.providerOrderId),chargeUsd,totalIQD:Number(result.order.totalIQD??result.order.total??chargeIqd),serviceName:String(result.order.serviceName||'خدمة'),quantity:Number(result.order.quantity||quantity),balanceBeforeIQD:Number.isFinite(Number(result.order.balanceBeforeIQD))?Number(result.order.balanceBeforeIQD):null,balanceAfterIQD:Number.isFinite(Number(result.order.balanceAfterIQD))?Number(result.order.balanceAfterIQD):null,discountPct:userDiscount,status:visibleStatus,providerStatus:String(result.order.providerStatus||''),providerStatusConfirmed:result.order.providerStatusConfirmed===true,statusSyncState:String(result.order.statusSyncState||'retry_pending'),initialStatusChecked:result.initialStatusChecked===true,initialStatusError:String(result.initialStatusError||''),persistenceWarning:result.persistenceWarning===true,warning:result.persistenceWarning?'وصل الطلب إلى المزود وتم حفظ رقم قبوله؛ بعض التفاصيل ستُستكمل بالمزامنة. لا تعِد الطلب.':'',lastCheckedAt:result.order.lastCheckedAt||null,remains:result.order.remains??null,createdAt:result.order.createdAt||result.order.acceptedAt||nowISO()});}
     return json(res,500,{ok:false,error:'تعذر إنشاء الطلب'});
   }
 
@@ -12848,12 +12914,16 @@ async function routeAPI(req,res,urlObj){
     patch.users=Object.keys(remoteUsers).length?remoteUsers:null;
     for(const node of remoteDeletes)patch[node]=null;
     // Preserve all site/payment/provider settings while resetting only the order sequence and catalog state.
-    patch['settings/orderCounter']=2999;
+    patch['settings/orderCounter']=2999; // Internal record IDs remain separate from public order numbers.
+    patch[PUBLIC_ORDER_COUNTER_PATH]=0;
+    patch[PUBLIC_ORDER_COUNTER_META_PATH]={version:'R27.2',initialized:true,total:0,resetAt:now,updatedAt:now};
     patch['settings/catalogOrder']={categories:[],services:{}};
     patch['config/orderAuditState']=null;
     patch['settings/svcsVersion']=version;
     try{
       await persistSQLiteCatalogPatch(patch,{verify:true,atomic:true,timeoutMs:60000});
+      PUBLIC_ORDER_COUNTER_CACHE={at:0,value:0,initialized:false};
+      PUBLIC_ORDER_COUNTER_INIT_PROMISE=null;
     }catch(e){
       return json(res,503,{ok:false,persisted:false,error:'رفض SQLite أو لم يؤكد التنظيف؛ لم تُصفّر ملفات الاستضافة. '+String(e.message||e).slice(0,180)});
     }
@@ -12877,7 +12947,7 @@ async function routeAPI(req,res,urlObj){
     }catch(e){
       return json(res,503,{ok:false,persisted:true,hostCacheCleared:false,error:'تم تنظيف SQLite والتحقق منه، لكن تعذر تنظيف بعض ملفات الاستضافة: '+String(e.message||e).slice(0,150)});
     }
-    return json(res,200,{ok:true,verified:true,persisted:true,hostCacheCleared:true,preservedAdminAccounts:Object.keys(remoteUsers).length,deletedNodes:remoteDeletes,remainingOrders:0,remainingPayments:0,remainingServices:0,remainingSections:0,nextOrderNumber:3000,settingsPreserved:true,message:'تم تنظيف بيانات المستخدمين والطلبات والشحنات والمحادثات والإشعارات والكتالوج وسجلاتها. حُفظ حساب الإدارة وإعدادات الموقع والمزودين وطرق الدفع؛ الرقم التالي للطلب 3000.'});
+    return json(res,200,{ok:true,verified:true,persisted:true,hostCacheCleared:true,preservedAdminAccounts:Object.keys(remoteUsers).length,deletedNodes:remoteDeletes,remainingOrders:0,remainingPayments:0,remainingServices:0,remainingSections:0,nextOrderNumber:1,nextPublicOrderNumber:1,settingsPreserved:true,message:'تم تنظيف بيانات المستخدمين والطلبات والشحنات والمحادثات والإشعارات والكتالوج وسجلاتها. حُفظ حساب الإدارة وإعدادات الموقع والمزودين وطرق الدفع؛ رقم الطلب الظاهر التالي 1.'});
   }
 
   if(p==='/api/admin/reset' && req.method==='POST'){

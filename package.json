@@ -16,7 +16,7 @@
   "engines": {
     "node": "22.23.0"
   },
-  "buildId": "SADA-4.0-R27.1-ORIGINAL-ANIMATED-SIDEBAR-CURRENCY-NO-FLAGS-20261206",
+  "buildId": "SADA-4.0-R27.2-ORDER-RECEIPT-STATUS-SEQUENCE-STATIC-OFFER-LOGO-CLEAN-SERVICE-NAMES-20261206",
   "dependencies": {
     "google-auth-library": "^11.3.4"
   },
