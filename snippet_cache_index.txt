@@ -1,0 +1,546 @@
+    const id = getOrderIdentity(row);
+    if (!owner || !id) continue;
+    let rows = owners.get(owner);
+    if (!rows) { rows = new Map(); owners.set(owner, rows); }
+    const prior = rows.get(id) || {};
+    rows.set(id, { ...prior, ...row });
+  }
+  return owners;
+}
+function localOrderRowsForUser(username) {
+  const owner = String(username || '').trim().toLowerCase();
+  if (!owner) return [];
+  const signature = orderLedgerFileSignature();
+  if (!(ORDER_LEDGER_OWNER_INDEX instanceof Map) || signature !== ORDER_LEDGER_INDEX_SIGNATURE) {
+    ORDER_LEDGER_OWNER_INDEX = buildOrderLedgerOwnerIndex(readJSON('orders.json', []));
+    ORDER_LEDGER_INDEX_SIGNATURE = signature;
+  }
+  const rows = ORDER_LEDGER_OWNER_INDEX.get(owner);
+  return rows ? [...rows.values()] : [];
+}
+const ORDER_USER_SNAPSHOT_READ_CACHE = new Map();
+function readCachedOrderSnapshot(username) {
+  const owner = String(username || '').trim(), key = owner.toLowerCase();
+  const cached = ORDER_USER_SNAPSHOT_READ_CACHE.get(key);
+  if (cached && Date.now() - cached.at < 2500) return cached.snapshot;
+  const snapshot = ORDER_CACHE.readUserSnapshot(owner);
+  ORDER_USER_SNAPSHOT_READ_CACHE.set(key, { at: Date.now(), snapshot });
+  return snapshot;
+}
+function invalidateOrderSnapshotReadCache(rows) {
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const owner = getOrderOwner(row).trim().toLowerCase();
+    if (owner) ORDER_USER_SNAPSHOT_READ_CACHE.delete(owner);
+  }
+}
+function readJSON(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(path.join(DATA,file), 'utf8')); }
+  catch (_) { return fallback; }
+}
+function writeJSON(file, value) {
+  ensureData();
+  const target = path.join(DATA,file);
+  const tmp = target + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(value,null,2), 'utf8');
+  fs.renameSync(tmp, target);
+  if (String(file) === 'orders.json') {
+    // The order page polls frequently. Keep a per-owner in-memory index in sync with
+    // the durable legacy ledger so each request does not re-read/parse all users' orders.
+    ORDER_LEDGER_OWNER_INDEX = buildOrderLedgerOwnerIndex(value);
+    ORDER_LEDGER_INDEX_SIGNATURE = orderLedgerFileSignature();
+  }
+  if(SITE_SERVICE_ID_FILES.has(String(file)))SITE_SERVICE_IDS_DIRTY=true;
+}
+// Use only for updates that cannot add/remove service rows or change their ID fields (prices/status telemetry).
+// Unlike writeJSON, this preserves the current service-ID allocation dirty flag.
+function writeCatalogNonStructuralJSON(file, value) {
+  if(!SITE_SERVICE_ID_FILES.has(String(file)))throw new Error('writeCatalogNonStructuralJSON only supports service-ID catalog files');
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const map={'services.json':'services','free_services.json':'adminFreeServices','manual_services.json':'manualServices'};
+    const rootPath=map[String(file)];if(!rootPath)throw new Error('Unknown SQLite catalog root: '+String(file));
+    LOCAL_DB.set(rootPath,value);
+    return value;
+  }
+  ensureData();
+  const target=path.join(DATA,file),tmp=target+'.tmp';
+  fs.writeFileSync(tmp,JSON.stringify(value,null,2),'utf8');
+  fs.renameSync(tmp,target);
+  return value;
+}
+
+// SQLite-primary deployments retain their established catalog flow. In local-primary mode,
+// service/catalog roots are durable SQLite nodes; legacy JSON names are one-time migration adapters.
+const LOCAL_CATALOG_BUCKETS = Object.freeze({services:'services.json',categoryMeta:'category_meta.json',providerServices:'provider_services.json'});
+const CATALOG_FORBIDDEN_KEYS = new Set(['__proto__','prototype','constructor']);
+let CATALOG_SEED_IN_FLIGHT = null, CATALOG_SEED_LAST_AT = 0;
+let CATALOG_FIREBASE_READY = false, CATALOG_FIREBASE_READY_IN_FLIGHT = null;
+let CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false, CATALOG_EMPTY_RETRY_AFTER=0, CATALOG_EMPTY_RETRY_ATTEMPT=0;
+const CATALOG_EMPTY_RETRY_BACKOFF_MS=[2000,3500,7000,15000,30000];
+// Serialize related section/service writes so concurrent admin actions cannot replace
+// a newer catalogue snapshot with an older services/categoryMeta/catalogOrder root.
+let CATALOG_MUTATION_QUEUE=Promise.resolve();
+function withCatalogMutationLock(fn){
+  const run=CATALOG_MUTATION_QUEUE.catch(()=>undefined).then(fn);
+  CATALOG_MUTATION_QUEUE=run.then(()=>undefined,()=>undefined);
+  return run;
+}
+// One compact catalog snapshot replaces several parallel full-catalog reads on mobile.
+const CATALOG_SNAPSHOT_CACHE = new Map();
+const CATALOG_SNAPSHOT_IN_FLIGHT = new Map();
+let CATALOG_SNAPSHOT_EPOCH = 0;
+function invalidateCatalogSnapshotCache(){
+  CATALOG_SNAPSHOT_EPOCH++;
+  CATALOG_SNAPSHOT_CACHE.clear();
+  CATALOG_SNAPSHOT_IN_FLIGHT.clear();
+}
+function catalogPathSpec(rawPath){
+  const parts=String(rawPath||'').split('/').filter(Boolean).map(x=>String(x));
+  if(!parts.length) return null;
+  if(CATALOG_FORBIDDEN_KEYS.has(parts[0])||parts.some(x=>CATALOG_FORBIDDEN_KEYS.has(x))) return null;
+  if(Object.prototype.hasOwnProperty.call(LOCAL_CATALOG_BUCKETS,parts[0])) return {file:LOCAL_CATALOG_BUCKETS[parts[0]],parts:parts.slice(1),bucket:parts[0]};
+  if(parts[0]==='settings'&&['catalogOrder','svcsVersion'].includes(parts[1])) return {file:'catalog_settings.json',parts:parts.slice(1),bucket:'settings'};
+  return null;
+}
+function catalogReadPath(rawPath,readOnly=false){
+  const spec=catalogPathSpec(rawPath);if(!spec)return {ok:false,error:'مسار الكتالوج غير مسموح'};
+  const root=readOnly?readCatalogRootReadOnly(spec.file,{}):readJSON(spec.file,{});let value=root;
+  for(const part of spec.parts){if(!value||typeof value!=='object'||!Object.prototype.hasOwnProperty.call(value,part)){value=null;break;}value=value[part];}
+  return {ok:true,value:value===undefined?null:value};
+}
+function decodeCatalogDisplayLabel(value,fallback=''){
+  const stripKey=input=>{let text=String(input??'').replace(/[\u200B-\u200F\uFEFF]/g,'').trim();for(let n=0;n<3;n++){const next=text.replace(/^_*sada_global_category__(?:%3a|%253a|:|__|--|[-_])*/i,'');if(next===text)break;text=next;}return text;};
+  const decode=raw=>{let out=stripKey(raw);for(let i=0;i<7&&/%[0-9a-f]{2}/i.test(out);i++){const before=out;try{out=decodeURIComponent(out)}catch(_){let changed=false;out=out.replace(/(?:%[0-9a-f]{2})+/gi,part=>{try{const decoded=decodeURIComponent(part);if(decoded!==part)changed=true;return decoded}catch(__){return part}});if(!changed)break;}out=stripKey(out);if(out===before)break;}return stripKey(out).replace(/\s+/g,' ').trim();};
+  let out=decode(value);if(!out||out.includes('\uFFFD')||/^_*sada_global_category__/i.test(String(value??''))){const alt=decode(fallback);if(alt&&!alt.includes('\uFFFD')&&!/^_*sada_global_category__/i.test(alt))out=alt;}
+  return out.replace(/\uFFFD/g,'').replace(/\s+/g,' ').trim();
+}
+function catalogDisplayServiceRow(row){
+  if(!row||typeof row!=='object'||Array.isArray(row))return row;
+  const groups=catalogRowGroups(row);
+  const name=row.name===undefined||row.name===null?row.name:decodeCatalogDisplayLabel(row.name);
+  return {...row,...(name!==undefined?{name}:{}),groups,categories:groups,category:groups[0]||decodeCatalogDisplayLabel(row.category||'')};
+}
+// Strict customer-facing projection. Supplier identifiers, rates, margin and raw payloads
+// stay on the server; the customer submits only the stable Sada Iraq service ID.
+function publicCatalogServiceRow(row,key=''){
+  if(!row||typeof row!=='object'||Array.isArray(row))return null;
+  const safeFields=[
+    'name','description','descriptionOverride','desc','details','categoryDescription','groups','categories','category','section','sectionName',
+    'app','apps','platform','platforms','serviceApp','servicePlatform','platformScope','platformsExplicit','explicitPlatformMembership',
+    'globalCatalogSection','isGlobalCatalogSection','isSadaOffers','source','type','quality','speed','min','max','refill','cancel',
+    'sellingUsd','rateUsd','rate','price','priceIQD','orderPriceUsd','fixedPriceUsd','manualPriceMode','billingUnit',
+    'image','serviceImage','imageUrl','icon','platformIcon','categoryImage','sectionImage','groupImage','customImage','customCategoryImage',
+    'enabled','active','hidden','isHidden','deleted','providerAvailable','availabilityStatus','adminFreeService','free','adminManualService','manualService','serviceKind',
+    'freeDescription','perAccountLimit','limitHours','freeLimit','freeLimitHours','dailyLimit','dailyLimitHours','averageTime','visibility','scope','showInAll'
+  ];
+  const out={};for(const field of safeFields)if(Object.prototype.hasOwnProperty.call(row,field))out[field]=row[field];
+  const siteId=String(row.siteServiceId||row.internalServiceId||row.sadaServiceId||row.catalogId||row.id||key||'').trim();
+  if(siteId){out.siteServiceId=siteId;out.internalServiceId=siteId;out.id=siteId;out.serviceId=siteId;}
+  out.fbKey=String(row.fbKey||key||'');
+  const groups=catalogRowGroups(row);out.groups=groups;out.categories=groups;out.category=groups[0]||decodeCatalogDisplayLabel(row.category||'');
+  if(out.name!==undefined)out.name=decodeCatalogDisplayLabel(out.name);
+  // These keys are deliberately never projected: providerId/providerServiceId/providerRateUsd,
+  // basePrice/markupPct/providerRaw/providerName/smmpartyId and arbitrary supplier metadata.
+  return out;
+}
+function publicCategoryMetaRow(meta,key=''){
+  if(!meta||typeof meta!=='object'||Array.isArray(meta))return null;
+  const allowed=['name','image','imagePlatform','icon','platform','platforms','platformScope','platformsExplicit','explicitPlatformMembership','globalCatalogSection','isGlobalCatalogSection','description','desc','pinned','pin','order','sortOrder','enabled','createdAt','updatedAt'];
+  const out={};for(const field of allowed)if(Object.prototype.hasOwnProperty.call(meta,field))out[field]=meta[field];
+  out.name=decodeCatalogDisplayLabel(meta.name||key,key);return out;
+}
+function publicUserOrderRow(order){
+  if(!order||typeof order!=='object'||Array.isArray(order))return null;const out={...order};
+  const providerBacked=!!(order.providerId||order.provider_id)&&!!(order.providerOrderId||order.smmpartyOrderId||order.provider_order_id);
+  if(providerBacked){out.providerBacked=true;if(order.providerStatusConfirmed!==true){out.status='awaiting_provider';delete out.remains;delete out.remaining;}}
+  const rawPublicNo=String(order.publicOrderNo||order.publicOrderNumber||'').trim();
+  const publicNo=/^[1-9]\d{0,8}$/.test(rawPublicNo)?String(Number(rawPublicNo)):'';
+  out.publicOrderNo=publicNo;out.publicOrderNumber=publicNo;
+  for(const key of ['providerId','provider_id','providerName','providerServiceId','provider_service_id','smmpartyId','sourceProviderId','providerRateUsd','provider_rate_usd','smmRateUsd','smmRate','baseProviderRateUsd','basePrice','markupPct','actualMarkupPct','profitMarginPct','providerCostUsd','providerCostIQD','provider_cost_usd','provider_cost_iqd','grossProfitUsd','grossProfitIQD','providerRaw','providerResponse','providerHttpStatus','providerDiagnostic','providerErrorCode'])delete out[key];
+  delete out.providerTrackingToken;delete out.provider_tracking_token;delete out._firebaseKey;delete out.firebaseKey;return out;
+}
+
+function normalizeCatalogLabel(value){
+  const source=String(value??'');
+  const cache=normalizeCatalogLabel._cache||(normalizeCatalogLabel._cache=new Map());
+  const cached=cache.get(source);
+  if(cached!==undefined){cache.delete(source);cache.set(source,cached);return cached;}
+  // Most catalog labels are already plain Arabic/Latin text. Avoid the multi-pass
+  // URL/key decoder for this common case; keep the full decoder for encoded/dirty labels.
+  const decoded=/%[0-9a-f]{2}/i.test(source)||/[\u200B-\u200F\uFEFF]/.test(source)||/^_*sada_global_category__/i.test(source)
+    ?decodeCatalogDisplayLabel(source):source.trim();
+  const normalized=decoded.replace(/[\u200B-\u200F\uFEFF]/g,'').toLowerCase().normalize('NFKC')
+    .replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه')
+    .replace(/[ًٌٍَُِّْـ]/g,'').replace(/\p{Extended_Pictographic}/gu,'')
+    .replace(/[\s._\-–—]+/gu,'').replace(/[^\p{L}\p{N}]/gu,'');
+  cache.set(source,normalized);
+  if(cache.size>50000)cache.delete(cache.keys().next().value);
+  return normalized;
+}
+function catalogDeletionLedgerKey(name){const key=normalizeCatalogLabel(name);return key?'s_'+crypto.createHash('sha256').update(key,'utf8').digest('hex').slice(0,32):'';}
+function addCatalogSectionTombstone(settings,name,metaKeys=[],deletedServiceKeys=[],platforms=[]){
+  const label=String(name||'').trim(),normalizedName=normalizeCatalogLabel(label);if(!normalizedName)return '';
+  const key=catalogDeletionLedgerKey(label),ledger=catalogObject(settings.catalogDeletedSections),prior=ledger[key]&&typeof ledger[key]==='object'?ledger[key]:{};
+  ledger[key]={...prior,name:label,normalizedName,deletedAt:nowISO(),metaKeys:[...new Set([...(Array.isArray(prior.metaKeys)?prior.metaKeys:[]),...(Array.isArray(metaKeys)?metaKeys:[])].map(String).filter(Boolean))],deletedServiceKeys:[...new Set([...(Array.isArray(prior.deletedServiceKeys)?prior.deletedServiceKeys:[]),...(Array.isArray(deletedServiceKeys)?deletedServiceKeys:[])].map(String).filter(Boolean))],platforms:[...new Set([...(Array.isArray(prior.platforms)?prior.platforms:[]),...(Array.isArray(platforms)?platforms:[])].map(String).filter(Boolean))],source:'verified-catalog-delete'};
+  settings.catalogDeletedSections=ledger;return key;
+}
+function clearCatalogSectionTombstone(settings,name){
+  const normalizedName=normalizeCatalogLabel(name);if(!normalizedName)return 0;const ledger=catalogObject(settings.catalogDeletedSections);let removed=0;
+  for(const [key,row] of Object.entries(ledger))if(normalizeCatalogLabel(row?.normalizedName||row?.name||'')===normalizedName){delete ledger[key];removed++;}
+  settings.catalogDeletedSections=ledger;return removed;
+}
+function dedupeCatalogCategoryMeta(metaValue){
+  const source=catalogObject(metaValue),out={},byName=new Map();
+  for(const [key,raw] of Object.entries(source)){
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))continue;const name=decodeCatalogDisplayLabel(raw.name||key),normalized=normalizeCatalogLabel(name);if(!normalized)continue;
+    const existingKey=byName.get(normalized);
+    if(!existingKey){byName.set(normalized,key);out[key]={...raw,name};continue;}
+    const previous=out[existingKey]||{},platforms=[...(Array.isArray(previous.platforms)?previous.platforms:[]),...(Array.isArray(raw.platforms)?raw.platforms:[]),previous.platform,raw.platform].filter(Boolean);
+    const uniquePlatforms=[...new Set(platforms.map(String))];const serviceKeys=[...new Set([...(Array.isArray(previous.serviceKeys)?previous.serviceKeys:[]),...(Array.isArray(raw.serviceKeys)?raw.serviceKeys:[])].map(String))];
+    out[existingKey]={...raw,...previous,name:previous.name||name,platforms:uniquePlatforms.includes('all')?['all']:uniquePlatforms,platformsExplicit:previous.platformsExplicit===true||raw.platformsExplicit===true||uniquePlatforms.length>0,explicitPlatformMembership:previous.explicitPlatformMembership===true||raw.explicitPlatformMembership===true||uniquePlatforms.length>0,serviceKeys};
+  }
+  return out;
+}
+function normalizeCatalogKey(value){return String(value??'').trim().toLowerCase().replace(/[^a-zA-Z0-9\u0600-\u06ff_-]+/g,'_').slice(0,90)||('cat_'+Date.now());}
+// SQLite Realtime Database rejects object property names containing . $ # [ ] / or control chars.
+// Category display names are user/provider text, so never use them as raw JSON object keys.
+function safeCatalogMapKey(value){
+  const raw=decodeCatalogDisplayLabel(value).trim();if(!raw)return '';
+  return normalizeCatalogKey(raw).replace(/[.#$\/\[\]\u0000-\u001f\u007f]/g,'_').replace(/_+/g,'_').slice(0,90);
+}
+function normalizeCatalogPinnedPositions(value){
+  const source=catalogObject(value),out={};
+  for(const [rawKey,rawPosition] of Object.entries(source)){
+    const key=safeCatalogMapKey(rawKey),position=Number(rawPosition);
+    if(!key||!Number.isInteger(position)||position<1||position>9999)continue;
+    // Names that differ only by SQLite-forbidden punctuation normalize to one display label.
+    if(!Object.prototype.hasOwnProperty.call(out,key))out[key]=position;
+  }
+  return out;
+}
+function firstInvalidSQLiteObjectKey(value,basePath='$'){
+  if(value===null||typeof value!=='object')return '';
+  if(Array.isArray(value)){for(let i=0;i<value.length;i++){const bad=firstInvalidSQLiteObjectKey(value[i],basePath+'['+i+']');if(bad)return bad;}return ''; }
+  for(const [key,child] of Object.entries(value)){
+    if(/[.#$\/\[\]\u0000-\u001f\u007f]/.test(key))return basePath+'.'+key;
+    const bad=firstInvalidSQLiteObjectKey(child,basePath+'.'+key);if(bad)return bad;
+  }
+  return '';
+}
+function catalogRowGroups(row){
+  const out=[],seen=new Set();const add=value=>{const name=decodeCatalogDisplayLabel(value),key=normalizeCatalogLabel(name);if(name&&key&&!seen.has(key)){seen.add(key);out.push(name)}};
+  if(Array.isArray(row?.groups))row.groups.forEach(add);if(Array.isArray(row?.categories))row.categories.forEach(add);add(row?.category);add(row?.section);add(row?.sectionName);return out;
+}
+
+// Canonical aliases used by every category/serviceKeys resolver on the server.
+// Legacy imports and old provider adapters do not always store the SQLite key in
+// fbKey: some only keep providerServiceId, internalId, service_id, etc.  If the
+// API projection, section index and deletion logic use different alias sets, a
+// service can be present in SQLite yet disappear from the customer's category.
+const CATALOG_SERVICE_ID_FIELDS = Object.freeze([
+  'fbKey','firebaseKey','_key','key','serviceKey','siteServiceId','internalServiceId',
+  'internalId','sadaServiceId','serviceCode','id','serviceId','serviceID','catalogId',
+  'providerServiceId','providerServiceID','provider_service_id','smmpartyId','smmparty_id',
+  'sourceServiceId','sourceId','externalId','service_id'
+]);
+function catalogServiceRowAliases(row, firebaseKey=''){
+  const aliases=new Set();
+  const add=value=>{if(value!==undefined&&value!==null){const id=String(value).trim();if(id)aliases.add(id);}};
+  add(firebaseKey);
+  if(row&&typeof row==='object'&&!Array.isArray(row))for(const field of CATALOG_SERVICE_ID_FIELDS)add(row[field]);
+  return [...aliases];
+}
+// Keep the SQLite object key first, then all stable IDs from the service row.
+function catalogServiceIdentitySet(servicesValue){
+  const ids=new Set();
+  for(const [key,row] of Object.entries(catalogObject(servicesValue)))for(const alias of catalogServiceRowAliases(row,key))ids.add(alias);
+  return ids;
+}
+function catalogFrontendPlatformId(value){
+  const scope=catalogPlatformScope(value);
+  const ids={all:'all',sadairaq:'SadaIraq',instagram:'Instagram',tiktok:'Tiktok',youtube:'Youtube',facebook:'Facebook',telegram:'Telegram',twitter:'Twitter',snapchat:'Snapchat',whatsapp:'Whatsapp',linkedin:'Linkedin',other:'Other'};
+  return ids[scope]||'';
+}
+// Project categoryMeta memberships into the customer catalog snapshot. Older admin
+// flows stored section membership in categoryMeta.serviceKeys without mirroring it
+// to service.groups/categories; the admin saw those services while the order page did not.
+function catalogProjectServiceMemberships(servicesValue,metaValue){
+  const services=catalogObject(servicesValue),metaRoot=catalogObject(metaValue);
+  const aliasIndex=new Map();
+  const addAlias=(alias,key)=>{const id=String(alias??'').trim();if(!id)return;const list=aliasIndex.get(id)||[];if(!list.includes(key))list.push(key);aliasIndex.set(id,list);};
+  for(const [key,row] of Object.entries(services)){
+    addAlias(key,key);if(!row||typeof row!=='object')continue;
+    for(const alias of catalogServiceRowAliases(row,key))addAlias(alias,key);
+  }
+  const extraGroups=new Map(),extraPlatforms=new Map();
+  // Index existing service groups once. The old implementation scanned every service
+  // again for every category metadata row (services × categories), which made the first
+  // catalog response take >10 seconds on real backups and caused the mobile picker to
+  // time out and show zero categories. This index keeps the same matching semantics while
+  // reducing the membership pass to O(services + group memberships + matches).
+  const servicesByNormalizedGroup=new Map();
+  for(const [serviceKey,row] of Object.entries(services)){
+    if(!row||typeof row!=='object'||Array.isArray(row))continue;
+    for(const group of catalogRowGroups(row)){
+      const normalizedGroup=normalizeCatalogLabel(group);if(!normalizedGroup)continue;
+      let bucket=servicesByNormalizedGroup.get(normalizedGroup);
+      if(!bucket){bucket=[];servicesByNormalizedGroup.set(normalizedGroup,bucket);}
+      bucket.push([serviceKey,row]);
+    }
+  }
+  const addTo=(map,key,value)=>{if(!map.has(key))map.set(key,[]);const values=map.get(key);if(value&&!values.includes(value))values.push(value);};
+  const addMetaLink=(serviceKey,sectionName,scopes)=>{
+    const matches=aliasIndex.get(String(serviceKey??'').trim())||[];
+    for(const key of matches){
+      const row=services[key]||{};
+      // A moved/exclusively classified free-service row owns its category and platform fields.
+      // Treat older R21.19 moved free rows as exclusive too, even before the new marker existed.
+      const ownsCategoryMembership=row.categoryMembershipsExplicit===true||(row.adminFreeService===true&&(row.platformsExplicit===true||row.explicitPlatformMembership===true));
+      if(!ownsCategoryMembership)addTo(extraGroups,key,sectionName);
+      if(row.platformsExplicit!==true&&row.explicitPlatformMembership!==true){for(const scope of scopes)addTo(extraPlatforms,key,scope);}
+    }
+  };
+  for(const [metaKey,meta] of Object.entries(metaRoot)){
+    if(!meta||typeof meta!=='object'||Array.isArray(meta))continue;
+    const name=decodeCatalogDisplayLabel(meta.name||metaKey);if(!name)continue;
+    const scopes=[];
+    for(const raw of [...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform,meta.platformScope]){
+      const id=catalogFrontendPlatformId(raw);if(id&&id!=='all'&&!scopes.includes(id))scopes.push(id);
+    }
+    for(const serviceKey of (Array.isArray(meta.serviceKeys)?meta.serviceKeys:[]))addMetaLink(serviceKey,name,scopes);
+    // A category's explicit platform scope also applies to services already carrying
+    // that category label, even when their legacy app/platform field is stale.
+    // Look up only matching rows; do not rescan the entire service catalog per category.
+    const normalizedName=normalizeCatalogLabel(name);
+    for(const [serviceKey,row] of servicesByNormalizedGroup.get(normalizedName)||[]){
+      if(row.platformsExplicit!==true&&row.explicitPlatformMembership!==true){
+        for(const scope of scopes)addTo(extraPlatforms,serviceKey,scope);
+      }
+    }
+  }
+  const projected={};
+  for(const [key,row] of Object.entries(services)){
+    if(!row||typeof row!=='object'||Array.isArray(row)){projected[key]=row;continue;}
+    const groups=[...catalogRowGroups(row)];for(const group of extraGroups.get(key)||[])if(!groups.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(group)))groups.push(group);
+    const originalPlatforms=[];
+    for(const raw of [...(Array.isArray(row.apps)?row.apps:[]),...(Array.isArray(row.platforms)?row.platforms:[]),row.app,row.platform,row.serviceApp,row.servicePlatform]){
+      if(raw===undefined||raw===null||String(raw).trim()==='')continue;
+      const id=catalogFrontendPlatformId(raw)||String(raw).trim();if(id&&!originalPlatforms.includes(id))originalPlatforms.push(id);
+    }
+    for(const platform of extraPlatforms.get(key)||[])if(!originalPlatforms.includes(platform))originalPlatforms.push(platform);
+    projected[key]={...row,groups,categories:groups,category:groups[0]||decodeCatalogDisplayLabel(row.category||''),apps:originalPlatforms,platforms:originalPlatforms};
+  }
+  return projected;
+}
+const CATALOG_GLOBAL_SECTION_NAME='عروض صدى العراق';
+const CATALOG_GLOBAL_SECTION_ALIASES=['عروض صدى العراق','خدمات مجانية من صدى العراق'];
+const CATALOG_LEGACY_GLOBAL_SECTION_NAMES=['أقسام عامة - منصة الكل','قسم عام - منصة الكل','أقسام عامة الكل'];
+const CATALOG_PLATFORM_ALIASES={
+  all:['all','الكل','كل المنصات','جميع المنصات'],
+  sadairaq:['sadairaq','sada iraq','صدى العراق','عروض صدى العراق','خدمات مجانية من صدى العراق'],
+  instagram:['instagram','insta','انستغرام','انستجرام','انستقرام','انستا'],
+  tiktok:['tiktok','تيكتوك','تيك توك'],youtube:['youtube','يوتيوب'],facebook:['facebook','فيسبوك','فيس بوك','فيس'],
+  telegram:['telegram','تلجرام','تيليجرام','تليجرام','تلغرام'],twitter:['twitter','تويتر','x','xcom'],
+  snapchat:['snapchat','سناب','سنابشات','سناب شات'],whatsapp:['whatsapp','واتساب','واتس اب'],
+  linkedin:['linkedin','لينكدان','لينكدإن'],other:['other','اخرى','أخرى','عام']
+};
+function isGlobalCatalogSection(row){
+  if(!row||typeof row!=='object')return false;
+  const values=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform','network','site']){const value=row[key];if(Array.isArray(value))values.push(...value);else if(value)values.push(value);}
+  const scopes=values.map(catalogPlatformScope).filter(Boolean);
+  // New explicit membership records are never treated as global merely because
+  // their selected platform is SadaIraq. Only an explicit All membership is global.
+  if(row.platformsExplicit===true||row.explicitPlatformMembership===true)return scopes.includes('all');
+  const labels=[...catalogRowGroups(row),row.name,row.category,row.section,row.sectionName,row.providerCategory].filter(Boolean).map(normalizeCatalogLabel);
+  const explicitGlobalNames=[...CATALOG_GLOBAL_SECTION_ALIASES,...CATALOG_LEGACY_GLOBAL_SECTION_NAMES].map(normalizeCatalogLabel);
+  // SadaIraq/global scope describes the containing catalog; app/platform can still name the target social network.
+  if(labels.some(label=>explicitGlobalNames.includes(label)))return true;
+  if(row.globalCatalogSection===true||row.isGlobalCatalogSection===true||row.isSadaOffers===true||['all','sadairaq'].includes(String(row.platformScope||'').toLowerCase()))return true;
+  if(scopes.includes('all')||scopes.includes('sadairaq'))return true;
+  // A normal social-network service is not global merely because an unrelated field is present.
+  if(scopes.some(scope=>scope!=='other'))return false;
+  return false;
+}
+function catalogPlatformScope(value){
+  const raw=normalizeCatalogLabel(value).normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/[\s._-]+/g,'');
+  for(const [scope,aliases] of Object.entries(CATALOG_PLATFORM_ALIASES))if(aliases.some(alias=>{const k=normalizeCatalogLabel(alias).normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/[\s._-]+/g,'');return raw===k||raw.includes(k)}))return scope;
+  return '';
+}
+function catalogRowHasPlatform(row,scope,metaRoot={},metaNameIndex=null){
+  // The All page is an aggregate view. New records carry explicit, independent
+  // platform memberships; SadaIraq is a real platform, not an alias for All.
+  if(row?.platformsExplicit===true||row?.explicitPlatformMembership===true){
+    if(scope==='all')return true;
+    const explicit=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform']){const value=row[key];if(Array.isArray(value))explicit.push(...value);else if(value)explicit.push(value);}
+    return explicit.map(catalogPlatformScope).filter(Boolean).includes(scope);
+  }
+  if(isGlobalCatalogSection(row))return scope==='all'||scope==='sadairaq';
+  if(scope==='all')return true;
+  const values=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform','network','site']){const value=row?.[key];if(Array.isArray(value))values.push(...value);else if(value)values.push(value);}
+  if(values.length)return values.some(value=>catalogPlatformScope(value)===scope);
+  const aliases=Object.values(CATALOG_PLATFORM_ALIASES[scope]||[]).map(normalizeCatalogLabel);
+  return catalogRowGroups(row).some(group=>{
+    const normalizedGroup=normalizeCatalogLabel(group);
+    const meta=metaNameIndex?metaNameIndex.get(normalizedGroup):Object.values(metaRoot||{}).find(value=>normalizeCatalogLabel(value?.name||'')===normalizedGroup);
+    if(meta?.globalCatalogSection===true||meta?.isGlobalCatalogSection===true)return scope==='all'||scope==='sadairaq';
+    const metaName=normalizeCatalogLabel(meta?.name||group);
+    if([...CATALOG_GLOBAL_SECTION_ALIASES,...CATALOG_LEGACY_GLOBAL_SECTION_NAMES].some(alias=>normalizeCatalogLabel(alias)===metaName))return scope==='all'||scope==='sadairaq';
+    const platforms=[...(Array.isArray(meta?.platforms)?meta.platforms:[]),meta?.platform,meta?.imagePlatform].filter(Boolean);
+    return platforms.some(value=>catalogPlatformScope(value)===scope)||(!platforms.length&&aliases.length===0);
+  });
+}
+function applyCatalogPinnedPositions(entries){
+  const rows=Array.isArray(entries)?entries.slice():[];
+  const priceCompare=(a,b)=>{const av=a.minPrice===null||a.minPrice===undefined?Number.POSITIVE_INFINITY:Number(a.minPrice),bv=b.minPrice===null||b.minPrice===undefined?Number.POSITIVE_INFINITY:Number(b.minPrice);return av-bv||String(a.name||'').localeCompare(String(b.name||''),'ar');};
+  const fixed=rows.filter(entry=>Number.isInteger(entry.pinPosition)&&entry.pinPosition>0).sort((a,b)=>a.pinPosition-b.pinPosition||String(a.name||'').localeCompare(String(b.name||''),'ar'));
+  const floating=rows.filter(entry=>!(Number.isInteger(entry.pinPosition)&&entry.pinPosition>0)).sort(priceCompare);
+  const ordered=[];
+  for(const entry of fixed){const target=Math.min(rows.length-1,entry.pinPosition-1);while(ordered.length<target&&floating.length)ordered.push(floating.shift());ordered.push(entry);}
+  ordered.push(...floating);
+  return ordered;
+}
+
+const LOCAL_PLATFORM_INDEX_SCOPES=Object.freeze(Object.keys(CATALOG_PLATFORM_ALIASES));
+// Platform-specific full service copies are a legacy materialized index. Catalog reads
+// are already derived from the canonical SQLite roots (services/categoryMeta/providerServices)
+// and no runtime route needs those duplicated copies. Rebuilding them synchronously used to
+// hydrate 334k+ SQLite nodes, allocate hundreds of MB, and rewrite the whole platforms tree
+// after restore, every server boot, and many catalog edits. Keep any existing legacy index
+// untouched for rollback/compatibility; derive sections from canonical roots on demand instead.
+function rebuildLocalPlatformIndexes(){
+  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {skipped:true,reason:'database-not-ready'};
+  // Invalidate derived sections after imports/restores/edits, but never rebuild the huge
+  // denormalized legacy platform tree. Canonical SQLite roots remain authoritative.
+  invalidateCatalogSectionIndexCache();
+  return {ok:true,skipped:true,mode:'derived-on-demand',preservedLegacyIndex:true,scopes:LOCAL_PLATFORM_INDEX_SCOPES.length};
+}
+
+const LOCAL_CATALOG_SECTION_INDEX_CACHE=new Map();
+// Catalog section indexes depend only on catalog roots, not on users/orders/sessions.
+// A global SQLite revision changed on every order write and was needlessly discarding
+// these expensive indexes during normal customer traffic. Catalog mutations explicitly
+// invalidate this cache (including verified SQLite patches and root mirror writes).
+function invalidateCatalogSectionIndexCache(){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();}
+function catalogSectionIndexForPlatform(platformValue){
+  const scope=catalogPlatformScope(platformValue);if(!scope)return {ok:false,error:'المنصة المختارة غير معروفة'};
+  const cached=LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope);
+  if(cached)return cached;
+  const metaRoot=catalogObject(readCatalogRootReadOnly('category_meta.json',{}));
+  const metaByNormalizedName=new Map();
+  for(const [metaKey,meta] of Object.entries(metaRoot)){const normalized=normalizeCatalogLabel(meta?.name||metaKey);if(normalized&&!metaByNormalizedName.has(normalized))metaByNormalizedName.set(normalized,meta);}
+
+  const baseServices=catalogObject(readCatalogRootReadOnly('services.json',{}));
+  const freeServices=catalogObject(readAdminFreeServices()),manualServices=catalogObject(readAdminManualServices());
+  const services=Object.keys(freeServices).length||Object.keys(manualServices).length?{...baseServices,...freeServices,...manualServices}:baseServices;
+  const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
+  const catalogOrder=catalogObject(catalogSettings.catalogOrder||{});
+  const deletedSectionNames=new Set(Object.values(catalogObject(catalogSettings.catalogDeletedSections)).map(row=>normalizeCatalogLabel(row?.normalizedName||row?.name||'')).filter(Boolean));
+  const serviceAliasIndex=new Map();for(const [serviceKey,row] of Object.entries(services)){for(const alias of catalogServiceRowAliases(row,serviceKey)){const list=serviceAliasIndex.get(alias)||[];if(!list.includes(serviceKey))list.push(serviceKey);serviceAliasIndex.set(alias,list);}}
+  // A category's explicit platform membership is more specific than the service's
+  // execution network. This prevents a group moved to Instagram from leaking into Sada Iraq
+  // merely because another group on the same service belongs there.
+  const sectionPlatformAllows=(group,row)=>{
+    if(scope==='all')return true;
+    const target=normalizeCatalogLabel(group);
+    const meta=metaByNormalizedName.get(target);
+    if(meta&&(meta.platformsExplicit===true||meta.explicitPlatformMembership===true)){
+      const raw=Array.isArray(meta.platforms)?meta.platforms:(meta.platform?[meta.platform]:[]);
+      const memberships=raw.map(catalogPlatformScope).filter(Boolean);
+      if(memberships.includes('all'))return scope==='all';
+      return memberships.includes(scope);
+    }
+    return catalogRowHasPlatform(row,scope,metaRoot,metaByNormalizedName);
+  };
+  const byName=new Map();
+  const hiddenNames=new Set([...CATALOG_LEGACY_GLOBAL_SECTION_NAMES,...CATALOG_GLOBAL_SECTION_ALIASES].map(normalizeCatalogLabel));
+  const add=(name,row=null)=>{
+    const label=decodeCatalogDisplayLabel(name),key=normalizeCatalogLabel(label);
+    if(!label||!key||hiddenNames.has(key)||deletedSectionNames.has(key))return;
+    let entry=byName.get(key);if(!entry){entry={name:label,count:0,minPrice:null,serviceKeys:[],_serviceKeySet:new Set()};byName.set(key,entry);}
+    if(row){
+      const serviceKey=String(row.fbKey||row.key||row.siteServiceId||row.id||'');
+      const providerId=String(row.providerId||'').trim(),sourceId=String(row.providerServiceId||row.smmpartyId||row.sourceServiceId||row.serviceId||'').trim();
+      const identity=providerId&&sourceId?('provider:'+providerId+'|'+sourceId):('row:'+serviceKey);
+      if(!serviceKey||entry._serviceKeySet.has(identity))return;
+      entry._serviceKeySet.add(identity);entry.count++;entry.serviceKeys.push(serviceKey);
+      let price=null;
+      for(const field of ['sellingUsd','rateUsd','orderPriceUsd','fixedPriceUsd','providerRateUsd','smmRateUsd','smmRate','rate']){const raw=row[field];if(raw===undefined||raw===null||String(raw).trim()==='')continue;const n=Number(raw);if(Number.isFinite(n)&&n>=0){price=n;break;}}
+      if(price===null&&row.price!==undefined&&row.price!==null&&String(row.price).trim()!==''){const n=Number(row.price);if(Number.isFinite(n)&&n>=0)price=n/FIXED_RATE;}
+      if(price!==null&&(entry.minPrice===null||price<entry.minPrice))entry.minPrice=price;
+    }
+  };
+  for(const [key,row] of Object.entries(services)){
+    if(!row||typeof row!=='object'||Array.isArray(row)||row.deleted===true||row.enabled===false||row.active===false||row.unapprovedAutoImport===true)continue;
+    for(const group of catalogRowGroups(row))if(sectionPlatformAllows(group,row))add(group,{...row,fbKey:row.fbKey||key});
+  }
+  for(const [key,meta] of Object.entries(metaRoot)){
+    if(!meta||typeof meta!=='object')continue;
+    const name=decodeCatalogDisplayLabel(meta.name,key);if(!name||hiddenNames.has(normalizeCatalogLabel(name)))continue;
+    const platforms=[...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform].filter(Boolean);
+    const metadataIsGlobal=meta.platformsExplicit===true||meta.explicitPlatformMembership===true?platforms.some(value=>catalogPlatformScope(value)==='all'):isGlobalCatalogSection({...meta,name});if(metadataIsGlobal&&scope!=='all')continue;
+    const metadataPlatformMatches=metadataIsGlobal&&scope==='all'||platforms.some(value=>catalogPlatformScope(value)===scope);
+    if(deletedSectionNames.has(normalizeCatalogLabel(name)))continue;
+    const linkedKeys=(Array.isArray(meta.serviceKeys)?meta.serviceKeys:[]).map(String);
+    // A platform tag alone is not proof that a section still exists. Only actual,
+    // enabled services linked to this platform (or an explicitly admin-created empty
+    // section) may add a metadata-only entry to the manager.
+    const linkedRows=linkedKeys.flatMap(serviceKey=>(serviceAliasIndex.get(String(serviceKey))||[]).map(actualKey=>({serviceKey:actualKey,row:services[actualKey]}))).filter(({row})=>row&&row.deleted!==true&&row.enabled!==false&&row.active!==false&&row.unapprovedAutoImport!==true&&sectionPlatformAllows(name,row));
+    const explicitlyEmpty=meta.adminManagedSection===true&&meta.keepEmptySection===true&&meta.emptySectionExplicitConsent===true&&metadataPlatformMatches;
+    if(linkedRows.length||explicitlyEmpty){
+      add(name,null);
+      for(const {serviceKey,row} of linkedRows)add(name,{...row,fbKey:row.fbKey||serviceKey});
+    }
+  }
+  const scoped=catalogObject(catalogOrder.platforms&&catalogOrder.platforms[scope]);
+  const pins=catalogObject(scoped.pinnedPositions);
+  const normalizedPins=new Map(Object.entries(pins).map(([key,value])=>[normalizeCatalogLabel(key),value]));
+  const pinFor=name=>{const n=Number(normalizedPins.get(normalizeCatalogLabel(name)));return Number.isInteger(n)&&n>0?n:null;};
+  const entries=[...byName.values()].map(entry=>{
+    const {_serviceKeySet,...publicEntry}=entry;
+    const metaMatch=metaByNormalizedName.get(normalizeCatalogLabel(entry.name));
+    const badge=metaMatch?.newBadge&&typeof metaMatch.newBadge==='object'?metaMatch.newBadge:{};
+    const badgeExpiry=Date.parse(String(badge.expiresAt||''));
+    const badgeActive=badge.enabled===true&&Number.isFinite(badgeExpiry)&&badgeExpiry>Date.now();
+    return {...publicEntry,pinPosition:pinFor(entry.name),newBadge:badgeActive,newBadgeExpiresAt:badgeActive?new Date(badgeExpiry).toISOString():'',newBadgeDurationDays:badgeActive?Math.max(1,Number(badge.durationDays)||1):0};
+  });
+  // Pinned positions are absolute slots; all other sections fill gaps in ascending price order.
+  const ordered=applyCatalogPinnedPositions(entries);
+  const result={ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
+  LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
+  return result;
+}
+
+// Remove stale section metadata that no longer points to any real service. This is run
+// when an administrator opens the section manager, after the authoritative SQLite
+// catalog and free-service roots have been verified. It records durable tombstones so an
+// old metadata/order snapshot cannot bring a deleted section back on a later deploy.
+async function pruneOrphanCatalogSectionsFromSQLite(){
+  const [servicesRaw,metaRaw,orderRaw,deletedRaw,freeDeletedRaw]=await Promise.all([
+    firebaseGetJson('services',18000),firebaseGetJson('categoryMeta',12000),
+    firebaseGetJson('settings/catalogOrder',10000),firebaseGetJson('settings/catalogDeletedSections',10000),firebaseGetJson('settings/catalogDeletedFreeServices',10000)
+  ]);
+  const remoteServices=catalogObject(servicesRaw),remoteMeta=catalogObject(metaRaw),remoteOrder=catalogObject(orderRaw);
+  const localServicesBefore=catalogObject(readJSON('services.json',{}));
+  // Never treat an unexpectedly empty SQLite services root as proof that the full
+  // production catalog was deleted. The hydration path must explicitly verify that state.
+  if(!Object.keys(remoteServices).length&&Object.keys(localServicesBefore).length&&!CATALOG_HYDRATION_DIAGNOSTICS?.intentionallyEmptyAfterDeletion){
+    throw new Error('مسار services في SQLite فارغ بينما توجد خدمات في النسخة المحلية؛ أوقفنا تنظيف الأقسام لحماية الكتالوج من الحذف غير المقصود.');
+  }
+  const freeBefore=adminFreeServiceObject(readAdminFreeServices()),manualBefore=catalogObject(readAdminManualServices());
+  const settingsBefore=catalogObject(readJSON('catalog_settings.json',{}));
+  const ledger=mergeDeletionLedgers(deletedRaw||{},settingsBefore.catalogDeletedSections||{});
+  const freeServiceLedger=mergeFreeServiceDeletionLedgers(freeDeletedRaw||{},settingsBefore.catalogDeletedFreeServices||{});
+  const allRows={...remoteServices,...freeBefore,...manualBefore};
+  const knownAliases=catalogServiceIdentitySet(allRows);
+  const referencedNames=new Set();
+  for(const row of Object.values(allRows))if(row&&typeof row==='object'&&!Array.isArray(row))for(const name of catalogRowGroups(row)){const key=normalizeCatalogLabel(name);if(key)referencedNames.add(key);}
+  const nextMeta={};let removedMetadata=0;const removedNames=[];
+  const tombstonedNames=new Set(Object.values(ledger).map(row=>normalizeCatalogLabel(row?.normalizedName||row?.name||'')).filter(Boolean));
+  for(const [key,row] of Object.entries(remoteMeta)){
+    if(!row||typeof row!=='object'||Array.isArray(row))continue;
+    const name=decodeCatalogDisplayLabel(row.name||key),normalized=normalizeCatalogLabel(name);
+    if(!normalized)continue;
+    const linked=Array.isArray(row.serviceKeys)&&row.serviceKeys.some(id=>knownAliases.has(String(id)));
+    const hasGroupedRows=referencedNames.has(normalized);
+    const explicitlyEmpty=row.adminManagedSection===true&&row.keepEmptySection===true&&row.emptySectionExplicitConsent===true;
+    if(tombstonedNames.has(normalized)||(!linked&&!hasGroupedRows&&!explicitlyEmpty)){
+      removedMetadata++;removedNames.push(name);

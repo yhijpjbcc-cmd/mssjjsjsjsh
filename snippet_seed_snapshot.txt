@@ -1,0 +1,606 @@
+  SITE_SERVICE_IDS_CACHE={count:rows.length,changed:changedFiles.size>0,ids:used.size};
+  // writeJSON marks the files dirty; this final assignment records that this exact catalog was just migrated.
+  SITE_SERVICE_IDS_DIRTY=false;
+  return SITE_SERVICE_IDS_CACHE;
+}
+
+function catalogObject(value){return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
+function mergeFreeServiceDeletionLedgers(...values){
+  const out={};
+  for(const value of values){
+    for(const [key,raw] of Object.entries(catalogObject(value))){
+      if(!raw||typeof raw!=='object'||raw.deleted===false)continue;
+      const prior=out[String(key)]||{};
+      out[String(key)]={...prior,...raw,deleted:true,identityKeys:[...new Set([...(Array.isArray(prior.identityKeys)?prior.identityKeys:[]),...(Array.isArray(raw.identityKeys)?raw.identityKeys:[])].map(v=>String(v||'').trim()).filter(Boolean))]};
+    }
+  }
+  return out;
+}
+function addFreeServiceDeletion(settings,key,row,source='admin-free-service-delete'){
+  const id=String(key||'').trim();if(!id)return '';
+  const ledger=mergeFreeServiceDeletionLedgers(settings.catalogDeletedFreeServices);
+  const previous=ledger[id]||{},identityKeys=[id,...[row?.fbKey,row?.key,row?.id,row?.siteServiceId,row?.internalServiceId,row?.serviceId,row?.providerServiceId,row?.smmpartyId].map(v=>String(v??'').trim()).filter(Boolean)];
+  ledger[id]={...previous,key:id,name:String(row?.name||''),deleted:true,deletedAt:nowISO(),source,freeGroupId:String(row?.freeGroupId||''),providerId:String(row?.providerId||''),providerServiceId:String(row?.providerServiceId||row?.smmpartyId||''),identityKeys:[...new Set([...(previous.identityKeys||[]),...identityKeys])],category:String(row?.category||row?.freeGroupName||'')};
+  settings.catalogDeletedFreeServices=ledger;return id;
+}
+
+function catalogStable(value){
+  // Realtime Database may omit empty objects/arrays and null-valued children when it
+  // serializes REST responses. Treat those representations as the same empty value
+  // during read-back verification; otherwise a valid write such as
+  // {categories:["New section"], services:{}} is falsely reported as failed.
+  if(Array.isArray(value)){
+    if(value.length===0)return null;
+    return value.map(catalogStable);
+  }
+  if(value&&typeof value==='object'){
+    const normalized={};
+    for(const key of Object.keys(value).sort()){
+      const item=value[key];
+      if(item===undefined||item===null)continue;
+      const clean=catalogStable(item);
+      if(clean===null)continue;
+      normalized[key]=clean;
+    }
+    return Object.keys(normalized).length?normalized:null;
+  }
+  return value;
+}
+function catalogValuesEqual(a,b){return JSON.stringify(catalogStable(a??null))===JSON.stringify(catalogStable(b??null));}
+function catalogMergeOrder(remoteValue,localValue,metaRoot,servicesRoot){
+  const remote=catalogObject(remoteValue),local=catalogObject(localValue);
+  const categories=[],seenCats=new Set();
+  const addCat=v=>{const name=String(v??'').trim(),key=normalizeCatalogLabel(name);if(name&&key&&!seenCats.has(key)){seenCats.add(key);categories.push(name)}};
+  // Keep the latest local order first for rows that existed only in an older release;
+  // all remote-only names are preserved after it.
+  for(const v of (Array.isArray(local.categories)?local.categories:[]))addCat(v);
+  for(const v of (Array.isArray(remote.categories)?remote.categories:[]))addCat(v);
+  const serviceKeys=new Set(Object.keys(servicesRoot)),serviceGroupLabels=new Set();
+  for(const row of Object.values(servicesRoot))for(const g of catalogRowGroups(row)){const norm=normalizeCatalogLabel(g);if(norm)serviceGroupLabels.add(norm);addCat(g);}
+  // Metadata by itself is not enough to create a live section: old provider probes may leave orphan
+  // categoryMeta rows. Keep explicitly ordered empty categories, and include legacy rows only when
+  // a saved service actually references them. Never delete the orphan metadata from SQLite.
+  for(const [metaKey,m] of Object.entries(metaRoot))if(m&&typeof m==='object'){
+    const name=String(m.name||metaKey),norm=normalizeCatalogLabel(name),linked=Array.isArray(m.serviceKeys)&&m.serviceKeys.some(k=>serviceKeys.has(String(k)));
+    if(linked||(norm&&serviceGroupLabels.has(norm)))addCat(name);
+  }
+  const serviceOrders={};
+  const buckets=new Set([...Object.keys(catalogObject(remote.services)),...Object.keys(catalogObject(local.services))]);
+  for(const bucket of buckets){const arr=[],seen=new Set();for(const v of [...(Array.isArray(local.services?.[bucket])?local.services[bucket]:[]),...(Array.isArray(remote.services?.[bucket])?remote.services[bucket]:[])]){const key=String(v??'');if(key&&!seen.has(key)){seen.add(key);arr.push(key)}}serviceOrders[bucket]=arr;}
+  // Preserve platform-scoped options (especially pinnedPositions) across every SQLite
+  // catalog merge/reload. A previous merge rebuilt only categories/services and silently
+  // discarded this subtree, which made manually pinned sections appear to reset.
+  const platforms={};
+  const platformKeys=new Set([...Object.keys(catalogObject(local.platforms)),...Object.keys(catalogObject(remote.platforms))]);
+  for(const scope of platformKeys){
+    const lp=catalogObject(local.platforms?.[scope]),rp=catalogObject(remote.platforms?.[scope]);
+    const mergedScope={...lp,...rp};
+    const lpins=catalogObject(lp.pinnedPositions),rpins=catalogObject(rp.pinnedPositions);
+    if(Object.keys(lpins).length||Object.keys(rpins).length)mergedScope.pinnedPositions={...lpins,...rpins};
+    platforms[scope]=mergedScope;
+  }
+  const merged={...local,...remote,categories,services:serviceOrders,platforms};
+  return canonicalCatalogOrder(merged,metaRoot);
+}
+async function persistSQLiteCatalogPatch(patch,options={}){
+  if(!patch||typeof patch!=='object'||Array.isArray(patch)||!Object.keys(patch).length)return {count:0};
+  const entries=Object.entries(patch);if(entries.length>20000)throw new Error('تحديث الكتالوج يتجاوز الحد المسموح؛ قسّم العملية إلى دفعات.');
+  const bodyBytes=Buffer.byteLength(JSON.stringify(patch),'utf8');
+  if(options.atomic===true||bodyBytes<=7*1024*1024){await firebasePatchJson('',patch,Math.max(20000,Number(options.timeoutMs)||30000));}
+  else {const batchSize=Math.max(1,Math.min(250,Number(options.batchSize)||180));for(let i=0;i<entries.length;i+=batchSize){const part=Object.fromEntries(entries.slice(i,i+batchSize));await firebasePatchJson('',part,20000);}}
+  if(options.verify!==false){
+    const nonNull=entries.filter(([,v])=>v!==null&&v!==undefined);
+    for(let i=0;i<nonNull.length;i+=12){
+      const group=nonNull.slice(i,i+12);
+      const vals=await Promise.all(group.map(([path])=>firebaseGetJson(path,9000)));
+      for(let j=0;j<group.length;j++)if(!catalogValuesEqual(vals[j],group[j][1]))throw new Error('لم نتأكد من حفظ المسار '+group[j][0]+' داخل SQLite.');
+    }
+    const deletes=entries.filter(([,v])=>v===null||v===undefined);
+    for(let i=0;i<deletes.length;i+=12){const group=deletes.slice(i,i+12);const vals=await Promise.all(group.map(([path])=>firebaseGetJson(path,9000)));for(let j=0;j<group.length;j++)if(vals[j]!==null&&vals[j]!==undefined)throw new Error('لم نتأكد من حذف المسار '+group[j][0]+' من SQLite.');}
+  }
+  const catalogChanged=entries.some(([key])=>/^(services|categoryMeta|adminFreeServices|manualServices)(\/|$)/.test(String(key))||String(key)==='settings/catalogOrder'||String(key)==='settings/catalogDeletedSections'||String(key)==='settings/catalogDeletedFreeServices'||String(key)==='settings/svcsVersion');
+  if(catalogChanged){invalidateCatalogSectionIndexCache();invalidateCatalogSnapshotCache();}
+  try{invalidateBestSellerCache();}catch(_){}
+  return {count:entries.length,catalogCacheInvalidated:catalogChanged};
+}
+let CATALOG_HYDRATION_DIAGNOSTICS={at:null,servicesRead:false,servicesCount:0,optionalReads:{},warnings:[]};
+async function catalogOptionalSQLiteRead(firebasePath,timeoutMs,fallbackValue=null){
+  try{return {ok:true,value:await firebaseGetJson(firebasePath,timeoutMs),error:''};}
+  catch(error){return {ok:false,value:fallbackValue,error:String(error?.message||error).slice(0,180)};}
+}
+function catalogOptionalWarning(label,result){return result?.ok?'':(label+': '+String(result?.error||'تعذرت القراءة'));}
+async function reloadLocalCatalogFromSQLite(){
+  const localServices=catalogObject(readJSON('services.json',{}));
+  const localMeta=catalogObject(readJSON('category_meta.json',{}));
+  const localProviders=catalogObject(readJSON('provider_services.json',{}));
+  const localCfg=catalogObject(readJSON('catalog_settings.json',{}));
+  // The service root is the authoritative/required read. Optional metadata and order
+  // nodes must never make the real service catalogue disappear.
+  const servicesRaw=await firebaseGetJson('services',18000);
+  const services=catalogObject(servicesRaw);
+  const [metaRead,providersRead,orderRead,versionRead,deletedRead]=await Promise.all([
+    catalogOptionalSQLiteRead('categoryMeta',10000,localMeta),
+    catalogOptionalSQLiteRead('providerServices',10000,localProviders),
+    catalogOptionalSQLiteRead('settings/catalogOrder',9000,localCfg.catalogOrder||{}),
+    catalogOptionalSQLiteRead('settings/svcsVersion',8000,localCfg.firebaseSvcsVersion??null),
+    catalogOptionalSQLiteRead('settings/catalogDeletedSections',9000,localCfg.catalogDeletedSections||{})
+  ]);
+  if(!deletedRead.ok)throw new Error('تعذر إعادة قراءة سجل الحذف الدائم؛ أوقفنا إعادة تحميل الكتالوج لحماية الأقسام المحذوفة.');
+  const deletionLedger=mergeDeletionLedgers(deletedRead.value,localCfg.catalogDeletedSections||{});
+  if(!catalogValuesEqual(deletedRead.value??{},deletionLedger))await persistSQLiteCatalogPatch({'settings/catalogDeletedSections':deletionLedger},{verify:true,timeoutMs:25000});
+  const meta=dedupeCatalogCategoryMeta(metaRead.ok?catalogObject(metaRead.value):localMeta);
+  const providers=providersRead.ok?catalogObject(providersRead.value):localProviders;
+  const orderValue=orderRead.ok?orderRead.value:(localCfg.catalogOrder||{});
+  const filteredCatalog=filterCatalogByDeletionLedger({services,categoryMeta:meta,providerServices:providers,settings:{catalogOrder:orderValue}},deletionLedger);
+  const safeServices=catalogObject(filteredCatalog.services),safeMeta=catalogObject(filteredCatalog.categoryMeta),safeProviders=catalogObject(filteredCatalog.providerServices);
+  const localAfterDeletion=filterCatalogByDeletionLedger({services:localServices,freeServices:readAdminFreeServices(),manualServices:readAdminManualServices(),categoryMeta:localMeta},deletionLedger);
+  if(!Object.keys(safeServices).length&&Object.keys(localAfterDeletion.services).length){throw new Error('SQLite لا يحتوي خدمات نشطة بينما توجد خدمات محلية غير محذوفة في سجل الحذف؛ احتفظنا بالنسخة المحلية ولم نستبدلها.');}
+  const safeOrder=filteredCatalog.settings.catalogOrder||orderValue;
+  const orderObj=safeOrder&&typeof safeOrder==='object'&&!Array.isArray(safeOrder)?safeOrder:{};
+  const hasOrderEvidence=(Array.isArray(orderObj.categories)&&orderObj.categories.length>0)||(orderObj.services&&typeof orderObj.services==='object'&&Object.keys(orderObj.services).length>0)||(orderObj.platforms&&typeof orderObj.platforms==='object'&&Object.keys(orderObj.platforms).length>0);
+  const hasRemoteCatalogEvidence=Object.keys(safeMeta).length>0||Object.keys(safeProviders).length>0||hasOrderEvidence||(versionRead.ok&&versionRead.value!==null&&versionRead.value!==undefined&&String(versionRead.value).trim()!=='');
+  const intentionallyEmptyAfterDeletion=Object.keys(deletionLedger).length>0&&Object.keys(services).length===0&&Object.keys(safeMeta).length===0&&!hasOrderEvidence;
+  if(!Object.keys(safeServices).length&&hasRemoteCatalogEvidence&&!intentionallyEmptyAfterDeletion&&!(Object.keys(services).length>0&&filteredCatalog.removedServices>=Object.keys(services).length&&Object.keys(deletionLedger).length)){throw new Error('أعاد SQLite مسار services فارغاً مع وجود بيانات كتالوج مرتبطة في categoryMeta أو providerServices أو catalogOrder أو إصدار الكتالوج. لم نستبدل أي ملفات أو نعرض كتالوجاً فارغاً؛ تحقق من مسار قاعدة SQLite وصلاحيات القراءة.');}
+  writeJSON('services.json',safeServices);
+  writeJSON('category_meta.json',safeMeta);
+  writeJSON('provider_services.json',safeProviders);
+  const cfg=readJSON('catalog_settings.json',{});
+  cfg.catalogOrder=catalogMergeOrder(safeOrder,{},safeMeta,safeServices);cfg.catalogDeletedSections=deletionLedger;
+  const versionValue=versionRead.ok?versionRead.value:localCfg.firebaseSvcsVersion;
+  if(versionValue!==null&&versionValue!==undefined)cfg.firebaseSvcsVersion=versionValue;
+  cfg.firebaseCatalogLastVerifiedAt=nowISO();
+  cfg.firebaseCatalogLastVerifiedCounts={services:Object.keys(safeServices).length,sections:Object.keys(safeMeta).length};
+  writeJSON('catalog_settings.json',cfg);
+  const warnings=[catalogOptionalWarning('categoryMeta',metaRead),catalogOptionalWarning('providerServices',providersRead),catalogOptionalWarning('settings/catalogOrder',orderRead),catalogOptionalWarning('settings/svcsVersion',versionRead)].filter(Boolean);
+  CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(safeServices).length,optionalReads:{categoryMeta:metaRead.ok,providerServices:providersRead.ok,catalogOrder:orderRead.ok,svcsVersion:versionRead.ok},warnings};
+  SITE_SERVICE_IDS_DIRTY=true;ensureNumericSiteServiceIds();
+  return {services:Object.keys(safeServices).length,sections:Object.keys(safeMeta).length,warnings};
+}
+async function recoverVerifiedLocalCatalogCacheToSQLite(context){
+  const rawLocalServices=catalogObject(context.localServices),rawLocalMeta=catalogObject(context.localMeta),rawLocalProviders=catalogObject(context.localProviders),rawLocalCfg=catalogObject(context.localCfg);
+  if(!context.metaRead?.ok||!context.providersRead?.ok||!context.orderRead?.ok||!context.versionRead?.ok||!context.deletedSectionsRead?.ok)return null;
+  const deletionLedger=mergeDeletionLedgers(context.deletedSectionsRead.value,rawLocalCfg.catalogDeletedSections||{});
+  const safeLocal=filterCatalogByDeletionLedger({services:rawLocalServices,categoryMeta:rawLocalMeta,providerServices:rawLocalProviders,settings:rawLocalCfg},deletionLedger);
+  const localServices=catalogObject(safeLocal.services),localMeta=catalogObject(safeLocal.categoryMeta),localProviders=catalogObject(safeLocal.providerServices),localCfg={...rawLocalCfg,...safeLocal.settings,catalogDeletedSections:deletionLedger};
+  const expectedServices=Number(localCfg.firebaseCatalogLastVerifiedCounts?.services);
+  const expectedSections=localCfg.firebaseCatalogLastVerifiedCounts?.sections;
+  const localServicesCount=Object.keys(localServices).length,localSectionsCount=Object.keys(localMeta).length;
+  const verifiedAt=Date.parse(String(localCfg.firebaseCatalogLastVerifiedAt||''));
+  const verificationFreshEnough=Number.isFinite(verifiedAt)&&verifiedAt<=Date.now()+5*60*1000;
+  const verifiedCountMatches=Number.isInteger(expectedServices)&&expectedServices>0&&expectedServices===localServicesCount;
+  const verifiedSectionsMatch=expectedSections===undefined||expectedSections===null||Number(expectedSections)===localSectionsCount;
+  if(!localServicesCount||!verificationFreshEnough||!verifiedCountMatches||!verifiedSectionsMatch)return null;
+  for(const [key,row] of Object.entries(localServices))if(!key||!row||typeof row!=='object'||Array.isArray(row))return null;
+
+  // Re-read every catalog node immediately before the write. If another admin has
+  // changed services while the recovery decision was being made, let the normal hydrator
+  // use that live catalog instead of applying a stale cache snapshot.
+  const [latestServicesRaw,latestMetaRaw,latestProvidersRaw,latestOrderRaw,latestVersionRaw]=await Promise.all([
+    firebaseGetJson('services',18000),firebaseGetJson('categoryMeta',12000),
+    firebaseGetJson('providerServices',12000),firebaseGetJson('settings/catalogOrder',10000),
+    firebaseGetJson('settings/svcsVersion',8000)
+  ]);
+  const latestServices=catalogObject(latestServicesRaw);
+  if(Object.keys(latestServices).length)return null;
+  const latestDeletionLedger=mergeDeletionLedgers(context.deletedSectionsRead.value,await firebaseGetJson('settings/catalogDeletedSections',9000).catch(()=>({})),localCfg.catalogDeletedSections||{});
+  const safeLatest=filterCatalogByDeletionLedger({services:localServices,categoryMeta:{...localMeta,...catalogObject(latestMetaRaw)},providerServices:{...localProviders,...catalogObject(latestProvidersRaw)},settings:{catalogOrder:catalogMergeOrder(latestOrderRaw,localCfg.catalogOrder||{},localMeta,localServices)}},latestDeletionLedger);
+  const safeServices=catalogObject(safeLatest.services),remoteMeta=catalogObject(safeLatest.categoryMeta),remoteProviders=catalogObject(safeLatest.providerServices);
+  const mergedMeta=dedupeCatalogCategoryMeta(remoteMeta);
+  const mergedProviders=remoteProviders;
+  const mergedOrder=catalogMergeOrder(safeLatest.settings.catalogOrder||latestOrderRaw,localCfg.catalogOrder||{},mergedMeta,safeServices);
+  const nextVersion=String(Date.now());
+  const patch={};
+  for(const [key,row] of Object.entries(safeServices))if(!Object.prototype.hasOwnProperty.call(latestServices,key))patch['services/'+key]=row;
+  for(const key of Object.keys(latestMetaRaw&&typeof latestMetaRaw==='object'?latestMetaRaw:{}))if(!Object.prototype.hasOwnProperty.call(mergedMeta,key))patch['categoryMeta/'+key]=null;
+  for(const [key,row] of Object.entries(mergedMeta))if(!Object.prototype.hasOwnProperty.call(remoteMeta,key)||!catalogValuesEqual(remoteMeta[key],row))patch['categoryMeta/'+key]=row;
+  for(const [key,row] of Object.entries(mergedProviders))if(!Object.prototype.hasOwnProperty.call(remoteProviders,key))patch['providerServices/'+key]=row;
+  if(!catalogValuesEqual(latestOrderRaw??null,mergedOrder))patch['settings/catalogOrder']=mergedOrder;
+  patch['settings/catalogDeletedSections']=latestDeletionLedger;
+  patch['settings/svcsVersion']=nextVersion;
+  if(!Object.keys(patch).length)return null;
+
+  // One atomic multi-location PATCH keeps the user/order/balance branches untouched.
+  await firebasePatchJsonSilent('',patch,90000);
+  const [servicesAfter,metaAfter,providersAfter,orderAfter,versionAfter,deletedAfter]=await Promise.all([
+    firebaseGetJson('services',60000),firebaseGetJson('categoryMeta',30000),
+    firebaseGetJson('providerServices',30000),firebaseGetJson('settings/catalogOrder',20000),
+    firebaseGetJson('settings/svcsVersion',12000),firebaseGetJson('settings/catalogDeletedSections',10000)
+  ]);
+  const verifiedServices=catalogObject(servicesAfter),verifiedMeta=catalogObject(metaAfter),verifiedProviders=catalogObject(providersAfter);
+  for(const [key,row] of Object.entries(safeServices))if(!verifiedServices[key]||!catalogValuesEqual(verifiedServices[key],row))throw new Error('تعذر التحقق من استعادة الخدمة المحفوظة '+key+' من كاش Railway الموثّق.');
+  for(const [key,row] of Object.entries(mergedMeta))if(!verifiedMeta[key]||!catalogValuesEqual(verifiedMeta[key],row))throw new Error('تعذر التحقق من استعادة القسم '+key+' إلى SQLite.');
+  for(const [key,row] of Object.entries(mergedProviders))if(!verifiedProviders[key]||!catalogValuesEqual(verifiedProviders[key],row))throw new Error('تعذر التحقق من بيانات المزود '+key+' إلى SQLite.');
+  if(!catalogValuesEqual(orderAfter,mergedOrder))throw new Error('تعذر التحقق من ترتيب الأقسام بعد استعادة كاش Railway.');
+  if(String(versionAfter??'')!==nextVersion)throw new Error('تعذر التحقق من إصدار الكتالوج بعد استعادة كاش Railway.');
+  if(!catalogValuesEqual(deletedAfter,latestDeletionLedger))throw new Error('تعذر التحقق من سجل الحذف الدائم أثناء استعادة كاش Railway.');
+  return {services:verifiedServices,categoryMeta:verifiedMeta,providerServices:verifiedProviders,catalogOrder:mergedOrder,deletedSections:latestDeletionLedger,version:nextVersion};
+}
+
+function getVerifiedLocalCatalogFastCache(){
+  try{
+    const services=catalogObject(readJSON('services.json',{}));
+    const meta=catalogObject(readJSON('category_meta.json',{}));
+    const providers=catalogObject(readJSON('provider_services.json',{}));
+    const cfg=catalogObject(readJSON('catalog_settings.json',{}));
+    const counts=cfg.firebaseCatalogLastVerifiedCounts&&typeof cfg.firebaseCatalogLastVerifiedCounts==='object'?cfg.firebaseCatalogLastVerifiedCounts:{};
+    const verified=Date.parse(String(cfg.firebaseCatalogLastVerifiedAt||''));
+    if(!Object.keys(services).length||!Number.isFinite(verified)||verified>Date.now()+300000)return null;
+    if(Number(counts.services)!==Object.keys(services).length)return null;
+    if(counts.sections!==undefined&&Number(counts.sections)!==Object.keys(meta).length)return null;
+    const ledger=catalogObject(cfg.catalogDeletedSections);
+    const safe=filterCatalogByDeletionLedger({services,categoryMeta:meta,providerServices:providers,settings:{catalogOrder:cfg.catalogOrder||{}}},ledger);
+    if(Object.keys(safe.services).length!==Object.keys(services).length)return null;
+    return {count:Object.keys(services).length,verifiedAt:cfg.firebaseCatalogLastVerifiedAt};
+  }catch(_){return null;}
+}
+function startCatalogRefreshInBackground(){
+  if(CATALOG_FIREBASE_READY||CATALOG_FIREBASE_READY_IN_FLIGHT)return;
+  Promise.resolve().then(()=>ensureLocalServiceCatalogSeeded()).then(()=>{
+    invalidateCatalogSnapshotCache();
+  }).catch(error=>console.warn('[CATALOG_FAST_CACHE_REFRESH] Background SQLite refresh deferred:',String(error?.message||error).slice(0,180)));
+}
+
+async function ensureLocalServiceCatalogSeeded(forceRefresh=false){
+  // In local-primary mode SQLite is the sole catalog authority. Do not hydrate,
+  // merge, poll, or label catalog data as SQLite, even when legacy SQLite
+  // configuration variables happen to remain in Railway.
+  if(LOCAL_DATABASE_PRIMARY){
+    if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
+    const services=catalogObject(readJSON('services.json',{}));
+    const categoryMeta=catalogObject(readJSON('category_meta.json',{}));
+    const providerServices=catalogObject(readJSON('provider_services.json',{}));
+    const cfg=catalogObject(readJSON('catalog_settings.json',{}));
+    const deletedSections=catalogObject(cfg.catalogDeletedSections||{});
+    const safe=filterCatalogByDeletionLedger({services,categoryMeta,providerServices,settings:{catalogOrder:cfg.catalogOrder||{}}},deletedSections);
+    if(Object.keys(safe.services).length!==Object.keys(services).length || Object.keys(safe.categoryMeta).length!==Object.keys(categoryMeta).length){
+      writeJSON('services.json',safe.services);writeJSON('category_meta.json',safe.categoryMeta);
+      SITE_SERVICE_IDS_DIRTY=true;
+    }
+    CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;
+    CATALOG_FIREBASE_READY=true;CATALOG_FIREBASE_READY_IN_FLIGHT=null;
+    CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(safe.services).length,source:'sqlite-local-primary',storage:'sqlite',warnings:[]};
+    return {count:Object.keys(safe.services).length,source:'sqlite-local-primary',storage:'sqlite',complete:true,warnings:[],categories:Object.keys(safe.categoryMeta).length};
+  }
+  // A truly empty first read is not proof that the catalog is permanently empty.
+  // SQLite may still be becoming reachable immediately after a Railway deploy.
+  if(CATALOG_FIREBASE_EMPTY_UNINITIALIZED&&!forceRefresh){
+    const remaining=CATALOG_EMPTY_RETRY_AFTER-Date.now();
+    if(remaining>0)return {count:0,source:'firebase-empty-uninitialized',storage:'sqlite',emptyUninitialized:true,retryAfterMs:remaining,warnings:[]};
+    CATALOG_FIREBASE_READY=false;
+  }
+  if(CATALOG_FIREBASE_READY&&!forceRefresh)return {count:Object.keys(readJSON('services.json',{})).length,source:'firebase',storage:'sqlite',warnings:CATALOG_HYDRATION_DIAGNOSTICS.warnings||[]};
+  if(CATALOG_FIREBASE_READY_IN_FLIGHT)return CATALOG_FIREBASE_READY_IN_FLIGHT;
+  CATALOG_FIREBASE_READY_IN_FLIGHT=(async()=>{
+    const localServices=catalogObject(readJSON('services.json',{})),localMeta=catalogObject(readJSON('category_meta.json',{})),localProviders=catalogObject(readJSON('provider_services.json',{})),localCfg=catalogObject(readJSON('catalog_settings.json',{}));
+    // Read the customer-facing catalog roots concurrently. The previous sequence waited for
+    // the large services tree before even starting metadata/order reads, then read the same
+    // optional roots again even when no write was needed. Parallel reads remove that serial
+    // latency while keeping SQLite as the only authority.
+    const [servicesRead,metaRead,providersRead,orderRead,versionRead,deletedSectionsRead,deletedFreeServicesRead]=await Promise.all([
+      catalogOptionalSQLiteRead('services',18000,null),
+      catalogOptionalSQLiteRead('categoryMeta',12000,localMeta),
+      catalogOptionalSQLiteRead('providerServices',12000,localProviders),
+      catalogOptionalSQLiteRead('settings/catalogOrder',10000,localCfg.catalogOrder||{}),
+      catalogOptionalSQLiteRead('settings/svcsVersion',8000,localCfg.firebaseSvcsVersion??null),
+      catalogOptionalSQLiteRead('settings/catalogDeletedSections',10000,localCfg.catalogDeletedSections||{}),
+      catalogOptionalSQLiteRead('settings/catalogDeletedFreeServices',9000,localCfg.catalogDeletedFreeServices||{})
+    ]);
+    if(!servicesRead.ok)throw new Error('تعذر قراءة خدمات SQLite الأساسية: '+String(servicesRead.error||'read_failed').slice(0,140));
+    const remoteServicesRaw=servicesRead.value;
+    const remoteServices=catalogObject(remoteServicesRaw);
+    if(!deletedSectionsRead.ok)throw new Error('تعذر قراءة سجل حذف الأقسام الدائم من SQLite؛ أوقفنا تحميل الكتالوج حتى لا تعود أقسام محذوفة من كاش قديم أو نسخة احتياطية. '+String(deletedSectionsRead.error||'').slice(0,120));
+    const remoteDeletedSections=mergeDeletionLedgers(deletedSectionsRead.value,localCfg.catalogDeletedSections||{});
+    const remoteDeletedFreeServices=mergeFreeServiceDeletionLedgers(deletedFreeServicesRead.ok?deletedFreeServicesRead.value:{},localCfg.catalogDeletedFreeServices||{});
+    const remoteMeta=metaRead.ok?catalogObject(metaRead.value):localMeta;
+    const remoteProviders=providersRead.ok?catalogObject(providersRead.value):localProviders;
+    const remoteOrderRaw=orderRead.ok?orderRead.value:(localCfg.catalogOrder||{});
+    const remoteVersion=versionRead.ok?versionRead.value:localCfg.firebaseSvcsVersion;
+    const orderObj=remoteOrderRaw&&typeof remoteOrderRaw==='object'&&!Array.isArray(remoteOrderRaw)?remoteOrderRaw:{};
+    const hasSavedOrder=(Array.isArray(orderObj.categories)&&orderObj.categories.length>0)||(orderObj.services&&typeof orderObj.services==='object'&&Object.keys(orderObj.services).length>0);
+    const hasVersion=remoteVersion!==null&&remoteVersion!==undefined&&String(remoteVersion).trim()!=='';
+    const allOptionalReadable=metaRead.ok&&providersRead.ok&&orderRead.ok&&versionRead.ok&&deletedSectionsRead.ok;
+    const remoteCatalogUninitialized=allOptionalReadable&&!hasVersion&&!Object.keys(remoteDeletedSections).length&&Object.keys(remoteServices).length===0&&Object.keys(catalogObject(metaRead.value)).length===0&&Object.keys(catalogObject(providersRead.value)).length===0&&!hasSavedOrder;
+    const remoteHasCatalogEvidence=Object.keys(remoteMeta).length>0||Object.keys(remoteProviders).length>0||Object.keys(remoteDeletedSections).length>0||hasSavedOrder||hasVersion;
+    // A catalog with a durable deletion ledger and no active rows is an intentionally
+    // emptied catalog, not an uninitialized database. Never repopulate it from an old
+    // Railway cache or backup after an administrator deleted the last section/services.
+    const safeLocalCatalogForLedger=filterCatalogByDeletionLedger({services:localServices,freeServices:readAdminFreeServices(),manualServices:readAdminManualServices(),categoryMeta:localMeta,providerServices:localProviders,settings:{...localCfg,catalogDeletedFreeServices:remoteDeletedFreeServices}},remoteDeletedSections);
+    const hasSurvivingLocalCatalog=Object.keys(safeLocalCatalogForLedger.services).length>0||Object.keys(safeLocalCatalogForLedger.freeServices).length>0||Object.keys(safeLocalCatalogForLedger.manualServices).length>0||Object.keys(safeLocalCatalogForLedger.categoryMeta).length>0;
+    // A version marker or provider credentials can remain after the last section is deleted.
+    // Those are not proof that a service/category catalog should be resurrected.
+    const tombstoneOnlyEmptyCatalog=!hasSurvivingLocalCatalog&&!Object.keys(remoteServices).length&&Object.keys(remoteDeletedSections).length>0&&Object.keys(remoteMeta).length===0&&!hasSavedOrder;
+    if(tombstoneOnlyEmptyCatalog){
+      await persistSQLiteCatalogPatch({'settings/catalogDeletedSections':remoteDeletedSections},{verify:true,atomic:true,timeoutMs:30000});
+      writeJSON('services.json',{});writeJSON('category_meta.json',{});writeJSON('provider_services.json',Object.keys(remoteProviders).length?remoteProviders:localProviders);
+      const localFree=readAdminFreeServices(),localManual=readAdminManualServices();
+      const filteredLocal=filterCatalogByDeletionLedger({services:{},freeServices:localFree,manualServices:localManual,categoryMeta:{},providerServices:{},settings:{...localCfg,catalogDeletedFreeServices:remoteDeletedFreeServices}},remoteDeletedSections);
+      writeJSON('free_services.json',filteredLocal.freeServices);writeJSON('manual_services.json',filteredLocal.manualServices);
+      localCfg.catalogDeletedSections=remoteDeletedSections;localCfg.catalogDeletedFreeServices=remoteDeletedFreeServices;localCfg.catalogOrder={categories:[],services:{}};if(remoteVersion!==null&&remoteVersion!==undefined)localCfg.firebaseSvcsVersion=remoteVersion;writeJSON('catalog_settings.json',localCfg);
+      SITE_SERVICE_IDS_DIRTY=true;ensureNumericSiteServiceIds();CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;CATALOG_FIREBASE_READY=true;
+      CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:0,intentionallyEmptyAfterDeletion:true,optionalReads:{categoryMeta:metaRead.ok,providerServices:providersRead.ok,catalogOrder:orderRead.ok,svcsVersion:versionRead.ok,catalogDeletedSections:deletedSectionsRead.ok,catalogDeletedFreeServices:deletedFreeServicesRead.ok},warnings:[]};
+      return {count:0,source:'firebase-deletion-ledger',storage:'sqlite',intentionallyEmptyAfterDeletion:true,warnings:[]};
+    }
+    // Empty and positively uninitialized SQLite is retried with bounded backoff.
+    // Do not mark it hydrated/verified and do not overwrite local snapshots on this path.
+    if(!Object.keys(remoteServices).length&&remoteCatalogUninitialized&&!Object.keys(localServices).length){
+      CATALOG_FIREBASE_EMPTY_UNINITIALIZED=true;
+      CATALOG_FIREBASE_READY=false;
+      const configured=Number(process.env.SADA_CATALOG_EMPTY_RETRY_MS||0);
+      const delay=Number.isFinite(configured)&&configured>=250?Math.min(30000,configured):CATALOG_EMPTY_RETRY_BACKOFF_MS[Math.min(CATALOG_EMPTY_RETRY_ATTEMPT,CATALOG_EMPTY_RETRY_BACKOFF_MS.length-1)];
+      CATALOG_EMPTY_RETRY_ATTEMPT=Math.min(CATALOG_EMPTY_RETRY_ATTEMPT+1,CATALOG_EMPTY_RETRY_BACKOFF_MS.length-1);
+      CATALOG_EMPTY_RETRY_AFTER=Date.now()+delay;
+      CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:0,emptyUninitialized:true,retryAfterMs:delay,optionalReads:{categoryMeta:true,providerServices:true,catalogOrder:true,svcsVersion:true},warnings:[]};
+      return {count:0,source:'firebase-empty-uninitialized',storage:'sqlite',emptyUninitialized:true,retryAfterMs:delay,warnings:[]};
+    }
+    if(!Object.keys(remoteServices).length&&!remoteCatalogUninitialized&&remoteHasCatalogEvidence){
+      // A previous release may have left a verified Railway Volume catalog cache while
+      // the SQLite services node was accidentally emptied. Recover only when the cache
+      // carries the exact service count and timestamp written after a successful SQLite
+      // read-back. Never upload an unverified/partial cache over SQLite.
+      const recovered=await recoverVerifiedLocalCatalogCacheToSQLite({
+        localServices,localMeta,localProviders,localCfg,remoteMeta,remoteProviders,
+        remoteOrderRaw,remoteServices,metaRead,providersRead,orderRead,versionRead,deletedSectionsRead
+      });
+      if(recovered){
+        writeJSON('services.json',recovered.services);
+        writeJSON('category_meta.json',recovered.categoryMeta);
+        writeJSON('provider_services.json',recovered.providerServices);
+        const cfg=readJSON('catalog_settings.json',{});
+        cfg.catalogOrder=recovered.catalogOrder;
+        cfg.catalogDeletedSections=recovered.deletedSections||remoteDeletedSections;
+        cfg.firebaseSvcsVersion=recovered.version;
+        cfg.firebaseCatalogLastVerifiedAt=nowISO();
+        cfg.firebaseCatalogLastVerifiedCounts={services:Object.keys(recovered.services).length,sections:Object.keys(recovered.categoryMeta).length};
+        cfg.firebaseCatalogRecoveredAt=nowISO();
+        cfg.firebaseCatalogRecoverySource='verified-railway-volume-cache';
+        writeJSON('catalog_settings.json',cfg);
+        SITE_SERVICE_IDS_DIRTY=true;ensureNumericSiteServiceIds();
+        const normalized=catalogObject(readJSON('services.json',{})),normalizedPatch={};
+        for(const [key,row] of Object.entries(normalized))if(!catalogValuesEqual(recovered.services[key]??null,row))normalizedPatch['services/'+key]=row;
+        if(Object.keys(normalizedPatch).length)await persistSQLiteCatalogPatch(normalizedPatch,{verify:true,batchSize:150});
+        CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;CATALOG_FIREBASE_READY=true;
+        CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(normalized).length,recoveredFromVerifiedLocalCache:true,optionalReads:{categoryMeta:true,providerServices:true,catalogOrder:true,svcsVersion:true},warnings:[]};
+        console.warn('[CATALOG_RECOVERY] Restored '+Object.keys(normalized).length+' previously verified services from persistent Railway cache to SQLite.');
+        return {count:Object.keys(normalized).length,source:'verified-railway-volume-cache',storage:'sqlite',recoveredFromVerifiedCache:true,warnings:[]};
+      }
+      throw new Error('SQLite أعاد مسار services فارغاً رغم وجود مؤشرات كتالوج محفوظة. لم نستبدل الخدمات ولم نعلن الكتالوج فارغاً، ولم تُحذف أي بيانات. '+(Object.keys(localServices).length?'يوجد كاش خدمات محلي لكنه لا يطابق سجل التحقق السابق؛ أوقفنا رفعه تلقائياً لحماية البيانات.':'لا توجد نسخة خدمات محلية موثّقة على Railway؛ يلزم استرجاع نسخة JSON سابقة قبل اعتبار الخدمات القديمة مستعادة.')+' تحقق من رابط قاعدة SQLite ومسار البيانات وصلاحيات القراءة.');
+    }
+    // Never replace a non-empty local catalogue with an empty/failed SQLite root. A one-time
+    // local migration is allowed only when every SQLite catalogue marker has been read and
+    // the database is positively confirmed as uninitialized.
+    if(!Object.keys(remoteServices).length&&Object.keys(localServices).length&&!remoteCatalogUninitialized){
+      throw new Error('SQLite أعاد services فارغاً مع وجود '+Object.keys(localServices).length+' خدمة محفوظة محلياً. لم نستبدل الخدمات ولم نكتب فوق أي بيانات.');
+    }
+    if(!Object.keys(remoteServices).length&&!Object.keys(localServices).length&&!allOptionalReadable){
+      throw new Error('تعذر التحقق من حالة كتالوج SQLite؛ لم نعتبر قاعدة البيانات فارغة ولم نغيّر أي بيانات.');
+    }
+    const rawMergedServices=remoteCatalogUninitialized?{...localServices,...remoteServices}:remoteServices;
+    const rawMergedMeta=remoteCatalogUninitialized?{...localMeta,...remoteMeta}:remoteMeta;
+    const rawMergedProviders=remoteCatalogUninitialized?{...localProviders,...remoteProviders}:remoteProviders;
+    const rawMergedOrder=catalogMergeOrder(remoteOrderRaw,remoteCatalogUninitialized?localCfg.catalogOrder:null,rawMergedMeta,rawMergedServices);
+    const protectedCatalog=filterCatalogByDeletionLedger({services:rawMergedServices,categoryMeta:dedupeCatalogCategoryMeta(rawMergedMeta),providerServices:rawMergedProviders,settings:{catalogOrder:rawMergedOrder}},remoteDeletedSections);
+    const mergedServices=catalogObject(protectedCatalog.services);
+    const mergedMeta=dedupeCatalogCategoryMeta(protectedCatalog.categoryMeta);
+    const mergedProviders=catalogObject(protectedCatalog.providerServices);
+    const mergedOrder=catalogMergeOrder(protectedCatalog.settings.catalogOrder||rawMergedOrder,remoteCatalogUninitialized?localCfg.catalogOrder:null,mergedMeta,mergedServices);
+    const patch={};
+    // Enforce the deletion ledger on SQLite itself as well as in memory. This also removes
+    // duplicate metadata keys that normalize to the same visible category label.
+    for(const [key,row] of Object.entries(remoteServices))if(!Object.prototype.hasOwnProperty.call(mergedServices,key))patch['services/'+key]=null;else if(!catalogValuesEqual(row,mergedServices[key]))patch['services/'+key]=mergedServices[key];
+    for(const [key,row] of Object.entries(remoteMeta))if(!Object.prototype.hasOwnProperty.call(mergedMeta,key))patch['categoryMeta/'+key]=null;else if(!catalogValuesEqual(row,mergedMeta[key]))patch['categoryMeta/'+key]=mergedMeta[key];
+    if(!catalogValuesEqual(deletedSectionsRead.value??{},remoteDeletedSections))patch['settings/catalogDeletedSections']=remoteDeletedSections;
+    if(remoteCatalogUninitialized){
+      for(const [key,row] of Object.entries(mergedServices))if(!Object.prototype.hasOwnProperty.call(remoteServices,key))patch['services/'+key]=row;
+      for(const [key,row] of Object.entries(mergedMeta))if(!catalogValuesEqual(remoteMeta[key]??null,row))patch['categoryMeta/'+key]=row;
+      for(const [key,row] of Object.entries(mergedProviders))if(!Object.prototype.hasOwnProperty.call(remoteProviders,key))patch['providerServices/'+key]=row;
+    }
+    // Never write an optional node using a local fallback when its SQLite read failed.
+    if(orderRead.ok&&!catalogValuesEqual(orderRead.value??null,mergedOrder))patch['settings/catalogOrder']=mergedOrder;
+    const freshVersion=String(Date.now());
+    if(versionRead.ok&&(Object.keys(patch).length||!hasVersion))patch['settings/svcsVersion']=freshVersion;
+    // No catalog mutation means the first parallel SQLite reads are already the verified
+    // source for this hydration. Only perform read-back when we actually wrote a repair/migration.
+    let finalServicesRaw=remoteServicesRaw;
+    let finalMetaRead=metaRead,finalProvidersRead=providersRead,finalOrderRead=orderRead,finalVersionRead=versionRead,finalDeletedSectionsRead=deletedSectionsRead;
+    if(Object.keys(patch).length){
+      await persistSQLiteCatalogPatch(patch,{verify:true,batchSize:150});
+      const [servicesAfter,metaAfter,providersAfter,orderAfter,versionAfter,deletedAfter]=await Promise.all([
+        catalogOptionalSQLiteRead('services',18000,null),
+        catalogOptionalSQLiteRead('categoryMeta',12000,mergedMeta),
+        catalogOptionalSQLiteRead('providerServices',12000,mergedProviders),
+        catalogOptionalSQLiteRead('settings/catalogOrder',10000,mergedOrder),
+        catalogOptionalSQLiteRead('settings/svcsVersion',8000,freshVersion||remoteVersion),
+        catalogOptionalSQLiteRead('settings/catalogDeletedSections',10000,remoteDeletedSections)
+      ]);
+      if(!servicesAfter.ok)throw new Error('تعذر التحقق من قراءة الخدمات بعد تحديث SQLite.');
+      finalServicesRaw=servicesAfter.value;
+      finalMetaRead=metaAfter;finalProvidersRead=providersAfter;finalOrderRead=orderAfter;finalVersionRead=versionAfter;finalDeletedSectionsRead=deletedAfter;
+    }
+    if(!finalDeletedSectionsRead.ok||!catalogValuesEqual(finalDeletedSectionsRead.value??{},remoteDeletedSections))throw new Error('لم يتم التحقق من سجل حذف الأقسام الدائم بعد تحميل الكتالوج.');
+    const finalServices=catalogObject(finalServicesRaw);
+    const finalMeta=finalMetaRead.ok?catalogObject(finalMetaRead.value):mergedMeta;
+    const finalProviders=finalProvidersRead.ok?catalogObject(finalProvidersRead.value):mergedProviders;
+    const finalOrder=finalOrderRead.ok?finalOrderRead.value:mergedOrder;
+    const finalVersion=finalVersionRead.ok?finalVersionRead.value:remoteVersion;
+    if(Object.keys(remoteServices).length&&!Object.keys(finalServices).length&&!(Object.keys(remoteServices).length>0&&Object.keys(remoteDeletedSections).length>0&&filteredCatalog.removedServices>=Object.keys(remoteServices).length))throw new Error('لم نتمكن من تأكيد قراءة الخدمات من SQLite بعد التهيئة؛ بقيت النسخة المحلية دون استبدال.');
+    if(remoteCatalogUninitialized)for(const key of Object.keys(mergedServices))if(!Object.prototype.hasOwnProperty.call(finalServices,key))throw new Error('فشل التحقق من ترحيل الخدمة '+key+' إلى SQLite.');
+    writeJSON('services.json',finalServices);writeJSON('category_meta.json',finalMeta);writeJSON('provider_services.json',finalProviders);
+    const currentSettings=readJSON('catalog_settings.json',{});
+    const safeFree=filterCatalogByDeletionLedger({freeServices:readAdminFreeServices(),settings:{...currentSettings,catalogDeletedFreeServices:remoteDeletedFreeServices}},remoteDeletedSections).freeServices;
+    const safeManual=filterCatalogByDeletionLedger({manualServices:readAdminManualServices()},remoteDeletedSections).manualServices;
+    writeJSON('free_services.json',safeFree);writeJSON('manual_services.json',safeManual);
+    const cfg=currentSettings;cfg.catalogOrder=catalogMergeOrder(finalOrder,remoteCatalogUninitialized?mergedOrder:null,finalMeta,finalServices);cfg.catalogDeletedSections=remoteDeletedSections;cfg.catalogDeletedFreeServices=remoteDeletedFreeServices;if(finalVersion!==null&&finalVersion!==undefined)cfg.firebaseSvcsVersion=finalVersion;cfg.firebaseCatalogLastVerifiedAt=nowISO();cfg.firebaseCatalogLastVerifiedCounts={services:Object.keys(finalServices).length,sections:Object.keys(finalMeta).length};writeJSON('catalog_settings.json',cfg);
+    SITE_SERVICE_IDS_DIRTY=true;ensureNumericSiteServiceIds();
+    const normalized=catalogObject(readJSON('services.json',{})),normalizedPatch={};for(const [key,row] of Object.entries(normalized))if(!catalogValuesEqual(finalServices[key]??null,row))normalizedPatch['services/'+key]=row;
+    if(Object.keys(normalizedPatch).length)await persistSQLiteCatalogPatch(normalizedPatch,{verify:true,batchSize:150});
+    const warnings=[catalogOptionalWarning('categoryMeta',metaRead),catalogOptionalWarning('providerServices',providersRead),catalogOptionalWarning('settings/catalogOrder',orderRead),catalogOptionalWarning('settings/svcsVersion',versionRead),catalogOptionalWarning('categoryMeta read-back',finalMetaRead),catalogOptionalWarning('catalogOrder read-back',finalOrderRead)].filter(Boolean);
+    CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(normalized).length,optionalReads:{categoryMeta:metaRead.ok&&finalMetaRead.ok,providerServices:providersRead.ok&&finalProvidersRead.ok,catalogOrder:orderRead.ok&&finalOrderRead.ok,svcsVersion:versionRead.ok&&finalVersionRead.ok,catalogDeletedSections:deletedSectionsRead.ok&&finalDeletedSectionsRead.ok,catalogDeletedFreeServices:deletedFreeServicesRead.ok},warnings};
+    CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;CATALOG_FIREBASE_READY=true;
+    return {count:Object.keys(normalized).length,source:'firebase',storage:'sqlite',warnings};
+  })();
+  try{return await CATALOG_FIREBASE_READY_IN_FLIGHT;}finally{CATALOG_FIREBASE_READY_IN_FLIGHT=null;}
+}
+
+function catalogPathToSQLite(rawPath){
+  const spec=catalogPathSpec(rawPath);if(!spec)return null;
+  const p=String(rawPath||'').split('/').filter(Boolean);
+  if(spec.bucket==='services'||spec.bucket==='categoryMeta'||spec.bucket==='providerServices')return p.join('/');
+  if(spec.bucket==='settings'&&['catalogOrder','svcsVersion'].includes(p[1]))return 'settings/'+p[1];
+  return null;
+}
+async function persistCatalogPathMutation(rawPath,mode,value){
+  const spec=catalogPathSpec(rawPath),remotePath=catalogPathToSQLite(rawPath);if(!spec||!remotePath)throw new Error('مسار الكتالوج غير قابل للحفظ في SQLite.');
+  const localRoot=()=>readJSON(spec.file,{});
+  let expected=null;
+  if(spec.bucket==='services'||spec.bucket==='categoryMeta'||spec.bucket==='providerServices'){
+    if(!spec.parts.length){if(mode==='remove'){expected=null;await firebaseDeleteJson(remotePath,20000);}else{expected=localRoot();await firebaseWriteJson(remotePath,expected,20000);}}
+    else {let cursor=localRoot();for(const part of spec.parts)cursor=cursor&&typeof cursor==='object'?cursor[part]:null;expected=cursor===undefined?null:cursor;if(mode==='remove'||expected===null)await firebaseDeleteJson(remotePath,12000);else await firebaseWriteJson(remotePath,expected,15000);}
+  }else if(spec.bucket==='settings'){
+    const cfg=localRoot();expected=spec.parts[0]==='catalogOrder'?cfg.catalogOrder:spec.parts[0]==='svcsVersion'?(value??cfg.svcsVersion):value;
+    if(expected===null||expected===undefined)await firebaseDeleteJson(remotePath,9000);else await firebaseWriteJson(remotePath,expected,12000);
+  }
+  const actual=await firebaseGetJson(remotePath,10000);if(!catalogValuesEqual(actual,expected))throw new Error('لم يؤكد SQLite حفظ '+remotePath+'.');
+  return {path:remotePath,verified:true};
+}
+async function persistCatalogBatchToSQLite(updates){
+  const patch={};for(const [rawPath,value] of Object.entries(updates||{})){
+    const remotePath=catalogPathToSQLite(rawPath),spec=catalogPathSpec(rawPath);if(!remotePath||!spec)throw new Error('مسار غير مسموح في دفعة الكتالوج: '+rawPath);
+    if(value===null||value===undefined){patch[remotePath]=null;continue;}
+    if(!spec.parts.length){patch[remotePath]=readJSON(spec.file,{});continue;}
+    let cursor=readJSON(spec.file,{});for(const part of spec.parts)cursor=cursor&&typeof cursor==='object'?cursor[part]:null;
+    patch[remotePath]=cursor===undefined?null:cursor;
+  }
+  const affectsCatalog=Object.keys(updates||{}).some(raw=>{const spec=catalogPathSpec(raw);return spec&&(spec.bucket==='services'||spec.bucket==='categoryMeta');});
+  if(affectsCatalog){const cfg=readJSON('catalog_settings.json',{});if(cfg.catalogOrder)patch['settings/catalogOrder']=cfg.catalogOrder;patch['settings/svcsVersion']=String(Date.now());}
+  await persistSQLiteCatalogPatch(patch,{verify:true,batchSize:150});rebuildLocalPlatformIndexes();return {count:Object.keys(patch).length,verified:true};
+}
+
+function catalogApplyBatch(updates){
+  if(!updates||typeof updates!=='object'||Array.isArray(updates))return {ok:false,error:'قائمة تحديثات الكتالوج غير صالحة'};
+  const entries=Object.entries(updates);if(!entries.length||entries.length>10000)return {ok:false,error:'عدد تحديثات الكتالوج غير صالح'};
+  const validated=[];for(const [p,v] of entries){const spec=catalogPathSpec(p);if(!spec)return {ok:false,error:'يتضمن التحديث مساراً غير مسموح: '+String(p).slice(0,100)};if(v===undefined)return {ok:false,error:'قيمة تحديث مفقودة'};if(!spec.parts.length&&(!v||typeof v!=='object'||Array.isArray(v)))return {ok:false,error:'قيمة الكتالوج يجب أن تكون كائناً'};validated.push({path:p,value:v,spec});}
+  const beforeServices=readJSON('services.json',{}),roots=new Map(),serviceKeys=new Set();
+  for(const item of validated){const {spec,path:rawPath,value}=item;if(!roots.has(spec.file))roots.set(spec.file,readJSON(spec.file,{}));let root=roots.get(spec.file);
+    if(!spec.parts.length){roots.set(spec.file,{...value});continue;}
+    let parent=root;for(let i=0;i<spec.parts.length-1;i++){const part=spec.parts[i];if(!parent[part]||typeof parent[part]!=='object'||Array.isArray(parent[part]))parent[part]={};parent=parent[part];}
+    if(value===null||value===undefined)delete parent[spec.parts[spec.parts.length-1]];else parent[spec.parts[spec.parts.length-1]]=value;
+    if(spec.bucket==='services'&&spec.parts.length===1)serviceKeys.add(spec.parts[0]);
+  }
+  // Keep pinned category precedence even when a batch includes an explicit sort update.
+  if(roots.has('catalog_settings.json')){const c=roots.get('catalog_settings.json');if(c.catalogOrder)c.catalogOrder=canonicalCatalogOrder(c.catalogOrder,roots.get('category_meta.json')||readJSON('category_meta.json',{}));}
+  for(const [file,root] of roots)writeJSON(file,root);
+  if(roots.has('services.json')){ensureNumericSiteServiceIds();markCatalogSeeded();const after=readJSON('services.json',{});const changes=[];
+    if(serviceKeys.size){for(const key of serviceKeys)changes.push({key,oldRow:beforeServices?.[key]||null,newRow:after?.[key]||null});}
+    else if(!validated.some(x=>x.spec.bucket==='services'&&x.spec.parts.length>0)){const keys=new Set([...Object.keys(beforeServices||{}),...Object.keys(after||{})]);for(const key of keys)if(JSON.stringify(beforeServices?.[key]||null)!==JSON.stringify(after?.[key]||null))changes.push({key,oldRow:beforeServices?.[key]||null,newRow:after?.[key]||null});}
+    syncCatalogServiceOrderChanges(changes);
+  }
+  invalidateCatalogSnapshotCache();
+  // Re-run canonical ordering after possible new category metadata and service memberships.
+  const cfg=readJSON('catalog_settings.json',{});if(cfg.catalogOrder){const normalized=canonicalCatalogOrder(cfg.catalogOrder,readJSON('category_meta.json',{}));if(JSON.stringify(normalized)!==JSON.stringify(cfg.catalogOrder)){cfg.catalogOrder=normalized;writeJSON('catalog_settings.json',cfg);}}
+  return {ok:true,count:entries.length,storage:'hosting-json'};
+}
+function warmPublicCatalogSnapshotCache(){
+  // Build the public customer snapshot during the post-listen warmup, not when the
+  // first customer opens the order page. Use identity encoding internally so startup
+  // does not waste CPU compressing a response that is immediately discarded.
+  return new Promise(resolve=>{
+    let settled=false;const finish=value=>{if(settled)return;settled=true;resolve(value);};
+    const request=http.get({hostname:'127.0.0.1',port:Number(PORT),path:'/api/catalog/snapshot',method:'GET',headers:{'Accept':'application/json','Accept-Encoding':'identity','Connection':'close'}},response=>{
+      response.resume();response.once('end',()=>finish({status:response.statusCode}));
+    });
+    request.setTimeout(15000,()=>{request.destroy(new Error('catalog snapshot warmup timeout'));});
+    request.once('error',error=>finish({error:String(error.message||error).slice(0,140)}));
+  });
+}
+
+function json(res, status, obj, extra={}) {
+  res.statusCode = status;
+  res.setHeader('Content-Type','application/json; charset=utf-8');
+  res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
+  for (const [k,v] of Object.entries(extra)) res.setHeader(k,v);
+  const raw=Buffer.from(JSON.stringify(obj));
+  let body=raw, encoding='';
+  // Compress larger API lists (users/orders/services) to avoid slow mobile downloads.
+  // Auth/session and secret-bearing endpoints opt out in the request dispatcher.
+  if(res._allowJsonCompression!==false && raw.length>=2048){
+    const ae=String(res._acceptEncoding||'');
+    try{
+      // Prefer Brotli for large catalog payloads when the client advertises it.
+      // On the real 1,629-service backup, Brotli Q4 was almost as fast as Gzip Q1
+      // locally while sending about one quarter of the bytes over mobile networks.
+      // Respect explicit q=0 and quality weights; fall back to Gzip Q6 for older clients.
+      const quality=(name)=>{const m=ae.match(new RegExp('(?:^|,)\\s*'+name+'(?:\\s*;\\s*q=([0-9.]+))?','i'));return !m?0:(m[1]===undefined?1:Math.max(0,Math.min(1,Number(m[1])||0)));};
+      const brQ=quality('br'),gzipQ=quality('gzip');
+      if(brQ>0&&brQ>=gzipQ){
+        body=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});encoding='br';
+      }else if(gzipQ>0){
+        body=zlib.gzipSync(raw,{level:6});encoding='gzip';
+      }else if(brQ>0){
+        body=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});encoding='br';
+      }
+    }catch(_){body=raw;encoding='';}
+  }
+  res.setHeader('Vary','Accept-Encoding');
+  if(encoding)res.setHeader('Content-Encoding',encoding);
+  res.setHeader('Content-Length',String(body.length));
+  res.end(body);
+}
+function parseCookies(req){
+  const out={};
+  for(const part of String(req.headers.cookie||'').split(';')){
+    const i=part.indexOf('='); if(i<0) continue;
+    try{ out[part.slice(0,i).trim()] = decodeURIComponent(part.slice(i+1).trim()); }catch(_){}
+  }
+  return out;
+}
+function sid(req){
+  const header=String(req.headers[SESSION_TOKEN_HEADER]||'').trim();
+  if(header) return header;
+  const auth=String(req.headers.authorization||'').trim();
+  if(/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i,'').trim();
+  return parseCookies(req)[SESSION_COOKIE] || '';
+}
+function sessionSig(payload){ return crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest('base64url'); }
+function issueProviderOrderTrackingToken({username,providerId,providerOrderId,siteOrderId}){
+  const claims={v:1,username:String(username||''),providerId:String(providerId||''),providerOrderId:String(providerOrderId||''),siteOrderId:String(siteOrderId||''),issuedAt:Date.now()};
+  if(!claims.username||!claims.providerId||!claims.providerOrderId||!claims.siteOrderId) return '';
+  const payload=Buffer.from(JSON.stringify(claims),'utf8').toString('base64url');
+  return payload+'.'+sessionSig(payload);
+}
+function verifyProviderOrderTrackingToken(token,expected={}){
+  const parts=String(token||'').split('.'); if(parts.length!==2||!parts[0]||!parts[1])return null;
+  if(!safeEqual(parts[1],sessionSig(parts[0])))return null;
+  try{
+    const c=JSON.parse(Buffer.from(parts[0],'base64url').toString('utf8'));
+    if(!c||c.v!==1||!c.username||!c.providerId||!c.providerOrderId||!c.siteOrderId)return null;
+    for(const [claim,key] of [['username','username'],['providerId','providerId'],['providerOrderId','providerOrderId'],['siteOrderId','siteOrderId']]){
+      const want=String(expected[key]||''); if(want && String(c[claim])!==want)return null;
+    }
+    return c;
+  }catch(_){return null;}
+}
+function encodeSession(value){
+  const payload=Buffer.from(JSON.stringify({...value,iat:Date.now()}),'utf8').toString('base64url');
+  return payload+'.'+sessionSig(payload);
+}
+function decodeSession(token){
+  const [payload,sig]=String(token||'').split('.');
+  if(!payload||!sig) return null;
+  if(!safeEqual(sig,sessionSig(payload))) return null;
+  try{
+    const v=JSON.parse(Buffer.from(payload,'base64url').toString('utf8'));
+    if(!v||!v.username||Date.now()-Number(v.iat||0)>SESSION_TTL_MS)return null;
+    return v;
+  }catch(_){return null;}
+}
+function isSadaAdminBannedAccount(user){
+  if(!user||typeof user!=='object')return false;
+  const status=String(user.status||user.accountStatus||'').trim().toLowerCase();
+  return user.adminBanned===true||user.siteBanned===true||user.banned===true||status==='banned';
+}
+const SADA_ADMIN_BANNED_USERNAMES=new Set();
+const USER_BAN_STATUS_CACHE=new Map();
+const USER_BAN_STATUS_INFLIGHT=new Map();
+const USER_BAN_STATUS_TTL_MS=1800;
+async function verifyCurrentUserBanStatus(username){
+  const canonical=String(username||'').trim(),key=canonical.toLowerCase();

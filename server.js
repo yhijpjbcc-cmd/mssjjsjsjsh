@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R28.5-CATALOG-CACHE-BOOT-20261207';
+const BUILD_ID = 'SADA-4.0-R28.6-WEB-FAST-REVALIDATE-20261207';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -727,8 +727,11 @@ function withCatalogMutationLock(fn){
 const CATALOG_SNAPSHOT_CACHE = new Map();
 const CATALOG_SNAPSHOT_IN_FLIGHT = new Map();
 let CATALOG_SNAPSHOT_EPOCH = 0;
+// Monotonic per-process revision lets open browsers detect catalog mutations cheaply.
+let CATALOG_SNAPSHOT_REVISION = 1;
 function invalidateCatalogSnapshotCache(){
   CATALOG_SNAPSHOT_EPOCH++;
+  CATALOG_SNAPSHOT_REVISION++;
   CATALOG_SNAPSHOT_CACHE.clear();
   CATALOG_SNAPSHOT_IN_FLIGHT.clear();
 }
@@ -1932,30 +1935,39 @@ function warmPublicCatalogSnapshotCache(){
   });
 }
 
+const JSON_RESPONSE_ENCODING_CACHE = new WeakMap();
+const JSON_RESPONSE_CACHEABLE_OBJECTS = new WeakSet();
 function json(res, status, obj, extra={}) {
   res.statusCode = status;
   res.setHeader('Content-Type','application/json; charset=utf-8');
   res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
   for (const [k,v] of Object.entries(extra)) res.setHeader(k,v);
-  const raw=Buffer.from(JSON.stringify(obj));
+  let representation=null;
+  const cacheable=!!(obj&&typeof obj==='object'&&JSON_RESPONSE_CACHEABLE_OBJECTS.has(obj));
+  if(cacheable)representation=JSON_RESPONSE_ENCODING_CACHE.get(obj)||null;
+  if(!representation){
+    representation={raw:Buffer.from(JSON.stringify(obj)),br:null,gzip:null};
+    if(cacheable)JSON_RESPONSE_ENCODING_CACHE.set(obj,representation);
+  }
+  const raw=representation.raw;
   let body=raw, encoding='';
   // Compress larger API lists (users/orders/services) to avoid slow mobile downloads.
-  // Auth/session and secret-bearing endpoints opt out in the request dispatcher.
+  // Immutable response objects (notably the shared catalog snapshot) retain their
+  // serialized/compressed forms so cache hits do not repeat JSON.stringify or Brotli.
   if(res._allowJsonCompression!==false && raw.length>=2048){
     const ae=String(res._acceptEncoding||'');
     try{
-      // Prefer Brotli for large catalog payloads when the client advertises it.
-      // On the real 1,629-service backup, Brotli Q4 was almost as fast as Gzip Q1
-      // locally while sending about one quarter of the bytes over mobile networks.
-      // Respect explicit q=0 and quality weights; fall back to Gzip Q6 for older clients.
       const quality=(name)=>{const m=ae.match(new RegExp('(?:^|,)\\s*'+name+'(?:\\s*;\\s*q=([0-9.]+))?','i'));return !m?0:(m[1]===undefined?1:Math.max(0,Math.min(1,Number(m[1])||0)));};
       const brQ=quality('br'),gzipQ=quality('gzip');
       if(brQ>0&&brQ>=gzipQ){
-        body=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});encoding='br';
+        if(!representation.br)representation.br=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});
+        body=representation.br;encoding='br';
       }else if(gzipQ>0){
-        body=zlib.gzipSync(raw,{level:6});encoding='gzip';
+        if(!representation.gzip)representation.gzip=zlib.gzipSync(raw,{level:6});
+        body=representation.gzip;encoding='gzip';
       }else if(brQ>0){
-        body=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});encoding='br';
+        if(!representation.br)representation.br=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}});
+        body=representation.br;encoding='br';
       }
     }catch(_){body=raw;encoding='';}
   }
@@ -10029,7 +10041,7 @@ async function routeAPI(req,res,urlObj){
     const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
     res.setHeader('Cache-Control','no-store, max-age=0');
     res.setHeader('Pragma','no-cache');
-    return json(res,200,{ok:true,catalogVersion:String(catalogSettings.firebaseSvcsVersion??''),verifiedAt:catalogSettings.firebaseCatalogLastVerifiedAt||null,source:LOCAL_DATABASE_PRIMARY?'sqlite-local-primary':(catalogSettings.firebaseSvcsVersion!==undefined?'firebase-verified-server-mirror':'uninitialized')});
+    return json(res,200,{ok:true,catalogVersion:String(catalogSettings.firebaseSvcsVersion??''),catalogRevision:BUILD_ID+':'+CATALOG_SNAPSHOT_REVISION,verifiedAt:catalogSettings.firebaseCatalogLastVerifiedAt||null,source:LOCAL_DATABASE_PRIMARY?'sqlite-local-primary':(catalogSettings.firebaseSvcsVersion!==undefined?'firebase-verified-server-mirror':'uninitialized')});
   }
 
   if(p==='/api/catalog/snapshot'&&req.method==='GET'){
@@ -10039,7 +10051,7 @@ async function routeAPI(req,res,urlObj){
     const force=urlObj.searchParams.get('fresh')==='1';
     const snapshotEpoch=CATALOG_SNAPSHOT_EPOCH;
     const cached=CATALOG_SNAPSHOT_CACHE.get(cacheKey);
-    if(!force&&cached&&Date.now()-cached.at<60000)return json(res,200,{...cached.payload,cached:true});
+    if(!force&&cached&&Date.now()-cached.at<60000)return json(res,200,cached.payload);
     let pending=null,ownsPending=false;
     try{
       pending=!force?CATALOG_SNAPSHOT_IN_FLIGHT.get(cacheKey):null;
@@ -10093,12 +10105,15 @@ async function routeAPI(req,res,urlObj){
           const displayServices=Object.fromEntries(Object.entries(projectedServices).map(([key,row])=>[key,role==='admin'?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row));
           const displayCategoryMeta=Object.fromEntries(Object.entries(categoryMeta).map(([key,meta])=>[key,role==='admin'?{...meta,name:decodeCatalogDisplayLabel(meta?.name,key)}:publicCategoryMetaRow(meta,key)]).filter(([,row])=>!!row));
           normalizedOrder.categories=Array.isArray(normalizedOrder.categories)?[...new Map(normalizedOrder.categories.map(name=>decodeCatalogDisplayLabel(name)).filter(Boolean).map(name=>[normalizeCatalogLabel(name),name]).filter(([key])=>key)).values()]:[];
-          return {ok:true,value:{services:displayServices,categoryMeta:displayCategoryMeta,catalogOrder:normalizedOrder,catalogVersion:String(catalogObject(readJSON('catalog_settings.json',{})).firebaseSvcsVersion??''),servicesCount:Object.keys(services).length,databaseServicesCount,publicVisibleCount,catalogHydrated:(CATALOG_FIREBASE_READY===true&&CATALOG_HYDRATION_DIAGNOSTICS.servicesRead===true)||catalogSeed?.fastCache===true,catalogEmptyUninitialized:catalogSeed?.emptyUninitialized===true,catalogRetryAfterMs:Number(catalogSeed?.retryAfterMs||0),freeServicesPending},source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',counts:{services:Object.keys(services).length,databaseServices:databaseServicesCount,publicVisible:publicVisibleCount,categories:Object.keys(categoryMeta).length},verifiedAt:nowISO(),warning:''};
+          return {ok:true,value:{services:displayServices,categoryMeta:displayCategoryMeta,catalogOrder:normalizedOrder,catalogVersion:String(catalogObject(readJSON('catalog_settings.json',{})).firebaseSvcsVersion??''),catalogRevision:BUILD_ID+':'+CATALOG_SNAPSHOT_REVISION,servicesCount:Object.keys(services).length,databaseServicesCount,publicVisibleCount,catalogHydrated:(CATALOG_FIREBASE_READY===true&&CATALOG_HYDRATION_DIAGNOSTICS.servicesRead===true)||catalogSeed?.fastCache===true,catalogEmptyUninitialized:catalogSeed?.emptyUninitialized===true,catalogRetryAfterMs:Number(catalogSeed?.retryAfterMs||0),freeServicesPending},source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',counts:{services:Object.keys(services).length,databaseServices:databaseServicesCount,publicVisible:publicVisibleCount,categories:Object.keys(categoryMeta).length},verifiedAt:nowISO(),warning:''};
         })();
         if(!force){CATALOG_SNAPSHOT_IN_FLIGHT.set(cacheKey,pending);ownsPending=true;}
       }
       const payload=await pending;
-      if(!force&&snapshotEpoch===CATALOG_SNAPSHOT_EPOCH&&payload?.value?.catalogEmptyUninitialized!==true)CATALOG_SNAPSHOT_CACHE.set(cacheKey,{at:Date.now(),payload});
+      if(!force&&snapshotEpoch===CATALOG_SNAPSHOT_EPOCH&&payload?.value?.catalogEmptyUninitialized!==true){
+        CATALOG_SNAPSHOT_CACHE.set(cacheKey,{at:Date.now(),payload});
+        JSON_RESPONSE_CACHEABLE_OBJECTS.add(payload);
+      }
       return json(res,200,payload);
     }catch(e){
       return json(res,503,{ok:false,error:(LOCAL_DATABASE_PRIMARY?'تعذر تحميل لقطة الخدمات والأقسام من SQLite: ':'تعذر تحميل لقطة الخدمات والأقسام الموثوقة من SQLite: ')+String(e.message||e).slice(0,200),source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase'});
@@ -13541,21 +13556,23 @@ function serveStatic(req,res,urlObj){
     staticRecord(file,st,ext,(readErr,record)=>{
       if(readErr)return json(res,404,{error:'Not found'});
       res.setHeader('Content-Type',MIME[ext]||'application/octet-stream');res.setHeader('Last-Modified',record.lastModified);res.setHeader('Vary','Accept-Encoding');
-      // The application shell and executable assets are never served from a stale browser/CDN cache.
-      // This avoids old login shells being reused after release deployment; immutable media stays cacheable.
-      const forceFresh=['.html','.js','.css','.json','.webmanifest'].includes(ext);
-      res.setHeader('Cache-Control',forceFresh?'no-store, no-cache, must-revalidate, max-age=0':'public, max-age=300, must-revalidate');
-      if(forceFresh){res.setHeader('CDN-Cache-Control','no-store');res.setHeader('Surrogate-Control','no-store');res.setHeader('Pragma','no-cache');res.setHeader('Expires','0');}
+      // Dynamic application assets are stored by the browser but must be revalidated
+      // on each navigation. CDN caches remain disabled for these paths so a release
+      // can never be hidden behind a stale edge copy.
+      const mustRevalidate=['.html','.js','.css','.json','.webmanifest'].includes(ext);
+      res.setHeader('Cache-Control',mustRevalidate?'no-cache, must-revalidate, max-age=0':'public, max-age=300, must-revalidate');
+      if(mustRevalidate){res.setHeader('CDN-Cache-Control','no-store');res.setHeader('Surrogate-Control','no-store');res.setHeader('Pragma','no-cache');res.setHeader('Expires','0');}
       let body=record.raw,encoding='';const ae=String(req.headers['accept-encoding']||'');
       if(record.br&&/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.br;encoding='br';}
       else if(record.gzip&&/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.gzip;encoding='gzip';}
-      // HTML uses a release-sensitive ETag and revalidates every visit; only executable assets are force-fresh.
+      // SHA-based validators are honored for HTML, scripts, styles and JSON too.
+      // Unchanged assets return an empty 304; changed assets return the new content.
       const etagKey=encoding||'raw';record.etags=record.etags||{raw:record.etag};
       if(!record.etags[etagKey])record.etags[etagKey]='"'+crypto.createHash('sha1').update(body).digest('hex')+'"';
       const selectedEtag=record.etags[etagKey];res.setHeader('ETag',selectedEtag);
       const inm=String(req.headers['if-none-match']||'');const ims=String(req.headers['if-modified-since']||'');
-      if(!forceFresh&&inm&&(inm.split(',').map(x=>x.trim()).includes(selectedEtag)||inm.trim()==='*')){res.statusCode=304;return res.end();}
-      if(!forceFresh&&!inm&&ims&&Number.isFinite(Date.parse(ims))&&Math.floor(st.mtimeMs/1000)<=Math.floor(Date.parse(ims)/1000)){res.statusCode=304;return res.end();}
+      if(inm&&(inm.split(',').map(x=>x.trim()).includes(selectedEtag)||inm.trim()==='*')){res.statusCode=304;return res.end();}
+      if(!inm&&ims&&Number.isFinite(Date.parse(ims))&&Math.floor(st.mtimeMs/1000)<=Math.floor(Date.parse(ims)/1000)){res.statusCode=304;return res.end();}
       if(encoding)res.setHeader('Content-Encoding',encoding);
       res.statusCode=200;res.setHeader('Content-Length',String(body.length));
       if(req.method==='HEAD')return res.end();
