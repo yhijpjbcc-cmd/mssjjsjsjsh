@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.9-RAILWAY-OOM-HOTFIX-20261207';
+const BUILD_ID = 'SADA-4.0-R27.9-CLEAN-RAILWAY-RELEASE-20261207-2';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -730,12 +730,16 @@ function withCatalogMutationLock(fn){
 const CATALOG_SNAPSHOT_CACHE = new Map();
 const CATALOG_SNAPSHOT_IN_FLIGHT = new Map();
 const CATALOG_SNAPSHOT_HTTP_CACHE = new Map();
+// Admin section indexes are read often while navigating the sidebar. Coalesce cold
+// reads and reuse the exact encoded response until any catalog write/restore.
+const ADMIN_CATALOG_SECTIONS_IN_FLIGHT = new Map();
 let CATALOG_SNAPSHOT_EPOCH = 0;
 function invalidateCatalogSnapshotCache(){
   CATALOG_SNAPSHOT_EPOCH++;
   CATALOG_SNAPSHOT_CACHE.clear();
   CATALOG_SNAPSHOT_IN_FLIGHT.clear();
   CATALOG_SNAPSHOT_HTTP_CACHE.clear();
+  ADMIN_CATALOG_SECTIONS_IN_FLIGHT.clear();
   // Catalog writes/restores invalidate the single-flight seed too. The local-primary
   // hot path can then check this in-memory epoch instead of issuing many SQLite
   // revision queries for every request in a burst of concurrent visitors.
@@ -4613,6 +4617,23 @@ readJSON=function(file,fallback){
   }
   return readJSONFromFiles(file,fallback);
 };
+const SQLITE_ADMIN_ORDER_FIELDS=Object.freeze([
+  'id','siteOrderId','orderId','order_id','publicOrderNo','publicOrderNumber','providerOrderId','provider_order_id','smmpartyOrderId',
+  'user','username','userName','createdAt','created_at','created_date','createdMs','timestamp','status','total','totalIQD','chargeIQD','chargeIqd',
+  'chargeUsd','sellingPriceUsd','totalUsd','amountUsd','priceUsd','providerId','provider_id','legacyHistory','legacyImportKey','serviceId','serviceName','quantity',
+  'providerCostUsd','smmCostUsd','providerCostIQD','smmCostIQD','providerRateUsd','smmRateUsd','provider_rate_usd','refundAmountUsd','totalRefundUsd','refundAmountIQD','totalRefundIQD','providerStatusConfirmed','providerStatus','free','is_free','qty','readOnly'
+]);
+const SQLITE_ADMIN_USER_FIELDS=Object.freeze(['role']);
+const SQLITE_ADMIN_PAYMENT_FIELDS=Object.freeze(['id','transactionId','createdAt','created_at','timestamp','status','user','username','amountIQD','amount','enteredCurrency','currency']);
+const SQLITE_STATS_LEDGER_FIELDS=Object.freeze(['type','amountUSD','amountIQD','amount','createdAt','created_at','timestamp','source','method','provider']);
+function readSqliteCollectionRecords(root,fields,fallbackFile,fallbackValue=[]){
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB&&typeof LOCAL_DB.readCollectionRecords==='function')return LOCAL_DB.readCollectionRecords(root,fields);
+  const raw=readJSON(fallbackFile,fallbackValue);
+  if(Array.isArray(raw))return raw;
+  if(raw&&typeof raw==='object')return Object.entries(raw).map(([key,row])=>row&&typeof row==='object'&&!Array.isArray(row)?{...row,_key:String(key)}:{_key:String(key),value:row});
+  return [];
+}
+
 const writeJSONToFiles=writeJSON;
 writeJSON=function(file,value){
   const name=String(file||''),spec=LOCAL_JSON_ROOT_MAP[name];
@@ -7697,7 +7718,7 @@ function statsRangeIncludes(row,range,now=new Date()){
   return true;
 }
 
-function statsSnapshot(range='all',ordersOverride=null,resetOverride=undefined){
+function statsSnapshot(range='all',ordersOverride=null,resetOverride=undefined,ledgerOverride=null){
   const allOrders=Array.isArray(ordersOverride)?ordersOverride:readJSON('orders.json',[]);const reset=resetOverride===undefined?readJSON('stats_state.json',{resetAt:null}).resetAt:resetOverride;const now=new Date();const todayKey=baghdadDateKey(now),weekStart=baghdadWeekStartKey(now),monthStart=todayKey.slice(0,7)+'-01',resetKey=reset?baghdadDateKey(reset):'';
   const kept=(Array.isArray(allOrders)?allOrders:[]).filter(o=>o&&!o.event&&statsRowAfterReset(o,reset));
   const list=kept.filter(o=>statsRangeIncludes(o,range,now));
@@ -7708,7 +7729,7 @@ function statsSnapshot(range='all',ordersOverride=null,resetOverride=undefined){
   const todayRows=kept.filter(o=>statsRangeIncludes(o,'today',now)),weekRows=kept.filter(o=>statsRangeIncludes(o,'7d',now)),monthRows=kept.filter(o=>statsRangeIncludes(o,'month',now));const rangeMetrics=metrics(list),todayMetrics=metrics(todayRows),weekMetrics=metrics(weekRows),monthMetrics=metrics(monthRows);
   // Balance statistics are derived from the append-only ledger. Resetting analytics never
   // deletes or edits a ledger record or the user's current balance.
-  const ledgerRaw=readJSON('balance_ledger.json',[]),ledger=Array.isArray(ledgerRaw)?ledgerRaw:[];
+  const ledgerRaw=Array.isArray(ledgerOverride)?ledgerOverride:readJSON('balance_ledger.json',[]),ledger=Array.isArray(ledgerRaw)?ledgerRaw:[];
   const ledgerRows=ledger.filter(row=>row&&typeof row==='object'&&statsRowAfterReset(row,reset));
   const inLedgerRange=ledgerRows.filter(row=>statsRangeIncludes(row,range,now));
   const amountUsd=row=>Math.max(0,Number(row?.amountUSD??(Number(row?.amountIQD??row?.amount??0)/FIXED_RATE))||0);
@@ -9584,19 +9605,38 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/admin/catalog/sections'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const platform=String(urlObj.searchParams.get('platform')||'').trim();
+    const cacheScope=normalizeCatalogLabel(platform);
+    const cacheKey=cacheScope?'admin-catalog-sections:'+cacheScope:'';
+    if(cacheKey&&sendCachedJson(res,200,cacheKey))return;
+    const requestEpoch=CATALOG_SNAPSHOT_EPOCH;
+    let pending=cacheKey?ADMIN_CATALOG_SECTIONS_IN_FLIGHT.get(cacheKey):null;
+    if(!pending){
+      pending=(async()=>{
+        await ensureLocalServiceCatalogSeeded();
+        await ensureAdminFreeServicesSQLite();
+        // Listing is read-only: preserve every saved section/service link.
+        const result=catalogSectionIndexForPlatform(platform);
+        if(!result.ok)return {ok:false,error:result.error||'المنصة غير معروفة'};
+        return {ok:true,platform:result.platform,sections:result.sections,source:'sqlite-catalog',checkedAt:nowISO()};
+      })();
+      if(cacheKey)ADMIN_CATALOG_SECTIONS_IN_FLIGHT.set(cacheKey,pending);
+    }
     try{
-      await ensureLocalServiceCatalogSeeded();
-      await ensureAdminFreeServicesSQLite();
-      // Listing a section manager is read-only. Do not run orphan pruning here: it
-      // rewrites categoryMeta.serviceKeys while merely opening the screen, can discard
-      // backup-restored memberships, and used hundreds of MB on a large SQLite catalog.
-      // Preserve every saved section/service link; only explicit delete actions may mutate it.
-      const result=catalogSectionIndexForPlatform(platform);
-      if(!result.ok)return json(res,422,{ok:false,error:result.error||'المنصة غير معروفة'});
-      return json(res,200,{ok:true,platform:result.platform,sections:result.sections,source:'sqlite-catalog',checkedAt:nowISO()});
+      let payload=await pending;
+      if(!payload.ok)return json(res,422,payload);
+      // If a mutation/restore completed while the cold index was being built, rebuild
+      // synchronously from the new epoch before caching; never publish stale sections.
+      if(requestEpoch!==CATALOG_SNAPSHOT_EPOCH){
+        const fresh=catalogSectionIndexForPlatform(platform);
+        if(!fresh.ok)return json(res,422,{ok:false,error:fresh.error||'المنصة غير معروفة'});
+        payload={ok:true,platform:fresh.platform,sections:fresh.sections,source:'sqlite-catalog',checkedAt:nowISO()};
+      }
+      return cacheKey?jsonCached(res,200,payload,cacheKey):json(res,200,payload);
     }catch(e){
       console.warn('[CATALOG_SECTIONS_READ_FAILED]',String(platform).slice(0,30),String(e.message||e).slice(0,180));
       return json(res,503,{ok:false,error:'تعذر قراءة أقسام المنصة من SQLite. لم نعرض قائمة فارغة على أنها أقسام غير موجودة. '+String(e.message||e).slice(0,130),retryable:true});
+    }finally{
+      if(cacheKey&&ADMIN_CATALOG_SECTIONS_IN_FLIGHT.get(cacheKey)===pending)ADMIN_CATALOG_SECTIONS_IN_FLIGHT.delete(cacheKey);
     }
   }
   if(p==='/api/admin/catalog/category-pins'&&req.method==='GET'){
@@ -11871,8 +11911,11 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/admin/stats' && req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});const range=String(urlObj.searchParams.get('range')||'all');if(!['today','7d','month','all'].includes(range))return json(res,422,{ok:false,error:'نطاق غير صالح'});
     if(LOCAL_DATABASE_PRIMARY){
-      const local=readJSON('orders.json',[]),orders=uniqueActualOrders(null,local),resetState=await getStatsResetState(true);
-      const stats=statsSnapshot(range,orders,resetState.resetAt);stats.source='sqlite-local-primary';stats.firebaseAvailable=false;stats.resetSource='sqlite';
+      const local=readSqliteCollectionRecords('orders',SQLITE_ADMIN_ORDER_FIELDS,'orders.json',[]);
+      const orders=uniqueActualOrders(null,local);
+      const ledger=readSqliteCollectionRecords('balanceLedger',SQLITE_STATS_LEDGER_FIELDS,'balance_ledger.json',[]);
+      const resetState=await getStatsResetState(true);
+      const stats=statsSnapshot(range,orders,resetState.resetAt,ledger);stats.source='sqlite-local-primary';stats.firebaseAvailable=false;stats.resetSource='sqlite';
       return json(res,200,{ok:true,range,stats,source:'sqlite-local-primary',storage:'sqlite',warning:LOCAL_DATABASE_RECOVERY_MODE?'قاعدة SQLite فارغة؛ استعد النسخة الاحتياطية لعرض الإحصائيات المحفوظة.':''});
     }
     const local=readJSON('orders.json',[]),map=new Map();const keyOf=(o,k='')=>String(o?.id||o?.siteOrderId||o?.orderId||o?.order_id||o?.providerOrderId||(String(o?.user||o?.username||'')+'|'+String(o?.createdAt||'')+'|'+String(o?.serviceId||'')+'|'+String(o?.quantity||''))||k);
@@ -11884,15 +11927,23 @@ async function routeAPI(req,res,urlObj){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const nowMs=Date.now();
     if(LOCAL_DATABASE_PRIMARY){
-      const usersStore=readJSON('users.json',{users:{}}),usersRoot=usersStore?.users&&typeof usersStore.users==='object'?usersStore.users:{};
-      const orders=uniqueActualOrders(null,readJSON('orders.json',[])),payments=readJSON('payments.json',[]),resetState=await getStatsResetState();
+      if(ADMIN_DASHBOARD_CACHE?.value&&nowMs-Number(ADMIN_DASHBOARD_CACHE.at||0)<1800)return json(res,200,{...ADMIN_DASHBOARD_CACHE.value,cached:true});
+      const userRows=readSqliteCollectionRecords('users',SQLITE_ADMIN_USER_FIELDS,'users.json',[]);
+      const orderRows=readSqliteCollectionRecords('orders',SQLITE_ADMIN_ORDER_FIELDS,'orders.json',[]);
+      const payments=readSqliteCollectionRecords('payments',SQLITE_ADMIN_PAYMENT_FIELDS,'payments.json',[]);
+      const orders=uniqueActualOrders(null,orderRows),resetState=await getStatsResetState();
       const currentOrders=orders.filter(o=>statsRowAfterReset(o,resetState.resetAt));
-      const userCount=Object.entries(usersRoot).filter(([,u])=>u&&String(u.role||'user')!=='admin').length;
+      // Count every direct user record, including legacy profiles without an explicit
+      // role field (those are treated as ordinary users); subtract only explicit admins.
+      const allUserRecords=Number(LOCAL_DB?.countChildren?.('users')??userRows.length);
+      const adminRecords=userRows.filter(user=>String(user?.role||'user')==='admin').length;
+      const userCount=Math.max(0,allUserRecords-adminRecords);
       const completed=currentOrders.filter(o=>normalizeProviderStatus(o.status||'pending')==='completed');
       const revenueIQD=Number(completed.reduce((sum,o)=>{const amount=o.total!==undefined&&o.total!==null?Number(o.total):Number(o.chargeIQD??o.chargeIqd??((Number(o.chargeUsd)||0)*FIXED_RATE));return sum+(Number.isFinite(amount)&&amount>0?amount:0);},0).toFixed(4));
       const pendingOrders=currentOrders.filter(o=>['pending','processing','in progress','in_progress','queued','awaiting'].includes(String(o.status||'pending').toLowerCase().replace(/[_-]+/g,' '))).length;
-      const pendingPayments=(Array.isArray(payments)?payments:[]).filter(x=>x&&typeof x==='object'&&String(x.status||'pending')==='pending'&&statsRowAfterReset(x,resetState.resetAt)).length;
-      const payload={ok:true,source:'sqlite-local-primary',storage:'sqlite',firebaseAvailable:false,users:userCount,usersApproximate:false,usersCountSource:'sqlite',orders:currentOrders.length,ordersApproximate:false,revenueIQD,revenueApproximate:false,pendingOrders,pendingOrdersApproximate:false,pendingPayments,pendingPaymentsApproximate:false,statsResetAt:resetState.resetAt||null,checkedAt:nowISO(),stale:false,refreshing:false,window:{orders:currentOrders.length,payments:Array.isArray(payments)?payments.length:0},warning:LOCAL_DATABASE_RECOVERY_MODE?'قاعدة البيانات المحلية فارغة أو بانتظار الاستعادة؛ الأرقام ستظهر بعد استعادة النسخة الاحتياطية.':''};
+      const pendingPayments=payments.filter(x=>x&&typeof x==='object'&&String(x.status||'pending')==='pending'&&statsRowAfterReset(x,resetState.resetAt)).length;
+      const databaseStatus=LOCAL_DB?.status?.()||{};
+      const payload={ok:true,source:'sqlite-local-primary',storage:'sqlite',storageMode:DATA_STORAGE_MODE,persistentVolumeConfigured:DATA_IS_PERSISTENT,databaseReady:databaseStatus.ready===true,firebaseAvailable:false,users:userCount,usersApproximate:false,usersCountSource:'sqlite-direct-child-count',orders:currentOrders.length,ordersApproximate:false,revenueIQD,revenueApproximate:false,pendingOrders,pendingOrdersApproximate:false,pendingPayments,pendingPaymentsApproximate:false,statsResetAt:resetState.resetAt||null,checkedAt:nowISO(),stale:false,refreshing:false,window:{orders:currentOrders.length,payments:payments.length},warning:LOCAL_DATABASE_RECOVERY_MODE?'قاعدة البيانات المحلية فارغة أو بانتظار الاستعادة؛ الأرقام ستظهر بعد استعادة النسخة الاحتياطية.':''};
       ADMIN_DASHBOARD_CACHE={at:Date.now(),value:payload,promise:null};ADMIN_DASHBOARD_RETRY_AFTER=0;
       try{const state=readJSON('stats_state.json',{});writeJSON('stats_state.json',{...state,dashboardSnapshot:{savedAt:Date.now(),payload}});}catch(e){console.warn('[SQLITE_DASHBOARD_SNAPSHOT]',String(e.message||e).slice(0,100));}
       return json(res,200,payload);

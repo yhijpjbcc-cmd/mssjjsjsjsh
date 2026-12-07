@@ -86,6 +86,49 @@ function createLocalRtdb(options = {}) {
   const insertParentStmt = db.prepare("INSERT OR IGNORE INTO rtdb_nodes(path,kind,value) VALUES(?, 'object', NULL)");
   const countTopLevelStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path<>'' AND instr(path,'/')=0");
   const countChildrenStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path>=? AND path<? AND instr(substr(path,length(?)+1),'/')=0");
+  const collectionFieldStatements = new Map();
+  function readCollectionRecords(pathname, fields = []) {
+    const p = normalizePath(pathname);
+    if (!p) throw new Error('جذر المجموعة مطلوب لقراءة سجلات قاعدة البيانات.');
+    const names = [...new Set((Array.isArray(fields) ? fields : []).map(value => String(value || '').trim()).filter(Boolean))];
+    if (!names.length) throw new Error('يجب تحديد الحقول المطلوبة لقراءة المجموعة بأمان.');
+    for (const name of names) {
+      if (name.includes('/') || FORBIDDEN.has(name) || /[.#$\[\]\u0000-\u001f\u007f]/.test(name)) throw new Error('اسم حقل المجموعة غير صالح.');
+    }
+    const signature = p + '\u0000' + names.join('\u0000');
+    let statement = collectionFieldStatements.get(signature);
+    if (!statement) {
+      const placeholders = names.map(() => '?').join(',');
+      statement = db.prepare(`
+        SELECT
+          substr(rest,1,instr(rest,'/')-1) AS record_key,
+          substr(rest,instr(rest,'/')+1) AS field_name,
+          kind,
+          value
+        FROM (
+          SELECT substr(path, ?) AS rest, kind, value
+          FROM rtdb_nodes
+          WHERE path>=? AND path<?
+        )
+        WHERE instr(rest,'/')>0
+          AND instr(substr(rest,instr(rest,'/')+1),'/')=0
+          AND substr(rest,instr(rest,'/')+1) IN (${placeholders})
+      `);
+      collectionFieldStatements.set(signature, statement);
+      if (collectionFieldStatements.size > 64) collectionFieldStatements.delete(collectionFieldStatements.keys().next().value);
+    }
+    const prefix = p + '/';
+    const records = new Map();
+    for (const row of statement.iterate(prefix.length + 1, prefix, p + '0', ...names)) {
+      const key = String(row.record_key || '');
+      const field = String(row.field_name || '');
+      if (!key || !field) continue;
+      let record = records.get(key);
+      if (!record) { record = { _key: key }; records.set(key, record); }
+      record[field] = parseType(row.kind, row.value);
+    }
+    return [...records.values()];
+  }
 
   function getRevision() { return Number(getRevisionStmt.get()?.value || 0); }
   function bumpRevision() { setRevisionStmt.run(String(getRevision() + 1)); }
@@ -306,7 +349,7 @@ function createLocalRtdb(options = {}) {
   }
   function revision(pathname) { return pathname === undefined ? getRevision() : getRootRevision(pathname); }
   function close() { try { db.close(); } catch {} }
-  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, importRoot, exportRoot, countChildren, status, revision, backupTo, close, _db: db };
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, readCollectionRecords, importRoot, exportRoot, countChildren, status, revision, backupTo, close, _db: db };
 }
 
 module.exports = { createLocalRtdb, normalizePath };

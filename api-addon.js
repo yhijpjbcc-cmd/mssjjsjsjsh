@@ -1,2 +1,2 @@
 // Sada Iraq API adapter release marker. This file is checked by /api/release and /api/health.
-window.SadaIraqAPI = window.SadaIraqAPI || {version:'4.0',buildId:'SADA-4.0-R27.9-RAILWAY-OOM-HOTFIX-20261207'};
+window.SadaIraqAPI = window.SadaIraqAPI || {version:'4.0',buildId:'SADA-4.0-R27.9-CLEAN-RAILWAY-RELEASE-20261207-2'};
