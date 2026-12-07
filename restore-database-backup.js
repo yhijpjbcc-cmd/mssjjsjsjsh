@@ -13,21 +13,35 @@ const MAX_ENTRY_BYTES = 256 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 300 * 1024 * 1024;
 function decryptArchive(input) {
   const data = Buffer.isBuffer(input) ? input : fs.readFileSync(input);
-  if (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50) return Buffer.from(data);
+  if (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50) return data;
   if (data.length >= 8 && data.subarray(0, 8).toString('ascii') === 'SADAENC1') {
     throw new Error('هذه نسخة ZIP.ENC قديمة ومشفّرة؛ النظام الحالي يقبل نسخ ZIP العادية فقط ولا يطلب أو يستخدم أي مفتاح فك تشفير. أنشئ نسخة ZIP عادية من إصدار صدى العراق الحالي.');
   }
   throw new Error('صيغة النسخة غير صحيحة؛ ارفع ملف ZIP العادي الصادر من صدى العراق. لا يلزم أي مفتاح تشفير أو فك تشفير.');
 }
-function crc32(buffer) {
-  let crc = 0xFFFFFFFF;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let k = 0; k < 8; k++) crc = (crc & 1) ? (0xEDB88320 ^ (crc >>> 1)) : (crc >>> 1);
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
   }
-  return (crc ^ 0xFFFFFFFF) >>> 0;
+  return table;
+})();
+function crc32Update(crc, buffer) {
+  for (const byte of buffer) crc = CRC32_TABLE[(crc ^ byte) & 0xFF] ^ (crc >>> 8);
+  return crc >>> 0;
 }
-function unzipEntries(buffer) {
+function crc32(buffer) {
+  return (crc32Update(0xFFFFFFFF, buffer) ^ 0xFFFFFFFF) >>> 0;
+}
+function isSensitiveServerFile(normalized) {
+  return /(?:^|\/)\.sada-(?:database-backup-key|session-secret|encryption-key)$/i.test(normalized)
+    || /(?:^|\/)\.env(?:\.|$)/i.test(normalized)
+    || /(?:^|\/)(?:id_rsa|id_ed25519|private-key(?:\.[^/]*)?|firebase-service-account\.json|firebase-connection\.json)$/i.test(normalized)
+    || /\.(?:pem|p12|pfx)$/i.test(normalized);
+}
+function readZipEntryDescriptors(buffer) {
   let eocd = -1;
   for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
     if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
@@ -36,7 +50,7 @@ function unzipEntries(buffer) {
   const disk = buffer.readUInt16LE(eocd + 4), cdDisk = buffer.readUInt16LE(eocd + 6);
   const count = buffer.readUInt16LE(eocd + 10), cdSize = buffer.readUInt32LE(eocd + 12), cdOffset = buffer.readUInt32LE(eocd + 16);
   if (disk || cdDisk || count > 2000 || cdOffset + cdSize > eocd) throw new Error('نسخة ZIP متعددة الأقراص أو كبيرة/غير مدعومة.');
-  const files = new Map(); const seenNames = new Set(); const skippedSensitiveFiles = []; let pos = cdOffset, total = 0;
+  const descriptors = [], seenNames = new Set(); let pos = cdOffset, total = 0;
   for (let i = 0; i < count; i++) {
     if (pos + 46 > buffer.length || buffer.readUInt32LE(pos) !== 0x02014b50) throw new Error('فهرس ZIP تالف.');
     const flags = buffer.readUInt16LE(pos + 8), method = buffer.readUInt16LE(pos + 10), crc = buffer.readUInt32LE(pos + 16);
@@ -52,13 +66,10 @@ function unzipEntries(buffer) {
     if (seenNames.has(normalized)) throw new Error('النسخة تحتوي ملفاً مكرراً: ' + normalized);
     seenNames.add(normalized);
     if (flags & (0x0001 | 0x0040 | 0x2000)) throw new Error('الملف الداخلي «' + normalized + '» مشفّر بكلمة مرور. النسخ المدعومة يجب أن تكون ZIP عادية غير مشفّرة.');
-    // Accept ordinary ZIP UTF-8 names, data descriptors, and the two standard
-    // DEFLATE compression-option bits used by common ZIP writers.
     const unsupportedFlags = flags & ~(0x080E);
     if (unsupportedFlags) throw new Error('إعداد ZIP غير مدعوم في الملف الداخلي «' + normalized + '» (flags=0x' + flags.toString(16) + ').');
     if (![0, 8].includes(method)) throw new Error('طريقة ضغط غير مدعومة في الملف الداخلي «' + normalized + '» (method=' + method + ').');
-    if (size > MAX_ENTRY_BYTES) throw new Error('الملف الداخلي «' + normalized + '» حجمه ' + (size / 1024 / 1024).toFixed(1) + ' MB ويتجاوز الحد الآمن ' + (MAX_ENTRY_BYTES / 1024 / 1024) + ' MB.');
-    const isSensitiveServerFile=/(?:^|\/)\.sada-(?:database-backup-key|session-secret|encryption-key)$/i.test(normalized) || /(?:^|\/)\.env(?:\.|$)/i.test(normalized) || /(?:^|\/)(?:id_rsa|id_ed25519|private-key(?:\.[^/]*)?|firebase-service-account\.json|firebase-connection\.json)$/i.test(normalized) || /\.(?:pem|p12|pfx)$/i.test(normalized);
+    if (size > MAX_ENTRY_BYTES) throw new Error('الملف الداخلي «' + normalized + '» يتجاوز الحد الآمن لكل ملف.');
     total += size; if (total > MAX_TOTAL_UNCOMPRESSED_BYTES) throw new Error('الحجم الإجمالي لملفات ZIP بعد فك الضغط يتجاوز الحد الآمن ' + (MAX_TOTAL_UNCOMPRESSED_BYTES / 1024 / 1024) + ' MB.');
     if (offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== 0x04034b50) throw new Error('رأس ملف ZIP الداخلي تالف.');
     const localFlags = buffer.readUInt16LE(offset + 6), localMethod = buffer.readUInt16LE(offset + 8);
@@ -69,16 +80,60 @@ function unzipEntries(buffer) {
     if (localName !== normalized || localMethod !== method || localFlags !== flags || (localFlags & ~(0x080E)) || (localFlags & (0x0001 | 0x0040 | 0x2000))) throw new Error('اسم أو إعدادات الملف المحلي لا تطابق فهرس ZIP أو تحتوي تشفيراً غير مسموح: ' + normalized);
     const dataStart = localNameEnd + localExtraLen, dataEnd = dataStart + compressedSize;
     if (dataEnd > cdOffset || dataEnd > buffer.length) throw new Error('بيانات ملف داخل ZIP غير مكتملة أو تتداخل مع الفهرس.');
-    const compressed = buffer.subarray(dataStart, dataEnd);
-    const out = method === 0 ? Buffer.from(compressed) : zlib.inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_BYTES });
-    if (out.length !== size || crc32(out) !== crc) throw new Error('تعذر التحقق من سلامة الملف: ' + normalized);
-    if (isSensitiveServerFile) skippedSensitiveFiles.push(normalized);
-    else files.set(normalized, out);
+    descriptors.push({ name, normalized, method, crc, compressedSize, size, dataStart, dataEnd, sensitive: isSensitiveServerFile(normalized) });
   }
   if (pos !== cdOffset + cdSize) throw new Error('حجم فهرس ZIP لا يطابق محتواه.');
+  return descriptors;
+}
+function unzipEntries(buffer) {
+  const descriptors = readZipEntryDescriptors(buffer);
+  const files = new Map(), skippedSensitiveFiles = [];
+  for (const entry of descriptors) {
+    const compressed = buffer.subarray(entry.dataStart, entry.dataEnd);
+    const out = entry.method === 0 ? Buffer.from(compressed) : zlib.inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_BYTES });
+    if (out.length !== entry.size || crc32(out) !== entry.crc) throw new Error('تعذر التحقق من سلامة الملف: ' + entry.normalized);
+    if (entry.sensitive) skippedSensitiveFiles.push(entry.normalized);
+    else files.set(entry.normalized, out);
+  }
   Object.defineProperty(files, 'skippedSensitiveFiles', { value: skippedSensitiveFiles.slice(), enumerable: false, configurable: false });
   return files;
 }
+async function unzipEntriesToDirectory(buffer, outputRoot) {
+  const { Readable, Transform } = require('node:stream');
+  const { pipeline } = require('node:stream/promises');
+  const descriptors = readZipEntryDescriptors(buffer);
+  const files = new Map(), skippedSensitiveFiles = [];
+  fs.mkdirSync(outputRoot, { recursive: true, mode: 0o700 });
+  for (const entry of descriptors) {
+    const target = safeTarget(outputRoot, entry.normalized);
+    ensureSafeParent(outputRoot, target);
+    const compressed = buffer.subarray(entry.dataStart, entry.dataEnd);
+    let written = 0, checksum = 0xFFFFFFFF;
+    const verifier = new Transform({
+      transform(chunk, encoding, callback) {
+        written += chunk.length;
+        if (written > entry.size || written > MAX_ENTRY_BYTES) return callback(new Error('الملف الداخلي تجاوز الحجم المعلن أثناء فك الضغط: ' + entry.normalized));
+        checksum = crc32Update(checksum, chunk);
+        callback(null, chunk);
+      }
+    });
+    try {
+      const streams = [Readable.from([compressed])];
+      if (entry.method === 8) streams.push(zlib.createInflateRaw());
+      streams.push(verifier, fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+      await pipeline(...streams);
+      if (written !== entry.size || ((checksum ^ 0xFFFFFFFF) >>> 0) !== entry.crc) throw new Error('تعذر التحقق من سلامة الملف بعد فك الضغط: ' + entry.normalized);
+      if (entry.sensitive) skippedSensitiveFiles.push(entry.normalized);
+      else files.set(entry.normalized, target);
+    } catch (error) {
+      try { fs.rmSync(target, { force: true }); } catch {}
+      throw error;
+    }
+  }
+  Object.defineProperty(files, 'skippedSensitiveFiles', { value: skippedSensitiveFiles.slice(), enumerable: false, configurable: false });
+  return files;
+}
+
 function safeTarget(root, relative) {
   const normalized = String(relative || '').replace(/\\/g, '/');
   if (!normalized || normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized) || normalized.split('/').some(x => !x || x === '.' || x === '..')) throw new Error('مسار استعادة غير صالح.');
@@ -273,32 +328,23 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
   return { restored, providerCount: normalizedProviders.length, credentialUnavailable };
 }
 
-function restore({ archivePath, dataDir, replace = false }) {
-  const root = path.resolve(dataDir);
-  if (!root || root === path.parse(root).root) throw new Error('SADA_DATA_DIR غير مضبوط على مجلد بيانات مخصص مثل /data.');
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const zip = decryptArchive(archivePath);
-  const entries = unzipEntries(zip);
-  const manifestBytes = entries.get('manifest.json');
-  if (!manifestBytes) throw new Error('ملف manifest.json غير موجود.');
-  const manifest = JSON.parse(manifestBytes.toString('utf8'));
+function validateBackupManifest(manifest) {
   if (manifest.product !== 'Sada Iraq' || Number(manifest.archiveVersion) !== 1) throw new Error('هذه النسخة ليست نسخة قاعدة بيانات صدى العراق مدعومة.');
-  const database = entries.get('database/sadairaq.sqlite') || entries.get('sadairaq.sqlite');
-  if (!database || database.length < 100) throw new Error('ملف قاعدة SQLite غير موجود أو فارغ.');
+  return manifest;
+}
+function applyStagedRestore({ root, staging, manifest, stagedDb, entryPaths, skippedSensitiveFiles = [], replace = false }) {
   const databaseDir = path.join(root, 'database');
   fs.mkdirSync(databaseDir, { recursive: true, mode: 0o700 });
   const dbTarget = path.join(databaseDir, 'sadairaq.sqlite');
   const legacyDbTarget = path.join(root, 'sadairaq.sqlite');
   if (fs.existsSync(legacyDbTarget) && !fs.existsSync(dbTarget) && !replace) throw new Error('توجد قاعدة SQLite قديمة في جذر مجلد البيانات؛ انقلها إلى database/ أولاً أو استخدم استعادة مؤكدة بعد أخذ نسخة أمان.');
   if (fs.existsSync(dbTarget) && !replace) throw new Error('توجد قاعدة بيانات حالية. خذ نسخة منها ثم أعد الأمر مع --replace إذا كنت متأكداً.');
-  const staging = path.join(root, '.restore-staging-' + crypto.randomBytes(6).toString('hex'));
-  fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
   let rollbackToken = '', applied = false;
   try {
-    const stagedDb = path.join(staging, 'sadairaq.sqlite');
-    fs.writeFileSync(stagedDb, database, { mode: 0o600, flag: 'wx' });
-      const providerSidecar = entries.get('secrets/provider-credentials.json');
-      const providerRestore = providerSidecar ? applyProviderCredentialSidecar(stagedDb, providerSidecar) : { restored: 0, providerCount: 0, credentialUnavailable: [] };
+    const providerSidecarPath = entryPaths.get('secrets/provider-credentials.json');
+    const providerRestore = providerSidecarPath
+      ? applyProviderCredentialSidecar(stagedDb, fs.readFileSync(providerSidecarPath))
+      : { restored: 0, providerCount: 0, credentialUnavailable: [] };
     const check = new DatabaseSync(stagedDb, { readOnly: true });
     try {
       const integrity = check.prepare('PRAGMA integrity_check').get();
@@ -307,24 +353,25 @@ function restore({ archivePath, dataDir, replace = false }) {
       if (!table) throw new Error('ملف SQLite لا يحتوي مخطط صدى العراق المتوقع.');
     } finally { check.close(); }
     const fileRows = [];
-    for (const [name, bytes] of entries) {
+    for (const [name, staged] of entryPaths) {
       if (!name.startsWith('data/')) continue;
       const rel = name.slice(5); if (!rel) continue;
       const target = safeTarget(root, rel);
       if (rel === 'database/sadairaq.sqlite' || /^database\/sadairaq\.sqlite-(?:wal|shm)$/i.test(rel)) throw new Error('ملف النسخة يحتوي قاعدة SQLite مكررة ضمن مجلد data/.');
-      const staged = safeTarget(staging, 'data/' + rel);
-      ensureSafeParent(staging, staged);
-      fs.writeFileSync(staged, bytes, { mode: 0o600, flag: 'wx' });
       assertSafeFilesystemPath(root, target);
       fileRows.push({ relative: rel, staged, target });
     }
-    // Reject file/directory prefix collisions inside the archive before touching live data.
-    const archiveFiles=new Set(fileRows.map(row=>row.relative));
-    for(const relative of archiveFiles){const parts=relative.split('/');for(let i=1;i<parts.length;i++){const parent=parts.slice(0,i).join('/');if(archiveFiles.has(parent))throw new Error('النسخة تحتوي تعارضاً بين ملف ومجلد: '+parent);}}
+    const archiveFiles = new Set(fileRows.map(row => row.relative));
+    for (const relative of archiveFiles) {
+      const parts = relative.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const parent = parts.slice(0, i).join('/');
+        if (archiveFiles.has(parent)) throw new Error('النسخة تحتوي تعارضاً بين ملف ومجلد: ' + parent);
+      }
+    }
     let restoredFiles = 0, skippedFiles = 0;
     if (!replace) {
       for (const row of fileRows) if (fs.existsSync(row.target)) skippedFiles++;
-      // Existing data files are preserved in non-replacing mode.
     }
     if (replace) {
       rollbackToken = '.restore-rollback-' + crypto.randomBytes(8).toString('hex');
@@ -350,8 +397,8 @@ function restore({ archivePath, dataDir, replace = false }) {
         writeRollbackManifest(rollbackDir, { product: 'Sada Iraq Restore Rollback', version: 1, createdAt: new Date().toISOString(), targets });
       } catch (backupError) {
         try { fs.rmSync(rollbackDir, { recursive: true, force: true }); } catch {}
-        rollbackToken='';
-        throw new Error('تعذر إنشاء نسخة التراجع الكاملة؛ لم يتم تغيير قاعدة البيانات: '+String(backupError.message||backupError).slice(0,180));
+        rollbackToken = '';
+        throw new Error('تعذر إنشاء نسخة التراجع الكاملة؛ لم يتم تغيير قاعدة البيانات: ' + String(backupError.message || backupError).slice(0, 180));
       }
     }
     try {
@@ -375,9 +422,83 @@ function restore({ archivePath, dataDir, replace = false }) {
       }
       throw applyError;
     }
-    return { ok: true, buildId: manifest.buildId, createdAt: manifest.createdAt, databasePath: dbTarget, restoredFiles, skippedFiles, skippedSensitiveFiles: (entries.skippedSensitiveFiles || []).slice(), providerCredentialsIncluded: !!providerSidecar, providerCredentialsRestored: Number(providerRestore.restored || 0), restoredProviderCount: Number(providerRestore.providerCount || 0), providerCredentialsUnavailable: providerRestore.credentialUnavailable || [], replace, rollbackToken: rollbackToken || null };
+    return {
+      ok: true,
+      buildId: manifest.buildId,
+      createdAt: manifest.createdAt,
+      databasePath: dbTarget,
+      restoredFiles,
+      skippedFiles,
+      skippedSensitiveFiles: skippedSensitiveFiles.slice(),
+      providerCredentialsIncluded: entryPaths.has('secrets/provider-credentials.json'),
+      providerCredentialsRestored: Number(providerRestore.restored || 0),
+      restoredProviderCount: Number(providerRestore.providerCount || 0),
+      providerCredentialsUnavailable: providerRestore.credentialUnavailable || [],
+      replace,
+      rollbackToken: rollbackToken || null
+    };
+  } finally {
+    // The caller owns the staging directory and removes it only after the restore result is formed.
+    void applied;
+  }
+}
+function restore({ archivePath, dataDir, replace = false }) {
+  const root = path.resolve(dataDir);
+  if (!root || root === path.parse(root).root) throw new Error('SADA_DATA_DIR غير مضبوط على مجلد بيانات مخصص مثل /data.');
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const zip = decryptArchive(archivePath);
+  const entries = unzipEntries(zip);
+  const manifestBytes = entries.get('manifest.json');
+  if (!manifestBytes) throw new Error('ملف manifest.json غير موجود.');
+  const manifest = validateBackupManifest(JSON.parse(manifestBytes.toString('utf8')));
+  const database = entries.get('database/sadairaq.sqlite') || entries.get('sadairaq.sqlite');
+  if (!database || database.length < 100) throw new Error('ملف قاعدة SQLite غير موجود أو فارغ.');
+  const staging = path.join(root, '.restore-staging-' + crypto.randomBytes(6).toString('hex'));
+  fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
+  try {
+    const stagedDb = path.join(staging, 'sadairaq.sqlite');
+    fs.writeFileSync(stagedDb, database, { mode: 0o600, flag: 'wx' });
+    const entryPaths = new Map();
+    for (const [name, bytes] of entries) {
+      if (name === 'secrets/provider-credentials.json') {
+        const staged = path.join(staging, 'provider-credentials.json');
+        fs.writeFileSync(staged, bytes, { mode: 0o600, flag: 'wx' }); entryPaths.set(name, staged);
+      } else if (name.startsWith('data/')) {
+        const relative = name.slice(5); if (!relative) continue;
+        const staged = safeTarget(staging, 'data/' + relative); ensureSafeParent(staging, staged);
+        fs.writeFileSync(staged, bytes, { mode: 0o600, flag: 'wx' }); entryPaths.set(name, staged);
+      }
+    }
+    entryPaths.set(entries.has('secrets/provider-credentials.json') ? 'secrets/provider-credentials.json' : 'database/sadairaq.sqlite', entries.has('secrets/provider-credentials.json') ? entryPaths.get('secrets/provider-credentials.json') : stagedDb);
+    for (const [name, staged] of [...entryPaths]) if (name.startsWith('data/')) entryPaths.set(name, staged);
+    if (!entryPaths.has('database/sadairaq.sqlite')) entryPaths.set('database/sadairaq.sqlite', stagedDb);
+    return applyStagedRestore({ root, staging, manifest, stagedDb, entryPaths, skippedSensitiveFiles: entries.skippedSensitiveFiles || [], replace });
   } finally { try { fs.rmSync(staging, { recursive: true, force: true }); } catch {} }
 }
+async function restoreStreaming({ archivePath, dataDir, replace = false }) {
+  const root = path.resolve(dataDir);
+  if (!root || root === path.parse(root).root) throw new Error('SADA_DATA_DIR غير مضبوط على مجلد بيانات مخصص مثل /data.');
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  let zip = decryptArchive(archivePath);
+  const staging = path.join(root, '.restore-staging-' + crypto.randomBytes(6).toString('hex'));
+  fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
+  try {
+    const extractedRoot = path.join(staging, 'extracted');
+    const entryPaths = await unzipEntriesToDirectory(zip, extractedRoot);
+    // All ZIP entries are now on disk. Release the compressed upload before SQLite validation/copy.
+    zip = null;
+    const manifestPath = entryPaths.get('manifest.json');
+    if (!manifestPath) throw new Error('ملف manifest.json غير موجود.');
+    const manifest = validateBackupManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
+    const stagedDb = entryPaths.get('database/sadairaq.sqlite') || entryPaths.get('sadairaq.sqlite');
+    if (!stagedDb || fs.statSync(stagedDb).size < 100) throw new Error('ملف قاعدة SQLite غير موجود أو فارغ.');
+    return applyStagedRestore({ root, staging, manifest, stagedDb, entryPaths, skippedSensitiveFiles: entryPaths.skippedSensitiveFiles || [], replace });
+  } finally {
+    zip = null;
+    try { fs.rmSync(staging, { recursive: true, force: true }); } catch {}
+  }
+}
+
 if (require.main === module) {
   const archivePath = process.argv[2];
   const replace = process.argv.includes('--replace');
@@ -387,4 +508,4 @@ if (require.main === module) {
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } catch (error) { process.stderr.write('[RESTORE_FAILED] ' + String(error.message || error) + '\n'); process.exitCode = 1; }
 }
-module.exports = { decryptArchive, unzipEntries, restore, rollbackRestore, finalizeRestore, recoverInterruptedRestores, MAX_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES };
+module.exports = { decryptArchive, unzipEntries, unzipEntriesToDirectory, restore, restoreStreaming, rollbackRestore, finalizeRestore, recoverInterruptedRestores, MAX_ENTRY_BYTES, MAX_TOTAL_UNCOMPRESSED_BYTES };

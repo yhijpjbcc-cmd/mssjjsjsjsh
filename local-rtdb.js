@@ -124,21 +124,38 @@ function createLocalRtdb(options = {}) {
     }
     insert.run(basePath, 'scalar', JSON.stringify(value));
   }
+  // Rebuild a JSON subtree from streamed SQLite rows. Older code materialized every
+  // row, then allocated two Maps proportional to node count. A depth-only stack is not
+  // safe here: a sibling key containing '-' may sort before a nested '/' path. Keep one
+  // map of reconstructed object/array nodes (never raw rows or scalar nodes) so every
+  // parent remains addressable regardless of sibling ordering, while avoiding the two
+  // full-size intermediate maps and row array that caused large memory spikes.
   function buildFromRows(rows, basePath) {
-    if (!rows.length) return null;
-    const byPath = new Map(rows.map(row => [String(row.path), row]));
-    const baseRow = byPath.get(basePath);
-    const root = baseRow ? parseType(baseRow.kind, baseRow.value) : {};
-    const resultByPath = new Map([[basePath, root]]);
+    let root = null;
+    let rootInitialized = false;
+    let seenAny = false;
+    const objectsByPath = new Map();
     for (const row of rows) {
+      seenAny = true;
       const full = String(row.path);
-      if (full === basePath) continue;
-      const relative = basePath ? full.slice(basePath.length + 1) : full;
-      const parts = relative.split('/');
-      const leaf = parts.pop();
-      const parentPath = basePath ? basePath + (parts.length ? '/' + parts.join('/') : '') : parts.join('/');
-      const parent = resultByPath.get(parentPath);
+      if (full === basePath) {
+        root = parseType(row.kind, row.value);
+        rootInitialized = true;
+        if (root && typeof root === 'object') objectsByPath.set(basePath, root);
+        continue;
+      }
+      if (!rootInitialized) {
+        // Preserve the former behaviour for an orphaned subtree with descendants but
+        // no explicit base node: reconstruct an implicit object at the requested path.
+        root = {};
+        rootInitialized = true;
+        objectsByPath.set(basePath, root);
+      }
+      const slash = full.lastIndexOf('/');
+      const parentPath = slash < 0 ? '' : full.slice(0, slash);
+      const parent = objectsByPath.get(parentPath);
       if (!parent || typeof parent !== 'object') continue;
+      const leaf = slash < 0 ? full : full.slice(slash + 1);
       const value = parseType(row.kind, row.value);
       if (Array.isArray(parent)) {
         const index = Number(leaf);
@@ -146,9 +163,9 @@ function createLocalRtdb(options = {}) {
       } else {
         parent[leaf] = value;
       }
-      resultByPath.set(full, value);
+      if (value && typeof value === 'object') objectsByPath.set(full, value);
     }
-    return root;
+    return seenAny ? root : null;
   }
   function getWithin(pathname) {
     const p = normalizePath(pathname);
@@ -160,7 +177,7 @@ function createLocalRtdb(options = {}) {
     // (for example an emoji), because SQLite's BINARY order is UTF-8 byte order.
     // Replacing the separator with its ASCII successor gives a strict upper bound
     // for every descendant while preserving the indexed range scan.
-    const rows = p ? selectTree.all(p, prefix, p + '0') : selectAll.all();
+    const rows = p ? selectTree.iterate(p, prefix, p + '0') : selectAll.iterate();
     return buildFromRows(rows, p);
   }
   function deleteWithin(pathname) {
