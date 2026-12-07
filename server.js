@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R28.8-INTERACTION-RESPONSIVE-20261207';
+const BUILD_ID = 'SADA-4.0-R28.9-BOOT-RECOVERY-CACHE-20261207';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -13504,11 +13504,11 @@ const STATIC_CACHE=new Map();
 const STATIC_TEXT_EXTS=new Set(['.html','.js','.css','.svg','.json','.txt','.xml']);
 function staticRecord(file,st,ext,callback){
   const key=file, cached=STATIC_CACHE.get(key);
-  if(cached&&cached.mtimeMs===st.mtimeMs&&cached.size===st.size)return callback(null,cached);
+  if(cached&&cached.mtimeMs===st.mtimeMs&&cached.ctimeMs===st.ctimeMs&&cached.ino===st.ino&&cached.size===st.size)return callback(null,cached);
   fs.readFile(file,(err,raw)=>{
     if(err)return callback(err);
     const etag='"'+crypto.createHash('sha1').update(raw).digest('hex')+'"';
-    const record={mtimeMs:st.mtimeMs,size:st.size,etag,lastModified:st.mtime.toUTCString(),raw,br:null,gzip:null};
+    const record={mtimeMs:st.mtimeMs,ctimeMs:st.ctimeMs,ino:st.ino,size:st.size,etag,lastModified:st.mtime.toUTCString(),raw,br:null,gzip:null};
     if(STATIC_TEXT_EXTS.has(ext)&&raw.length>=512){
       try{record.br=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}})}catch(_){}
       try{record.gzip=zlib.gzipSync(raw,{level:6})}catch(_){}
