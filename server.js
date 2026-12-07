@@ -627,7 +627,9 @@ let SITE_SERVICE_IDS_CACHE = {count:0,changed:false,ids:0};
 let ADMIN_FREE_SERVICES_READY = false;
 let ADMIN_FREE_SERVICES_SYNC_AT = 0;
 let ADMIN_FREE_SERVICES_SYNC_IN_FLIGHT = null;
-const ADMIN_FREE_SERVICES_SYNC_TTL_MS = 12000;
+// SQLite is the single in-process authority; writes invalidate the root-scoped cache.
+// A longer reconciliation interval avoids repeatedly walking thousands of services on reads.
+const ADMIN_FREE_SERVICES_SYNC_TTL_MS = 300000;
 const SITE_SERVICE_ID_FILES = new Set(['services.json','free_services.json','manual_services.json']);
 let ORDER_LEDGER_OWNER_INDEX = null;
 let ORDER_LEDGER_INDEX_SIGNATURE = '';
@@ -714,6 +716,7 @@ const CATALOG_FORBIDDEN_KEYS = new Set(['__proto__','prototype','constructor']);
 let CATALOG_SEED_IN_FLIGHT = null, CATALOG_SEED_LAST_AT = 0;
 let CATALOG_FIREBASE_READY = false, CATALOG_FIREBASE_READY_IN_FLIGHT = null;
 let CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false, CATALOG_EMPTY_RETRY_AFTER=0, CATALOG_EMPTY_RETRY_ATTEMPT=0;
+let LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:'',result:null};
 const CATALOG_EMPTY_RETRY_BACKOFF_MS=[2000,3500,7000,15000,30000];
 // Serialize related section/service writes so concurrent admin actions cannot replace
 // a newer catalogue snapshot with an older services/categoryMeta/catalogOrder root.
@@ -742,6 +745,12 @@ function catalogPathSpec(rawPath){
 }
 function catalogReadPath(rawPath){
   const spec=catalogPathSpec(rawPath);if(!spec)return {ok:false,error:'مسار الكتالوج غير مسموح'};
+  // Fetch a single service/metadata record directly by its indexed SQLite path. Reading
+  // the complete 5,000-service root just to open one service multiplied response latency.
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB&&['services','categoryMeta','providerServices'].includes(spec.bucket)){
+    const target=[spec.bucket,...spec.parts].join('/');
+    return {ok:true,value:LOCAL_DB.get(target)};
+  }
   const root=readJSON(spec.file,{});let value=root;
   for(const part of spec.parts){if(!value||typeof value!=='object'||!Object.prototype.hasOwnProperty.call(value,part)){value=null;break;}value=value[part];}
   return {ok:true,value:value===undefined?null:value};
@@ -1044,22 +1053,36 @@ function rebuildLocalPlatformIndexes(){
 
 const LOCAL_CATALOG_SECTION_INDEX_CACHE=new Map();
 let LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;
+const LOCAL_CATALOG_READONLY_ROOT_CACHE=new Map();
+function localCatalogRootsRevision(){
+  if(typeof LOCAL_DB?.revision!=='function')return -1;
+  return ['services','categoryMeta','providerServices','adminFreeServices','manualServices','catalogSettings','settings'].map(root=>String(LOCAL_DB.revision(root))).join(':');
+}
+function readCatalogRootReadonly(file,fallback={}){
+  const name=String(file||''),spec=LOCAL_JSON_ROOT_MAP[name];
+  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB||!spec)return readJSON(file,fallback);
+  const revision=localJsonRootCacheRevision(name,spec),cached=LOCAL_CATALOG_READONLY_ROOT_CACHE.get(name);
+  if(cached&&cached.revision===revision)return cached.value;
+  const value=readJSON(name,fallback);
+  LOCAL_CATALOG_READONLY_ROOT_CACHE.set(name,{revision,value});
+  return value;
+}
 function invalidateCatalogSectionIndexCache(){
   LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();
-  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
+  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=localCatalogRootsRevision();
 }
 function catalogSectionIndexForPlatform(platformValue){
   const scope=catalogPlatformScope(platformValue);if(!scope)return {ok:false,error:'المنصة المختارة غير معروفة'};
-  const revision=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
-  if(revision>=0&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
-  const cached=revision>=0?LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope):null;
+  const revision=localCatalogRootsRevision();
+  if(revision!==-1&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
+  const cached=revision!==-1?LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope):null;
   if(cached)return cached;
-  const metaRoot=catalogObject(readJSON('category_meta.json',{}));
+  const metaRoot=catalogObject(readCatalogRootReadonly('category_meta.json',{}));
   const metaByNormalizedName=new Map();
   for(const [metaKey,meta] of Object.entries(metaRoot)){const normalized=normalizeCatalogLabel(meta?.name||metaKey);if(normalized&&!metaByNormalizedName.has(normalized))metaByNormalizedName.set(normalized,meta);}
 
-  const services={...catalogObject(readJSON('services.json',{})),...catalogObject(readAdminFreeServices()),...catalogObject(readAdminManualServices())};
-  const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
+  const services={...catalogObject(readCatalogRootReadonly('services.json',{})),...catalogObject(readCatalogRootReadonly('free_services.json',{})),...catalogObject(readCatalogRootReadonly('manual_services.json',{}))};
+  const catalogSettings=catalogObject(readCatalogRootReadonly('catalog_settings.json',{}));
   const catalogOrder=catalogObject(catalogSettings.catalogOrder||{});
   const deletedSectionNames=new Set(Object.values(catalogObject(catalogSettings.catalogDeletedSections)).map(row=>normalizeCatalogLabel(row?.normalizedName||row?.name||'')).filter(Boolean));
   const serviceAliasIndex=new Map();for(const [serviceKey,row] of Object.entries(services)){for(const alias of catalogServiceRowAliases(row,serviceKey)){const list=serviceAliasIndex.get(alias)||[];if(!list.includes(serviceKey))list.push(serviceKey);serviceAliasIndex.set(alias,list);}}
@@ -1133,7 +1156,7 @@ function catalogSectionIndexForPlatform(platformValue){
   // Pinned positions are absolute slots; all other sections fill gaps in ascending price order.
   const ordered=applyCatalogPinnedPositions(entries);
   const result={ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
-  if(revision>=0&&LOCAL_DB?.revision?.()===revision)LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
+  if(revision!==-1&&localCatalogRootsRevision()===revision)LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
   return result;
 }
 
@@ -1644,6 +1667,8 @@ async function ensureLocalServiceCatalogSeeded(forceRefresh=false){
   // configuration variables happen to remain in Railway.
   if(LOCAL_DATABASE_PRIMARY){
     if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
+    const initialRevision=localCatalogRootsRevision();
+    if(!forceRefresh&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.result&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.revision===initialRevision)return {...LOCAL_PRIMARY_CATALOG_SEED_CACHE.result};
     const services=catalogObject(readJSON('services.json',{}));
     const categoryMeta=catalogObject(readJSON('category_meta.json',{}));
     const providerServices=catalogObject(readJSON('provider_services.json',{}));
@@ -1657,7 +1682,9 @@ async function ensureLocalServiceCatalogSeeded(forceRefresh=false){
     CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;
     CATALOG_FIREBASE_READY=true;CATALOG_FIREBASE_READY_IN_FLIGHT=null;
     CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(safe.services).length,source:'sqlite-local-primary',storage:'sqlite',warnings:[]};
-    return {count:Object.keys(safe.services).length,source:'sqlite-local-primary',storage:'sqlite',complete:true,warnings:[],categories:Object.keys(safe.categoryMeta).length};
+    const result={count:Object.keys(safe.services).length,source:'sqlite-local-primary',storage:'sqlite',complete:true,warnings:[],categories:Object.keys(safe.categoryMeta).length};
+    LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:localCatalogRootsRevision(),result};
+    return result;
   }
   // A truly empty first read is not proof that the catalog is permanently empty.
   // SQLite may still be becoming reachable immediately after a Railway deploy.
@@ -4449,11 +4476,28 @@ function legacyArrayToDatabaseObject(value){
   const out={};for(let i=0;i<value.length;i++){const row=value[i];if(!row||typeof row!=='object')continue;const key=String(row._k||row.key||row.id||row.orderId||('row_'+i));const copy={...row};delete copy._k;out[key]=copy;}return out;
 }
 const readJSONFromFiles=readJSON;
+// Large catalog roots are frequently requested more than once within a single page load
+// (warm-up, section manager, and service snapshot). Keep a process-local read cache scoped
+// to each SQLite root revision. Each caller receives a clone so legacy code can safely edit
+// its working copy before persisting it; unrelated order/user writes do not invalidate the
+// expensive services/category metadata snapshots.
+const LOCAL_JSON_ROOT_CACHE_FILES=new Set(['services.json','category_meta.json','provider_services.json','free_services.json','manual_services.json','catalog_settings.json']);
+const LOCAL_JSON_ROOT_CACHE=new Map();
+function cloneLocalJsonValue(value){return typeof structuredClone==='function'?structuredClone(value):JSON.parse(JSON.stringify(value));}
+function localJsonRootCacheRevision(name,spec){
+  const primary=LOCAL_DB.revision(spec.path);
+  // Catalog settings also inherit legacy metadata from the shared settings root.
+  return name==='catalog_settings.json'?String(primary)+':'+String(LOCAL_DB.revision('settings')):primary;
+}
 readJSON=function(file,fallback){
   if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
     const name=String(file||'');
     const spec=LOCAL_JSON_ROOT_MAP[name];
     if(spec){
+      const cacheable=LOCAL_JSON_ROOT_CACHE_FILES.has(name);
+      const cacheRevision=cacheable?localJsonRootCacheRevision(name,spec):null;
+      const cached=cacheable?LOCAL_JSON_ROOT_CACHE.get(name):null;
+      if(cached&&cached.revision===cacheRevision)return cloneLocalJsonValue(cached.value);
       const value=LOCAL_DB.get(spec.path);
       if(value!==null&&value!==undefined){
         const shaped=localRootToLegacyShape(name,value,fallback);
@@ -4468,7 +4512,8 @@ readJSON=function(file,fallback){
             if(shaped.firebaseSvcsVersion===undefined&&settings.svcsVersion!==undefined)shaped.firebaseSvcsVersion=settings.svcsVersion;
           }
         }
-        return shaped;
+        if(cacheable)LOCAL_JSON_ROOT_CACHE.set(name,{revision:cacheRevision,value:shaped});
+        return cacheable?cloneLocalJsonValue(shaped):shaped;
       }
     }
     // Before the one-time application-store migration, keep legacy files readable.
@@ -4496,6 +4541,8 @@ writeJSON=function(file,value){
         }else{
           LOCAL_DB.set(spec.path,spec.shape==='users'?(value?.users||{}):(spec.shape==='array'?legacyArrayToDatabaseObject(value):value));
         }
+        LOCAL_JSON_ROOT_CACHE.delete(name);
+        if(name==='settings.json')LOCAL_JSON_ROOT_CACHE.delete('catalog_settings.json');
         if(name==='catalog_settings.json'){
           const patch={};if(value?.catalogOrder!==undefined)patch.catalogOrder=value.catalogOrder;if(value?.catalogDeletedSections!==undefined)patch.catalogDeletedSections=value.catalogDeletedSections;if(value?.catalogDeletedFreeServices!==undefined)patch.catalogDeletedFreeServices=value.catalogDeletedFreeServices;if(value?.firebaseSvcsVersion!==undefined)patch.svcsVersion=value.firebaseSvcsVersion;
           if(Object.keys(patch).length)LOCAL_DB.patch('settings',patch);
@@ -6738,8 +6785,12 @@ async function ensureAdminFreeServicesSQLite(options={}){
     cfg.catalogDeletedSections=sectionLedger;
     cfg.catalogDeletedFreeServices=freeLedger;
     const marker=cfg.adminFreeServicesInitializedAt&&typeof cfg.adminFreeServicesInitializedAt==='object'?cfg.adminFreeServicesInitializedAt:{};
-    cfg.adminFreeServicesInitializedAt={initialized:true,initializedAt:String(marker.initializedAt||nowISO()),updatedAt:nowISO(),source:String(marker.source||'sqlite-local-primary'),count:Object.keys(next).length,storage:'sqlite'};
-    writeJSON('catalog_settings.json',cfg);
+    const nextCount=Object.keys(next).length;
+    const markerNeedsUpdate=marker.initialized!==true||marker.storage!=='sqlite'||Number(marker.count)!==nextCount;
+    if(markerNeedsUpdate){
+      cfg.adminFreeServicesInitializedAt={initialized:true,initializedAt:String(marker.initializedAt||nowISO()),updatedAt:nowISO(),source:String(marker.source||'sqlite-local-primary'),count:nextCount,storage:'sqlite'};
+      writeJSON('catalog_settings.json',cfg);
+    }
     ADMIN_FREE_SERVICES_READY=true;ADMIN_FREE_SERVICES_SYNC_AT=Date.now();
     try{invalidateBestSellerCache()}catch(_){}
     return next;
@@ -8602,11 +8653,15 @@ function databaseSummaryCount(value){
 function databaseSummaryNumber(value){const n=Number(value);return Number.isFinite(n)&&n>0?n:0;}
 function buildDatabaseBackupSummary(){
   const get=(path,fallback={})=>{try{const value=LOCAL_DB?.get(path);return value===null||value===undefined?fallback:value;}catch(_){return fallback;}};
-  const users=get('users',{}),ordersRoot=get('orders',{}),services=get('services',{}),categories=get('categoryMeta',{}),providerServices=get('providerServices',{});
-  const freeServices=get('adminFreeServices',{}),manualServices=get('manualServices',{}),freeGroups=get('adminFreeServiceGroups',{});
-  const payments=get('payments',[]),balanceLedger=get('balanceLedger',[]),discountLedger=get('discountLedger',[]),refunds=get('refunds',[]);
-  const notifications=get('notifications',[]),userNotifications=get('userNotifications',{}),apiKeys=get('apiKeys',{}),apiServices=get('apiServices',[]);
-  const googleAccounts=get('googleAccounts',{}),emailChallenges=get('emailChallenges',{}),chats=get('chats',{}),apiRefills=get('apiRefills',[]),earnRequests=get('earnRequests',[]),priceChanges=get('pricing/changes',[]),providerFailures=get('providerFailures',[]);
+  const count=(path,fallback=0)=>{try{return typeof LOCAL_DB?.countChildren==='function'?LOCAL_DB.countChildren(path):databaseSummaryCount(get(path,{}));}catch(_){return fallback;}};
+  const users=get('users',{}),ordersRoot=get('orders',{});
+  // These roots are displayed as counts only. Count their indexed direct children in
+  // SQLite instead of deserializing every service/category/provider record for a status card.
+  const serviceCount=count('services'),categoryCount=count('categoryMeta'),providerServiceCount=count('providerServices');
+  const freeServiceCount=count('adminFreeServices'),manualServiceCount=count('manualServices'),freeServiceGroupCount=count('adminFreeServiceGroups');
+  const payments=get('payments',[]),balanceLedgerCount=count('balanceLedger'),discountLedgerCount=count('discountLedger'),refundCount=count('refunds');
+  const notificationsCount=count('notifications'),userNotifications=get('userNotifications',{}),apiKeyCount=count('apiKeys'),apiServiceCount=count('apiServices');
+  const googleAccountCount=count('googleAccounts'),emailChallengeCount=count('emailChallenges'),supportConversationCount=count('chats'),apiRefillCount=count('apiRefills'),earnRequestCount=count('earnRequests'),priceChangeCount=count('pricing/changes'),providerFailureCount=count('providerFailures');
   const userRows=databaseSummaryRows(users),orderRows=databaseSummaryRows(ordersRoot).filter(row=>row.event!==true);
   const completedStates=new Set(['completed','complete','success','successful','done','finished']);
   const activeStates=new Set(['pending','processing','in_progress','in progress','queued','awaiting']);
@@ -8623,39 +8678,37 @@ function buildDatabaseBackupSummary(){
   transferCount=Math.max(transferCount,explicitTransfers);
   const nestedNotificationCount=Object.values(userNotifications&&typeof userNotifications==='object'?userNotifications:{}).reduce((sum,value)=>sum+databaseSummaryCount(value),0);
   const providers=(()=>{try{return providerStore()||{providers:{}}}catch(error){console.warn('[DATABASE_SUMMARY_PROVIDER_READ_FAILED]',String(error.message||error).slice(0,120));return {providers:{}}}})(),providerCount=Object.keys(providers.providers||{}).length;
-  const serviceCount=databaseSummaryCount(services),providerServiceCount=databaseSummaryCount(providerServices);
-  const categoryCount=databaseSummaryCount(categories);
   const summary={
     users:userRows.length,
     usersWithPhone,
     accountsWithPasswordRecord:userRows.filter(user=>!!(user.passwordHash||user.password_hash||user.passwordDigest||user.password_digest||user.password)).length,
-    googleAccounts:databaseSummaryCount(googleAccounts),
-    emailChallenges:databaseSummaryCount(emailChallenges),
-    supportConversations:databaseSummaryCount(chats),
+    googleAccounts:googleAccountCount,
+    emailChallenges:emailChallengeCount,
+    supportConversations:supportConversationCount,
     orders:orderRows.length,
     completedOrders:orderRows.filter(row=>completedStates.has(String(row.status||row.providerStatus||row.state||'').toLowerCase())).length,
     activeOrders:orderRows.filter(row=>activeStates.has(String(row.status||row.providerStatus||row.state||'').toLowerCase())).length,
     walletBalanceIQD:Number(walletBalanceIQD.toFixed(4)),
     freePoints:Number(freePoints.toFixed(2)),
     transfers:transferCount,
-    transactions:databaseSummaryCount(balanceLedger)+databaseSummaryCount(discountLedger),
-    payments:databaseSummaryCount(payments),
-    refunds:databaseSummaryCount(refunds),
-    earnRequests:databaseSummaryCount(earnRequests),
-    apiRefills:databaseSummaryCount(apiRefills),
-    priceChanges:databaseSummaryCount(priceChanges),
-    providerFailures:databaseSummaryCount(providerFailures),
-    notifications:databaseSummaryCount(notifications)+nestedNotificationCount,
+    transactions:balanceLedgerCount+discountLedgerCount,
+    payments:count('payments'),
+    refunds:refundCount,
+    earnRequests:earnRequestCount,
+    apiRefills:apiRefillCount,
+    priceChanges:priceChangeCount,
+    providerFailures:providerFailureCount,
+    notifications:notificationsCount+nestedNotificationCount,
     services:serviceCount,
     providerServices:providerServiceCount,
-    freeServices:databaseSummaryCount(freeServices),
-    manualServices:databaseSummaryCount(manualServices),
+    freeServices:freeServiceCount,
+    manualServices:manualServiceCount,
     categories:categoryCount,
-    freeServiceGroups:databaseSummaryCount(freeGroups),
+    freeServiceGroups:freeServiceGroupCount,
     providers:providerCount,
     activeProviders:(providers.activeProviders||[]).length,
-    apiKeys:databaseSummaryCount(apiKeys),
-    apiServices:databaseSummaryCount(apiServices),
+    apiKeys:apiKeyCount,
+    apiServices:apiServiceCount,
     databaseNodes:Number(LOCAL_DB?.status?.().nodeCount||0),
     applicationRoots:LOCAL_PRIMARY_PERSISTENT_FILE_NAMES.size,
     generatedAt:nowISO()

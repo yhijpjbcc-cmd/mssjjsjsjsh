@@ -25,7 +25,7 @@
 </script>
 <script id="sada169-boot-route-gate">
 (function(){
-  const BUILD='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+  const BUILD='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
   const root=document.documentElement;
   root.classList.add('sada-boot-pending');
   try{window.__SADA_BOOT_HAD_SESSION=Boolean(localStorage.getItem('sadairaq_session_token')||localStorage.getItem('tz_u'));}catch(_){window.__SADA_BOOT_HAD_SESSION=false}
@@ -6091,7 +6091,7 @@ function addSampleSvcs() {
 function tgSend(msg){fetch(`https://api.telegram.org/bot${CFG.tg.token}/sendMessage`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:CFG.tg.chat,text:msg,parse_mode:"HTML"})}).catch(()=>{});}
 </script>
 <script type="application/x-sada-deferred-runtime" data-sada-runtime-index="2">// Sada Iraq API adapter release marker. This file is checked by /api/release and /api/health.
-window.SadaIraqAPI = window.SadaIraqAPI || {version:'4.0',buildId:'SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206'};
+window.SadaIraqAPI = window.SadaIraqAPI || {version:'4.0',buildId:'SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206'};
 </script>
 
 <style id="sadairaq-v3-overrides">
@@ -7187,7 +7187,7 @@ window.SadaIraqAPI = window.SadaIraqAPI || {version:'4.0',buildId:'SADA-4.0-R27.
     });
   };
   // Category metadata and service aliases are hydrated together by the catalog snapshot when the order page is opened. Defer the full index repair instead of duplicating startup reads.
-  window.SadaIraqBuildId='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+  window.SadaIraqBuildId='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 })();
 
 </script>
@@ -8809,7 +8809,7 @@ function admPays(){nav('admin');setTimeout(()=>admNavTo('payments',null),150);}
       b=document.createElement('div'); b.id='sadairaq-version-badge';
       document.body.appendChild(b);
     }
-    const EXPECTED_BUILD='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+    const EXPECTED_BUILD='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
     const applyClientVersion=()=>{
       b.dataset.deployState='checking';
       b.textContent='صدى العراق · الإصدار '+SADA_VERSION+' · جارٍ فحص الخادم…';
@@ -9152,7 +9152,7 @@ function admPays(){nav('admin');setTimeout(()=>admNavTo('payments',null),150);}
   const ensure=fn=>document.readyState==='loading'?document.addEventListener('DOMContentLoaded',fn,{once:true}):fn();
   window.SECTION_META=window.SECTION_META||{};
   window.SadaIraqVersion=V;
-window.SadaIraqBuildId='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+window.SadaIraqBuildId='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 
   function safe(v){return txt(v).replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[m]));}
   function appLabel(id){const p=(CFG.platforms||[]).find(x=>x.id===id);return p?.lbl||id||'عام';}
@@ -9628,7 +9628,7 @@ const safe=v=>String(v??'').replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':
 const api=window.apiJSON||((p,o)=>fetch(p,Object.assign({credentials:'include',cache:'no-store',headers:{'Content-Type':'application/json'}},o||{})).then(async r=>{const t=await r.text();let d={};try{d=t?JSON.parse(t):{}}catch(_){d={error:t}}if(!r.ok||d.error)throw new Error(d.error||('HTTP '+r.status));return d;}));
 const mk=window.mk||((tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;});
 window.SadaIraqVersion=V;
-window.SadaIraqBuildId='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+window.SadaIraqBuildId='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 
 function setVersion(){
   const b=$('sadairaq-version-badge');
@@ -13151,7 +13151,7 @@ setTimeout(repairNow,250);
   document.addEventListener('DOMContentLoaded',startFinal);window.addEventListener('load',()=>setTimeout(startFinal,100));setTimeout(startFinal,250);setTimeout(startFinal,1200);
   // Observe the whole document so both independent controls survive page/route re-renders.
   if(document.body){const mo=new MutationObserver(()=>{ensureOrderWhatsApp();});mo.observe(document.body,{childList:true});}
-  window.__SADA_V1562_DIAGNOSTIC__={version:'1.6.87',buildId:'SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206',hasFetchGuard:true,orderAudit:true};
+  window.__SADA_V1562_DIAGNOSTIC__={version:'1.6.87',buildId:'SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206',hasFetchGuard:true,orderAudit:true};
 })();
 </script>
 
@@ -14111,7 +14111,7 @@ body:has(#modal-mask.on) #wa-float{display:none!important}
 <script id="sada1666-welcome-refunds-admin-splash" type="application/x-sada-deferred-runtime" data-sada-runtime-index="45">
 (function(){
  'use strict';
- const BUILD='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+ const BUILD='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
  const $=id=>document.getElementById(id);
  const esc=v=>String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -14327,7 +14327,7 @@ body:has(#modal-mask.on) #wa-float{display:none!important}
 <script id="sada167-earn-notifications-dashboard" type="application/x-sada-deferred-runtime" data-sada-runtime-index="46">
 (function(){
 'use strict';
-const BUILD='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+const BUILD='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 const money=v=>'$'+Math.max(0,Number(v)||0).toFixed(2);
@@ -15224,7 +15224,7 @@ window.SADA_V1626_RELEASE={version:'1.6.87',features:['earn-page-premium-order',
 (function(){
   'use strict';
   const EXPECTED_VERSION='4.0';
-  const EXPECTED_BUILD='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+  const EXPECTED_BUILD='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
   const $=id=>document.getElementById(id);
   function ensureBadge(){
     let b=$('sadairaq-version-badge');
@@ -18339,7 +18339,7 @@ window.SADA1637_UI_FIXES={version:'1.6.87',openAsiaCell:openWizard,polishOrderFo
 </style>
 <script id="sada-1.6.86-final-ui-enforcement" type="application/x-sada-deferred-runtime" data-sada-runtime-index="85">
 (()=>{'use strict';
- const BUILD='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+ const BUILD='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
  const $=id=>document.getElementById(id);
  const oldPromo=/(?:اشتراكات\s*و\s*خدمات\s*خاصة|تصفح\s*الخدمات\s*الخاصة|خدمات\s+مستقلة\s+عن\s+المزود)/i;
  const browse=/تصفح\s*الخدمات\s*الخاصة/i;
@@ -22379,7 +22379,7 @@ body.sada-r19-admin-mode #modal-mask .m-body input,body.sada-r19-admin-mode #mod
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
  setTimeout(start,250);setTimeout(start,900);setTimeout(start,1800);
  if(window.MutationObserver){const observer=new MutationObserver(()=>{removePhoneCard();});const root=document.getElementById('pg-notifications');if(root)observer.observe(root,{childList:true,subtree:true});const orderRoot=document.getElementById('pg-order');if(orderRoot)new MutationObserver(()=>sweepVisibleLabels()).observe(orderRoot,{childList:true,subtree:true,characterData:true});const admin=document.getElementById('pg-admin');if(admin){const adminObserver=new MutationObserver(()=>setTimeout(resetAdminTop,60));adminObserver.observe(admin,{attributes:true,attributeFilter:['class']});}const panel=document.getElementById('adm-panel');if(panel)new MutationObserver(()=>setTimeout(resetAdminTop,80)).observe(panel,{attributes:true,attributeFilter:['style','class']});}
- window.SadaIraqVersion='4.0';window.SadaIraqBuildId='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+ window.SadaIraqVersion='4.0';window.SadaIraqBuildId='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
  const oldNav=window.nav;if(typeof oldNav==='function'&&!oldNav.__sadaR40AdminTop){const nav=function(name){const result=oldNav.apply(this,arguments);if(name==='admin'||name==='administration'){const scroller=document.querySelector('#app.on .pc');if(scroller)scroller.scrollTop=0;setTimeout(resetAdminTop,80);setTimeout(resetAdminTop,320);setTimeout(resetAdminTop,850);}if(name==='order'){setTimeout(normalizeCatalog,120);setTimeout(sweepVisibleLabels,180);setTimeout(()=>{if(document.getElementById('pg-order')?.classList.contains('on'))originals.buildCatDD?.(window.SEL_PLAT||'all');},260);}return result};nav.__sadaR40AdminTop=true;window.nav=nav;}
 })();
 </script>
@@ -22420,7 +22420,7 @@ body.sada-r19-admin-mode #modal-mask .m-body input,body.sada-r19-admin-mode #mod
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ensureSadaLogoOnly,{once:true});else ensureSadaLogoOnly();
   const obs=new MutationObserver(()=>ensureSadaLogoOnly());
   ['order-plat-grid','home-plat-grid'].forEach(id=>{const el=$(id);if(el)obs.observe(el,{childList:true,subtree:true});});
-  window.SadaIraqVersion='4.0';window.SadaIraqBuildId='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+  window.SadaIraqVersion='4.0';window.SadaIraqBuildId='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 })();
 </script>
 
@@ -22542,7 +22542,7 @@ body.sada-r19-admin-mode #modal-mask .m-body input,body.sada-r19-admin-mode #mod
   document.addEventListener('click',event=>{if(event.target?.closest?.('#order-plat-grid .plat-ic-btn[data-platform-id="SadaIraq"],#home-plat-grid .plat-ic-btn[data-platform-id="SadaIraq"],#cat-options .sada54-cat-option,#svc-options .cdd-option'))setTimeout(queue,20)},{capture:true});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',queue,{once:true});else queue();
   window.SadaIraqOfferLogoPolicy={categoryLogo,serviceLogo,sync};
-  window.SadaIraqBuildId='SADA-4.0-R27.8-CATALOG-RESTORE-PERFORMANCE-20261206';
+  window.SadaIraqBuildId='SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 })();
 </script>
 

@@ -70,16 +70,40 @@ function createLocalRtdb(options = {}) {
     INSERT OR IGNORE INTO rtdb_meta(key,value) VALUES ('revision','0');
     INSERT OR IGNORE INTO rtdb_meta(key,value) VALUES ('importedFromFirebase','false');
   `);
-  const selectTree = db.prepare("SELECT path,kind,value FROM rtdb_nodes WHERE path=? OR (path>=? AND path<?) ORDER BY length(path),path");
-  const selectAll = db.prepare('SELECT path,kind,value FROM rtdb_nodes ORDER BY length(path),path');
+  // A plain path order is sufficient for reconstruction: every parent path is a
+  // lexical prefix of its descendants, so it is returned before its children.
+  // Split the exact-node and descendant range into UNION ALL branches so SQLite
+  // can merge the two primary-key scans in path order without a temporary sort.
+  const selectTree = db.prepare("SELECT path,kind,value FROM rtdb_nodes WHERE path=? UNION ALL SELECT path,kind,value FROM rtdb_nodes WHERE path>=? AND path<? ORDER BY path");
+  // The WITHOUT ROWID primary key already stores the whole tree in path order.
+  const selectAll = db.prepare('SELECT path,kind,value FROM rtdb_nodes ORDER BY path');
   const getRevisionStmt = db.prepare("SELECT value FROM rtdb_meta WHERE key='revision'");
   const setRevisionStmt = db.prepare("UPDATE rtdb_meta SET value=? WHERE key='revision'");
+  const getScopedRevisionStmt = db.prepare('SELECT value FROM rtdb_meta WHERE key=?');
+  const setScopedRevisionStmt = db.prepare('INSERT INTO rtdb_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   const deleteTreeStmt = db.prepare('DELETE FROM rtdb_nodes WHERE path=? OR (path>=? AND path<?)');
   const insertNodeStmt = db.prepare('INSERT INTO rtdb_nodes(path,kind,value) VALUES(?,?,?)');
   const insertParentStmt = db.prepare("INSERT OR IGNORE INTO rtdb_nodes(path,kind,value) VALUES(?, 'object', NULL)");
+  const countTopLevelStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path<>'' AND instr(path,'/')=0");
+  const countChildrenStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path>=? AND path<? AND instr(substr(path,length(?)+1),'/')=0");
 
   function getRevision() { return Number(getRevisionStmt.get()?.value || 0); }
   function bumpRevision() { setRevisionStmt.run(String(getRevision() + 1)); }
+  function bumpRootRevision(root) {
+    const name = String(root || '*').trim() || '*';
+    const key = 'rootRevision:' + name;
+    const current = Number(getScopedRevisionStmt.get(key)?.value || 0);
+    setScopedRevisionStmt.run(key, String(current + 1));
+  }
+  function getRootRevision(pathname) {
+    const normalized = normalizePath(pathname);
+    const root = normalized ? normalized.split('/')[0] : '*';
+    const scoped = Number(getScopedRevisionStmt.get('rootRevision:' + root)?.value || 0);
+    const wildcard = root === '*' ? 0 : Number(getScopedRevisionStmt.get('rootRevision:*')?.value || 0);
+    // Keep both counters: taking their numeric maximum can hide later root-local
+    // writes whenever the global-import counter is larger than the root counter.
+    return scoped + ':' + wildcard;
+  }
   function flatten(value, basePath, insert = insertNodeStmt) {
     if (value === undefined) return;
     if (value === null) { insert.run(basePath, 'null', null); return; }
@@ -154,6 +178,7 @@ function createLocalRtdb(options = {}) {
       flatten(value, p);
     }
     bumpRevision();
+    bumpRootRevision(p ? p.split('/')[0] : '*');
   }
   function transaction(work) {
     db.exec('BEGIN IMMEDIATE');
@@ -230,12 +255,21 @@ function createLocalRtdb(options = {}) {
       deleteWithin('');
       flatten(root, '');
       bumpRevision();
+      // A full restore/import may replace every root without calling setWithin.
+      // Bump the wildcard generation so all root-scoped caches become stale.
+      bumpRootRevision('*');
       db.prepare("UPDATE rtdb_meta SET value='true' WHERE key='importedFromFirebase'").run();
       db.prepare("INSERT OR REPLACE INTO rtdb_meta(key,value) VALUES('importedAt',?)").run(new Date().toISOString());
     });
     return status();
   }
   function exportRoot() { return get('') || {}; }
+  function countChildren(pathname = '') {
+    const p = normalizePath(pathname);
+    if (!p) return Number(countTopLevelStmt.get()?.n || 0);
+    const prefix = p + '/';
+    return Number(countChildrenStmt.get(prefix, p + '0', prefix)?.n || 0);
+  }
   function status() {
     const count = Number(db.prepare('SELECT COUNT(*) AS n FROM rtdb_nodes').get()?.n || 0);
     const top = db.prepare("SELECT path,kind FROM rtdb_nodes WHERE instr(path,'/')=0 AND path<>'' ORDER BY path").all();
@@ -253,8 +287,9 @@ function createLocalRtdb(options = {}) {
     try { fs.chmodSync(target, 0o600); } catch {}
     return target;
   }
+  function revision(pathname) { return pathname === undefined ? getRevision() : getRootRevision(pathname); }
   function close() { try { db.close(); } catch {} }
-  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, importRoot, exportRoot, status, revision: getRevision, backupTo, close, _db: db };
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, importRoot, exportRoot, countChildren, status, revision, backupTo, close, _db: db };
 }
 
 module.exports = { createLocalRtdb, normalizePath };
