@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.9-CLEAN-RAILWAY-RELEASE-20261207-2';
+const BUILD_ID = 'SADA-4.0-R27.9-SPEED-NAV-PROVIDER-RESTORE-20261208-2';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2862,9 +2862,16 @@ function providerStore(){
   };
   if(legacy?.providers&&typeof legacy.providers==='object') for(const [id,v] of Object.entries(legacy.providers)) mergeOne(String(id),v);
   if(runtime?.providers&&typeof runtime.providers==='object') for(const [id,v] of Object.entries(runtime.providers)) mergeOne(String(id),v);
+  const runtimeDeleted=new Set(Array.isArray(runtime?.deletedProviderIds)?runtime.deletedProviderIds.map(String):[]);
+  const restoredProviderSnapshot=!!runtime?.providerCredentialsRestoredAt;
+  const restoredProviderIds=new Set(Object.keys(runtime?.providers&&typeof runtime.providers==='object'?runtime.providers:{}).map(id=>normalizeProviderId(id)));
+  const legacyDeleted=Array.isArray(legacy?.deletedProviderIds)?legacy.deletedProviderIds.map(String):[];
+  // A provider-credentials sidecar is the authoritative snapshot from the restored ZIP.
+  // Ignore only stale legacy tombstones for providers explicitly present in that
+  // snapshot; explicit tombstones carried by the sidecar remain authoritative.
   const deleted=new Set([
-    ...(Array.isArray(legacy?.deletedProviderIds)?legacy.deletedProviderIds.map(String):[]),
-    ...(Array.isArray(runtime?.deletedProviderIds)?runtime.deletedProviderIds.map(String):[])
+    ...[...runtimeDeleted],
+    ...legacyDeleted.filter(id=>!restoredProviderSnapshot||!restoredProviderIds.has(normalizeProviderId(id))||runtimeDeleted.has(id))
   ]);
   for(const id of deleted){ for(const key of Object.keys(providers)) if(key===id || normalizeProviderId(key)===normalizeProviderId(id)) delete providers[key]; }
   const env=envProvider();
@@ -4417,7 +4424,15 @@ function providerStorageSnapshot(state){
   for(const [id,record] of Object.entries(source.providers||{}))providers[id]=providerDiskRecord(record);
   return {...source,providers,storedSecretFormat:'aes-256-gcm-v1'};
 }
-function writeProviderRuntimeState(state){writeJSON('providers.runtime.json',providerStorageSnapshot(state));}
+function writeProviderRuntimeState(state){
+  const snapshot=providerStorageSnapshot(state);
+  // In SQLite-primary mode writeJSON('providers.runtime.json') is an adapter to the
+  // canonical providers/runtime node. Persist the encrypted snapshot there so a
+  // restored credential sidecar is re-wrapped at rest and survives later restarts.
+  // Keep the legacy non-SQLite file behaviour for compatible deployments.
+  writeJSON('providers.runtime.json',snapshot);
+  return snapshot;
+}
 function writeProviderLegacyState(state){if(LOCAL_DATABASE_PRIMARY)return {skipped:true,reason:'sqlite-single-provider-store'};return writeJSON('providers.json',providerStorageSnapshot(state));}
 function providerRequestFormat(prov){
   const selected=normalizeProviderRequestFormatSetting(prov?.requestFormat);
@@ -13765,19 +13780,24 @@ async function hydrateProviderRuntimeFromSQLite(){
   // local-primary mode, legacy split-root reads can be empty even though that
   // canonical record is complete; seed migration from it so an empty legacy list
   // cannot deactivate valid providers on the first boot after restore.
-  const canonicalRuntime=LOCAL_DATABASE_PRIMARY?(providerStore()||{}):{};
+  const canonicalRuntime=LOCAL_DATABASE_PRIMARY&&LOCAL_DB?(LOCAL_DB.get('providers/runtime')||{}):{};
   const oldDisk=readJSON('providers.runtime.json',{activeProvider:'',providers:{},deletedProviderIds:[]});
+  const canonicalSidecarRestored=!!canonicalRuntime.providerCredentialsRestoredAt;
   const old={...oldDisk,
     activeProvider:canonicalRuntime.activeProvider||oldDisk.activeProvider||'',
     activeProviders:Array.isArray(canonicalRuntime.activeProviders)&&canonicalRuntime.activeProviders.length?canonicalRuntime.activeProviders:oldDisk.activeProviders,
     providers:{...(oldDisk.providers&&typeof oldDisk.providers==='object'?oldDisk.providers:{}),...(canonicalRuntime.providers&&typeof canonicalRuntime.providers==='object'?canonicalRuntime.providers:{})},
-    deletedProviderIds:Array.isArray(canonicalRuntime.deletedProviderIds)&&canonicalRuntime.deletedProviderIds.length?canonicalRuntime.deletedProviderIds:oldDisk.deletedProviderIds
+    deletedProviderIds:canonicalSidecarRestored
+      ? (Array.isArray(canonicalRuntime.deletedProviderIds)?canonicalRuntime.deletedProviderIds:[])
+      : (Array.isArray(canonicalRuntime.deletedProviderIds)&&canonicalRuntime.deletedProviderIds.length?canonicalRuntime.deletedProviderIds:oldDisk.deletedProviderIds)
   };
   const legacy=readJSON('providers.json',{activeProvider:'',providers:{},deletedProviderIds:[]});
+  const restoredProviderIds=canonicalSidecarRestored?new Set(Object.keys(canonicalRuntime.providers||{}).map(id=>normalizeProviderId(id))):new Set();
+  const runtimeDeletedSet=new Set((Array.isArray(old?.deletedProviderIds)?old.deletedProviderIds:[]).map(String));
+  const legacyDeletedCandidates=[...(Array.isArray(legacy?.deletedProviderIds)?legacy.deletedProviderIds:[]).map(String),...((deleted&&typeof deleted==='object')?Object.entries(deleted).filter(([,v])=>v===true).map(([k])=>String(k)):[])];
   const deletedSet=new Set([
-    ...(Array.isArray(old?.deletedProviderIds)?old.deletedProviderIds:[]).map(String),
-    ...(Array.isArray(legacy?.deletedProviderIds)?legacy.deletedProviderIds:[]).map(String),
-    ...((deleted&&typeof deleted==='object')?Object.entries(deleted).filter(([,v])=>v===true).map(([k])=>String(k)):[])
+    ...runtimeDeletedSet,
+    ...legacyDeletedCandidates.filter(id=>!canonicalSidecarRestored||!restoredProviderIds.has(normalizeProviderId(id))||runtimeDeletedSet.has(id))
   ]);
   const providers={...(old?.providers&&typeof old.providers==='object'?old.providers:{})};
   if(legacy?.providers&&typeof legacy.providers==='object') for(const [id,v] of Object.entries(legacy.providers)) providers[id]=providers[id]?{...v,...providers[id]}:v;

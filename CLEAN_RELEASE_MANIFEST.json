@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.9-CLEAN-RAILWAY-RELEASE-20261207-2",
+  "buildId": "SADA-4.0-R27.9-SPEED-NAV-PROVIDER-RESTORE-20261208-2",
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -35,6 +35,7 @@
     "database/schema.json"
   ],
   "retainedTests": [
+    "r279-modern-boot-guard-regression.js",
     "database-backup-restore-regression.js",
     "streaming-restore-regression.js",
     "sqlite-local-only-regression.js",
@@ -49,7 +50,11 @@
     "r2137-fab-and-catalog-cache-regression.js",
     "load-4000-local.js",
     "load-400-concurrent.js",
-    "load-catalog-1000-5000.js"
+    "load-catalog-1000-5000.js",
+    "r279-speed-provider-persistence-regression.js",
+    "r279-navigation-performance-regression.js"
   ],
-  "excluded": "36 historical/legacy regression files are preserved in the optional QA archive. Do not upload that archive to Railway; only the clean release ZIP is the deployable project."
+  "excluded": "36 historical/legacy regression files are preserved in the optional QA archive. Do not upload that archive to Railway; only the clean release ZIP is the deployable project.",
+  "fileCount": 49,
+  "changeSummary": "Fast navigation: revision-scoped category-image index, route-scoped navigation hooks, removed duplicate menu rebuild timers, lazy wallet/users rendering, cached service/category picker snapshots; provider restore persists encrypted credentials canonically in SQLite."
 }

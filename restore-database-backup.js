@@ -282,9 +282,11 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
   try {
     const prior = db.get('providers/runtime');
     const runtime = prior && typeof prior === 'object' && !Array.isArray(prior) ? prior : {};
-    const providers = runtime.providers && typeof runtime.providers === 'object' && !Array.isArray(runtime.providers) ? { ...runtime.providers } : {};
+    // The credential sidecar is the complete provider snapshot for this backup.
+    // Do not carry forward providers that were removed from the selected backup.
+    const providers = {};
     for (const provider of normalizedProviders) {
-      const previous = providers[provider.id] && typeof providers[provider.id] === 'object' ? providers[provider.id] : {};
+      const previous = runtime.providers?.[provider.id] && typeof runtime.providers[provider.id] === 'object' ? runtime.providers[provider.id] : {};
       const previousHasCredential=previous.hasKey===true||!!String(previous.keyEncrypted||previous.encryptedKey||previous.key||previous.apiKey||'').trim();
       const unavailable=!provider.key&&(provider.credentialUnavailable||previousHasCredential);
       const merged = { ...previous, id: provider.id, name: provider.name || previous.name || provider.id, url: provider.url || previous.url || '', requestFormat: provider.requestFormat, source: provider.source || previous.source || 'backup', restoredFromPlainBackup: true, hasKey: provider.hasKey, credentialUnavailable: unavailable, requiresCredentialReentry: unavailable };
@@ -322,6 +324,31 @@ function applyProviderCredentialSidecar(databasePath, sidecarBytes) {
       providerCredentialsRestoredAt: new Date().toISOString()
     };
     db.set('providers/runtime', next);
+    // Keep every compatibility root in sync with the sidecar snapshot. Older releases
+    // read providers/deleted and providers/legacy.deletedProviderIds during hydration;
+    // stale tombstones there could hide a provider that this backup just restored.
+    const activeSet = new Set(activeProviders);
+    const activeMap = Object.fromEntries(normalizedProviders.map(provider => [provider.id, activeSet.has(provider.id)]));
+    const deletedMap = Object.fromEntries(deletedProviderIds.map(id => [id, true]));
+    const catalog = Object.fromEntries(normalizedProviders.map(provider => [provider.id, {
+      id: provider.id, name: provider.name, url: provider.url,
+      requestFormat: provider.requestFormat, hasKey: !!provider.key,
+      updatedAt: provider.updatedAt || ''
+    }]));
+    const legacyPrior = db.get('providers/legacy');
+    const legacy = legacyPrior && typeof legacyPrior === 'object' && !Array.isArray(legacyPrior) ? legacyPrior : {};
+    db.set('providers/legacy', {
+      ...legacy,
+      activeProvider,
+      activeProviders,
+      deletedProviderIds,
+      providerCredentialsRestoredAt: next.providerCredentialsRestoredAt
+    });
+    db.set('providers/catalog', catalog);
+    db.set('providers/secrets', {});
+    db.set('providers/deleted', deletedMap);
+    db.set('providers/active', activeProvider);
+    db.set('providers/activeMap', activeMap);
     // This staged DB is copied as a single file; checkpoint all sidecar writes into the main DB file.
     db._db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   } finally { db.close(); }
