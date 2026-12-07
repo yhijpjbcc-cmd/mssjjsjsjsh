@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R28.9-BOOT-RECOVERY-CACHE-20261207';
+const BUILD_ID = 'SADA-4.0-R27.9-MOBILE-CATALOG-DELIVERY-20261206';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -740,9 +740,9 @@ function catalogPathSpec(rawPath){
   if(parts[0]==='settings'&&['catalogOrder','svcsVersion'].includes(parts[1])) return {file:'catalog_settings.json',parts:parts.slice(1),bucket:'settings'};
   return null;
 }
-function catalogReadPath(rawPath,readOnly=false){
+function catalogReadPath(rawPath){
   const spec=catalogPathSpec(rawPath);if(!spec)return {ok:false,error:'مسار الكتالوج غير مسموح'};
-  const root=readOnly?readCatalogRootReadOnly(spec.file,{}):readJSON(spec.file,{});let value=root;
+  const root=readJSON(spec.file,{});let value=root;
   for(const part of spec.parts){if(!value||typeof value!=='object'||!Object.prototype.hasOwnProperty.call(value,part)){value=null;break;}value=value[part];}
   return {ok:true,value:value===undefined?null:value};
 }
@@ -799,21 +799,10 @@ function publicUserOrderRow(order){
 }
 
 function normalizeCatalogLabel(value){
-  const source=String(value??'');
-  const cache=normalizeCatalogLabel._cache||(normalizeCatalogLabel._cache=new Map());
-  const cached=cache.get(source);
-  if(cached!==undefined){cache.delete(source);cache.set(source,cached);return cached;}
-  // Most catalog labels are already plain Arabic/Latin text. Avoid the multi-pass
-  // URL/key decoder for this common case; keep the full decoder for encoded/dirty labels.
-  const decoded=/%[0-9a-f]{2}/i.test(source)||/[\u200B-\u200F\uFEFF]/.test(source)||/^_*sada_global_category__/i.test(source)
-    ?decodeCatalogDisplayLabel(source):source.trim();
-  const normalized=decoded.replace(/[\u200B-\u200F\uFEFF]/g,'').toLowerCase().normalize('NFKC')
+  return decodeCatalogDisplayLabel(value).replace(/[\u200B-\u200F\uFEFF]/g,'').toLocaleLowerCase('ar').normalize('NFKC')
     .replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه')
     .replace(/[ًٌٍَُِّْـ]/g,'').replace(/\p{Extended_Pictographic}/gu,'')
     .replace(/[\s._\-–—]+/gu,'').replace(/[^\p{L}\p{N}]/gu,'');
-  cache.set(source,normalized);
-  if(cache.size>50000)cache.delete(cache.keys().next().value);
-  return normalized;
 }
 function catalogDeletionLedgerKey(name){const key=normalizeCatalogLabel(name);return key?'s_'+crypto.createHash('sha256').update(key,'utf8').digest('hex').slice(0,32):'';}
 function addCatalogSectionTombstone(settings,name,metaKeys=[],deletedServiceKeys=[],platforms=[]){
@@ -1054,22 +1043,22 @@ function rebuildLocalPlatformIndexes(){
 }
 
 const LOCAL_CATALOG_SECTION_INDEX_CACHE=new Map();
-// Catalog section indexes depend only on catalog roots, not on users/orders/sessions.
-// A global SQLite revision changed on every order write and was needlessly discarding
-// these expensive indexes during normal customer traffic. Catalog mutations explicitly
-// invalidate this cache (including verified SQLite patches and root mirror writes).
-function invalidateCatalogSectionIndexCache(){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();}
+let LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;
+function invalidateCatalogSectionIndexCache(){
+  LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();
+  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
+}
 function catalogSectionIndexForPlatform(platformValue){
   const scope=catalogPlatformScope(platformValue);if(!scope)return {ok:false,error:'المنصة المختارة غير معروفة'};
-  const cached=LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope);
+  const revision=typeof LOCAL_DB?.revision==='function'?LOCAL_DB.revision():-1;
+  if(revision>=0&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
+  const cached=revision>=0?LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope):null;
   if(cached)return cached;
-  const metaRoot=catalogObject(readCatalogRootReadOnly('category_meta.json',{}));
+  const metaRoot=catalogObject(readJSON('category_meta.json',{}));
   const metaByNormalizedName=new Map();
   for(const [metaKey,meta] of Object.entries(metaRoot)){const normalized=normalizeCatalogLabel(meta?.name||metaKey);if(normalized&&!metaByNormalizedName.has(normalized))metaByNormalizedName.set(normalized,meta);}
 
-  const baseServices=catalogObject(readCatalogRootReadOnly('services.json',{}));
-  const freeServices=catalogObject(readAdminFreeServices()),manualServices=catalogObject(readAdminManualServices());
-  const services=Object.keys(freeServices).length||Object.keys(manualServices).length?{...baseServices,...freeServices,...manualServices}:baseServices;
+  const services={...catalogObject(readJSON('services.json',{})),...catalogObject(readAdminFreeServices()),...catalogObject(readAdminManualServices())};
   const catalogSettings=catalogObject(readJSON('catalog_settings.json',{}));
   const catalogOrder=catalogObject(catalogSettings.catalogOrder||{});
   const deletedSectionNames=new Set(Object.values(catalogObject(catalogSettings.catalogDeletedSections)).map(row=>normalizeCatalogLabel(row?.normalizedName||row?.name||'')).filter(Boolean));
@@ -1090,10 +1079,10 @@ function catalogSectionIndexForPlatform(platformValue){
     return catalogRowHasPlatform(row,scope,metaRoot,metaByNormalizedName);
   };
   const byName=new Map();
-  const hiddenNames=new Set([...CATALOG_LEGACY_GLOBAL_SECTION_NAMES,...CATALOG_GLOBAL_SECTION_ALIASES].map(normalizeCatalogLabel));
   const add=(name,row=null)=>{
     const label=decodeCatalogDisplayLabel(name),key=normalizeCatalogLabel(label);
-    if(!label||!key||hiddenNames.has(key)||deletedSectionNames.has(key))return;
+    const hiddenNames=[...CATALOG_LEGACY_GLOBAL_SECTION_NAMES,...CATALOG_GLOBAL_SECTION_ALIASES].map(normalizeCatalogLabel);
+    if(!label||!key||hiddenNames.includes(key)||deletedSectionNames.has(key))return;
     let entry=byName.get(key);if(!entry){entry={name:label,count:0,minPrice:null,serviceKeys:[],_serviceKeySet:new Set()};byName.set(key,entry);}
     if(row){
       const serviceKey=String(row.fbKey||row.key||row.siteServiceId||row.id||'');
@@ -1113,7 +1102,7 @@ function catalogSectionIndexForPlatform(platformValue){
   }
   for(const [key,meta] of Object.entries(metaRoot)){
     if(!meta||typeof meta!=='object')continue;
-    const name=decodeCatalogDisplayLabel(meta.name,key);if(!name||hiddenNames.has(normalizeCatalogLabel(name)))continue;
+    const name=decodeCatalogDisplayLabel(meta.name,key);if(!name||[...CATALOG_LEGACY_GLOBAL_SECTION_NAMES,...CATALOG_GLOBAL_SECTION_ALIASES].some(alias=>normalizeCatalogLabel(alias)===normalizeCatalogLabel(name)))continue;
     const platforms=[...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform].filter(Boolean);
     const metadataIsGlobal=meta.platformsExplicit===true||meta.explicitPlatformMembership===true?platforms.some(value=>catalogPlatformScope(value)==='all'):isGlobalCatalogSection({...meta,name});if(metadataIsGlobal&&scope!=='all')continue;
     const metadataPlatformMatches=metadataIsGlobal&&scope==='all'||platforms.some(value=>catalogPlatformScope(value)===scope);
@@ -1144,7 +1133,7 @@ function catalogSectionIndexForPlatform(platformValue){
   // Pinned positions are absolute slots; all other sections fill gaps in ascending price order.
   const ordered=applyCatalogPinnedPositions(entries);
   const result={ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
-  LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
+  if(revision>=0&&LOCAL_DB?.revision?.()===revision)LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
   return result;
 }
 
@@ -1331,7 +1320,7 @@ function catalogMutatePath(rawPath,mode,value,options={}){
 }
 function markCatalogSeeded(){const c=readJSON('catalog_settings.json',{});c.legacySeedAttempted=true;c.legacySeedAt=nowISO();writeJSON('catalog_settings.json',c);}
 const SITE_SERVICE_ID_MIN = 1000;
-const SITE_SERVICE_ID_MAX = 999999;
+const SITE_SERVICE_ID_MAX = 9999;
 function currentSiteServiceId(row){
   return String(row?.siteServiceId||row?.internalServiceId||row?.sadaServiceId||'').trim();
 }
@@ -1353,17 +1342,9 @@ function addLegacySiteServiceIds(row,values,canonicalId){
   if(JSON.stringify(before)!==JSON.stringify(bounded)){row.legacySiteServiceIds=bounded;return true;}
   return false;
 }
-// Keep existing four-digit IDs stable, then expand into five/six digits when the
-// historical 9,000-ID namespace is exhausted. A cursor per Set avoids rescanning
-// the occupied prefix for every new service (which would become quadratic at scale).
-const SITE_SERVICE_ID_ALLOCATOR_CURSORS = new WeakMap();
 function allocateFourDigitSiteServiceId(used){
-  if(!(used instanceof Set))throw new TypeError('A Set of occupied Sada service IDs is required.');
-  let next=SITE_SERVICE_ID_ALLOCATOR_CURSORS.get(used)||SITE_SERVICE_ID_MIN;
-  while(next<=SITE_SERVICE_ID_MAX&&used.has(String(next)))next++;
-  if(next>SITE_SERVICE_ID_MAX)throw new Error('وصل عدد الخدمات إلى الحد الأقصى للمعرّفات الداخلية (999,000 خدمة).');
-  SITE_SERVICE_ID_ALLOCATOR_CURSORS.set(used,next+1);
-  return String(next);
+  for(let n=SITE_SERVICE_ID_MIN;n<=SITE_SERVICE_ID_MAX;n++)if(!used.has(String(n)))return String(n);
+  throw new Error('وصل عدد الخدمات إلى الحد الأقصى للمعرّفات الداخلية ذات الأربع خانات (9000 خدمة).');
 }
 function allSiteServiceRows(){
   const specs=[['services.json','catalog'],['free_services.json','adminFree'],['manual_services.json','manual']];
@@ -1398,10 +1379,10 @@ function ensureNumericSiteServiceIds(){
     if((custom||previous.has(String(row.serviceId??'')))&&String(row.serviceId??'')!==id){row.serviceId=id;rowChanged=true;}
     if(rowChanged)changedFiles.add(entry.file);
   }
-  // Preserve already-valid IDs where possible; duplicate or invalid IDs are assigned a new free 4–6 digit ID.
+  // Preserve already-valid IDs where possible; duplicate or invalid IDs are assigned a new free 4-digit ID.
   for(const entry of rows){
     const row=entry.row,current=currentSiteServiceId(row);
-    if(/^\d{4,6}$/.test(current)&&!used.has(current)){
+    if(/^\d{4}$/.test(current)&&!used.has(current)){
       used.add(current);
       const oldFields=[row.siteServiceId,row.internalServiceId,row.sadaServiceId].map(v=>String(v??'').trim()).filter(v=>v&&v!==current);
       normalizeFields(entry,current,oldFields);
@@ -1411,7 +1392,7 @@ function ensureNumericSiteServiceIds(){
     const row=entry.row,current=currentSiteServiceId(row);
     let previous=[row.siteServiceId,row.internalServiceId,row.sadaServiceId,row.catalogId].map(v=>String(v??'').trim()).filter(Boolean);
     // If an ID was duplicated, do not preserve that ambiguous alias on the remapped record.
-    if(/^\d{4,6}$/.test(current)&&used.has(current))previous=previous.filter(v=>v!==current);
+    if(/^\d{4}$/.test(current)&&used.has(current))previous=previous.filter(v=>v!==current);
     const id=allocateFourDigitSiteServiceId(used);used.add(id);
     normalizeFields(entry,id,previous);
   }
@@ -1517,10 +1498,8 @@ async function persistSQLiteCatalogPatch(patch,options={}){
     const deletes=entries.filter(([,v])=>v===null||v===undefined);
     for(let i=0;i<deletes.length;i+=12){const group=deletes.slice(i,i+12);const vals=await Promise.all(group.map(([path])=>firebaseGetJson(path,9000)));for(let j=0;j<group.length;j++)if(vals[j]!==null&&vals[j]!==undefined)throw new Error('لم نتأكد من حذف المسار '+group[j][0]+' من SQLite.');}
   }
-  const catalogChanged=entries.some(([key])=>/^(services|categoryMeta|adminFreeServices|manualServices)(\/|$)/.test(String(key))||String(key)==='settings/catalogOrder'||String(key)==='settings/catalogDeletedSections'||String(key)==='settings/catalogDeletedFreeServices'||String(key)==='settings/svcsVersion');
-  if(catalogChanged){invalidateCatalogSectionIndexCache();invalidateCatalogSnapshotCache();}
   try{invalidateBestSellerCache();}catch(_){}
-  return {count:entries.length,catalogCacheInvalidated:catalogChanged};
+  return {count:entries.length};
 }
 let CATALOG_HYDRATION_DIAGNOSTICS={at:null,servicesRead:false,servicesCount:0,optionalReads:{},warnings:[]};
 async function catalogOptionalSQLiteRead(firebasePath,timeoutMs,fallbackValue=null){
@@ -4501,13 +4480,6 @@ readJSON=function(file,fallback){
   }
   return readJSONFromFiles(file,fallback);
 };
-function readCatalogRootReadOnly(file,fallback={}){
-  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB?.getShared){
-    const spec=LOCAL_JSON_ROOT_MAP[String(file||'')];
-    if(spec){const value=LOCAL_DB.getShared(spec.path);if(value!==null&&value!==undefined)return localRootToLegacyShape(String(file),value,fallback);}
-  }
-  return readJSON(file,fallback);
-}
 const writeJSONToFiles=writeJSON;
 writeJSON=function(file,value){
   const name=String(file||''),spec=LOCAL_JSON_ROOT_MAP[name];
@@ -5935,7 +5907,7 @@ async function autoImportMappedProviderServices(candidates=[],globalMarkupPct=DE
       SITE_SERVICE_IDS_DIRTY=true;ensureNumericSiteServiceIds();
       for(const item of importedRows){
         const saved=await firebaseGetJson('services/'+item.key,10000);
-        if(!saved||String(saved.providerId||'')!==item.providerId||providerServiceKey(saved)!==item.providerServiceId||!/^\d{4,6}$/.test(String(saved.siteServiceId||'')))throw new Error('تعذر التحقق من حفظ الخدمة المضافة تلقائياً: '+item.providerServiceId);
+        if(!saved||String(saved.providerId||'')!==item.providerId||providerServiceKey(saved)!==item.providerServiceId||!/^\d{4}$/.test(String(saved.siteServiceId||'')))throw new Error('تعذر التحقق من حفظ الخدمة المضافة تلقائياً: '+item.providerServiceId);
         report.items.push({providerId:item.providerId,providerServiceId:item.providerServiceId,name:item.row.name,siteServiceId:String(saved.siteServiceId),categories:item.categories,scope:item.scope,imported:true});
       }
       markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();
@@ -6926,7 +6898,7 @@ function adminManualServicePublic(row,key=''){
   };
 }
 function nextManualSiteServiceId(){
-  const used=new Set(allSiteServiceRows().map(entry=>currentSiteServiceId(entry.row)).filter(id=>/^\d{4,6}$/.test(id)));
+  const used=new Set(allSiteServiceRows().map(entry=>currentSiteServiceId(entry.row)).filter(id=>/^\d{4}$/.test(id)));
   return allocateFourDigitSiteServiceId(used);
 }
 function findAdminManualService(serviceKey='',siteServiceId=''){
@@ -7075,7 +7047,7 @@ async function finalizeAdminFreeServiceUsage(username,serviceKey,localId,state,u
 }
 
 function nextAdminFreeSiteServiceId(){
-  const used=new Set(allSiteServiceRows().map(entry=>currentSiteServiceId(entry.row)).filter(id=>/^\d{4,6}$/.test(id)));
+  const used=new Set(allSiteServiceRows().map(entry=>currentSiteServiceId(entry.row)).filter(id=>/^\d{4}$/.test(id)));
   return allocateFourDigitSiteServiceId(used);
 }
 function freeServiceGroups(row){return Array.isArray(row?.groups)?row.groups:Array.isArray(row?.categories)?row.categories:[row?.category].filter(Boolean)}
@@ -7126,7 +7098,7 @@ function internalApiServices(){
     const providerId=String(raw.providerId||'').trim();
     const providerServiceId=String(raw.providerServiceId||raw.smmpartyId||raw.sourceServiceId||raw.service_id||raw.serviceId||'').trim();
     const siteServiceId=String(raw.siteServiceId||raw.internalServiceId||raw.sadaServiceId||'').trim();
-    if(!/^\d{4,6}$/.test(siteServiceId)||!providerId||!providerServiceId)continue;
+    if(!/^\d{4}$/.test(siteServiceId)||!providerId||!providerServiceId)continue;
     const rateRaw=raw.sellingUsd??raw.rateUsd??raw.rate??(raw.price!==undefined?Number(raw.price)/FIXED_RATE:undefined);
     const sellingUsd=Number(rateRaw);
     if(!Number.isFinite(sellingUsd)||sellingUsd<0)continue;
@@ -7267,7 +7239,7 @@ async function apiCreateOrder(auth,body){
   if(!/^\d{4,}$/.test(serviceId))return {http:422,body:{error:'service must be the 4+ digit Sada Iraq service ID'}};
   if(!/^https?:\/\//i.test(link)||link.length>2000||!Number.isInteger(quantity)||quantity<=0)return {http:422,body:{error:'link must be a valid http(s) URL and quantity a positive integer'}};
   try{await ensureLocalServiceCatalogSeeded();await ensureAdminFreeServicesSQLite();ensureNumericSiteServiceIds();}catch(e){return {http:503,body:{error:'Service catalog is temporarily unavailable; no provider request was sent.',stage:'service_catalog',details:String(e.message||e).slice(0,120)}};}
-  const svc=await guardServicePrice(findInternalApiService(serviceId));if(!svc)return {http:404,body:{error:'Service not found'}};const canonicalServiceId=String(svc.siteServiceId||serviceId).trim();if(!/^\d{4,6}$/.test(canonicalServiceId))return {http:409,body:{error:'The service does not have a verified Sada Iraq service ID',stage:'site_service_id'}};
+  const svc=await guardServicePrice(findInternalApiService(serviceId));if(!svc)return {http:404,body:{error:'Service not found'}};const canonicalServiceId=String(svc.siteServiceId||serviceId).trim();if(!/^\d{4}$/.test(canonicalServiceId))return {http:409,body:{error:'The service does not have a verified four-digit Sada Iraq ID',stage:'site_service_id'}};
   if(svc.providerAvailable===false||String(svc.availabilityStatus||'').toLowerCase()==='unavailable')return {http:409,body:{error:'Service is unavailable at the supplier or its live price could not be verified; no balance was charged and no provider order was sent.',stage:'provider_service_unavailable'}};
   if(quantity<Number(svc.min)||quantity>Number(svc.max))return {http:422,body:{error:'Quantity outside service limits',min:Number(svc.min),max:Number(svc.max)}};
   const rate=Number(svc.sellingUsd);if(!Number.isFinite(rate)||rate<=0)return {http:409,body:{error:'Service sale price must be positive; no zero-price paid order is allowed',stage:'zero_paid_service_price'}};
@@ -10062,7 +10034,7 @@ async function routeAPI(req,res,urlObj){
             });
           }
           ensureNumericSiteServiceIds();
-          const allServices=catalogObject(catalogReadPath('services',true).value);
+          const allServices=catalogObject(catalogReadPath('services').value);
           const databaseServicesCount=Object.keys(allServices).length;
           const publicVisibleCount=Object.values(allServices).filter(row=>row&&typeof row==='object'&&!hasExplicitSiteServiceDisable(row)&&row.unapprovedAutoImport!==true).length;
           let services=Object.fromEntries(Object.entries(allServices).filter(([,row])=>row&&typeof row==='object'&&(includeUnapproved||row.unapprovedAutoImport!==true)&&(role==='admin'||!hasExplicitSiteServiceDisable(row))));
@@ -10078,7 +10050,7 @@ async function routeAPI(req,res,urlObj){
             if(!row||row.serviceKind!=='manual_support'||row.enabled===false||row.deleted===true)continue;
             services[key]=adminManualServicePublic(row,key);
           }
-          const metaRoot=dedupeCatalogCategoryMeta(catalogReadPath('categoryMeta',true).value);
+          const metaRoot=dedupeCatalogCategoryMeta(catalogReadPath('categoryMeta').value);
           const order=catalogObject(readJSON('catalog_settings.json',{}).catalogOrder);
           const explicit=new Set((Array.isArray(order.categories)?order.categories:[]).map(normalizeCatalogLabel));
           const groups=new Set();for(const row of Object.values(services))for(const name of catalogRowGroups(row)){const key=normalizeCatalogLabel(name);if(key)groups.add(key);}
@@ -10110,7 +10082,7 @@ async function routeAPI(req,res,urlObj){
     if(!spec)return json(res,422,{ok:false,error:'مسار الكتالوج غير مسموح'});
     if((raw==='providerServices'||raw.startsWith('providerServices/'))&&!isAdmin(req))return json(res,403,{ok:false,error:'بيانات كتالوج المزود داخلية ولا تتاح عبر الواجهة العامة'});
     let seed;try{const fast=getVerifiedLocalCatalogFastCache();if(fast&&!CATALOG_FIREBASE_READY){seed={count:fast.count,source:'firebase-verified-local-cache',fastCache:true};startCatalogRefreshInBackground();}else seed=await ensureLocalServiceCatalogSeeded();}catch(e){return json(res,503,{ok:false,error:(LOCAL_DATABASE_PRIMARY?'تعذر تحميل كتالوج الخدمات من SQLite. ':'تعذر تحميل كتالوج الخدمات من SQLite؛ لم يتم استخدام نسخة Railway غير موثقة. ')+String(e.message||e).slice(0,180),source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase'});}
-    if(raw==='services'||raw.startsWith('services/')){const freeServicesVerified=ADMIN_FREE_SERVICES_READY;const freeServicesWarning='';if(!freeServicesVerified)ensureAdminFreeServicesSQLite().then(()=>invalidateCatalogSnapshotCache()).catch(freeError=>console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(freeError.message||freeError).slice(0,140)));ensureNumericSiteServiceIds();const got=catalogReadPath(raw,true);let value=got.value;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const includeUnapproved=isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';value=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v==='object'&&(includeUnapproved||v.unapprovedAutoImport!==true)&&(isAdmin(req)||!hasExplicitSiteServiceDisable(v))));if(includeUnapproved){const archived=readJSON('quarantined_provider_services.json',{});for(const [archiveKey,archiveRow] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(archiveRow&&typeof archiveRow==='object')value[archiveKey]=archiveRow;}if(freeServicesVerified)for(const [freeKey,freeRow] of Object.entries(readAdminFreeServices())){if(!freeRow||freeRow.adminFreeService!==true||freeRow.enabled===false||freeRow.deleted===true)continue;const safeRow=isAdmin(req)?{...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey}:{...adminFreeServicePublic({...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey})};value[freeKey]=safeRow;}for(const [manualKey,manualRow] of Object.entries(readAdminManualServices())){if(!manualRow||manualRow.serviceKind!=='manual_support'||manualRow.enabled===false||manualRow.deleted===true)continue;value[manualKey]=adminManualServicePublic(manualRow,manualKey);}}else if(raw.startsWith('services/')){const serviceKey=raw.slice('services/'.length),freeRow=freeServicesVerified?readAdminFreeServices()[serviceKey]:null,manualFound=findAdminManualService(serviceKey,'');if(freeRow&&freeRow.adminFreeService===true)value=(freeRow.enabled===false||freeRow.deleted===true)?null:(isAdmin(req)?{...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey}:{...adminFreeServicePublic({...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey})});else if(manualFound&&manualFound.row?.serviceKind==='manual_support')value=(manualFound.row.enabled===false||manualFound.row.deleted===true)?null:adminManualServicePublic(manualFound.row,manualFound.key);else if(!isAdmin(req)&&value&&typeof value==='object'&&hasExplicitSiteServiceDisable(value))value=null;}if(value&&typeof value==='object'&&value.unapprovedAutoImport===true&&!(isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1'))value=null;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const membershipMeta=catalogObject(catalogReadPath('categoryMeta').value);const projected=catalogProjectServiceMemberships(value,membershipMeta);value=Object.fromEntries(Object.entries(projected).map(([key,row])=>[key,isAdmin(req)?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row))}else if(raw.startsWith('services/')&&value&&typeof value==='object')value=isAdmin(req)?catalogDisplayServiceRow(value):publicCatalogServiceRow(value,raw.slice('services/'.length));return json(res,200,{ok:true,value,source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',warning:freeServicesWarning});}
+    if(raw==='services'||raw.startsWith('services/')){const freeServicesVerified=ADMIN_FREE_SERVICES_READY;const freeServicesWarning='';if(!freeServicesVerified)ensureAdminFreeServicesSQLite().then(()=>invalidateCatalogSnapshotCache()).catch(freeError=>console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(freeError.message||freeError).slice(0,140)));ensureNumericSiteServiceIds();const got=catalogReadPath(raw);let value=got.value;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const includeUnapproved=isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';value=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v==='object'&&(includeUnapproved||v.unapprovedAutoImport!==true)&&(isAdmin(req)||!hasExplicitSiteServiceDisable(v))));if(includeUnapproved){const archived=readJSON('quarantined_provider_services.json',{});for(const [archiveKey,archiveRow] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(archiveRow&&typeof archiveRow==='object')value[archiveKey]=archiveRow;}if(freeServicesVerified)for(const [freeKey,freeRow] of Object.entries(readAdminFreeServices())){if(!freeRow||freeRow.adminFreeService!==true||freeRow.enabled===false||freeRow.deleted===true)continue;const safeRow=isAdmin(req)?{...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey}:{...adminFreeServicePublic({...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey})};value[freeKey]=safeRow;}for(const [manualKey,manualRow] of Object.entries(readAdminManualServices())){if(!manualRow||manualRow.serviceKind!=='manual_support'||manualRow.enabled===false||manualRow.deleted===true)continue;value[manualKey]=adminManualServicePublic(manualRow,manualKey);}}else if(raw.startsWith('services/')){const serviceKey=raw.slice('services/'.length),freeRow=freeServicesVerified?readAdminFreeServices()[serviceKey]:null,manualFound=findAdminManualService(serviceKey,'');if(freeRow&&freeRow.adminFreeService===true)value=(freeRow.enabled===false||freeRow.deleted===true)?null:(isAdmin(req)?{...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey}:{...adminFreeServicePublic({...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey})});else if(manualFound&&manualFound.row?.serviceKind==='manual_support')value=(manualFound.row.enabled===false||manualFound.row.deleted===true)?null:adminManualServicePublic(manualFound.row,manualFound.key);else if(!isAdmin(req)&&value&&typeof value==='object'&&hasExplicitSiteServiceDisable(value))value=null;}if(value&&typeof value==='object'&&value.unapprovedAutoImport===true&&!(isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1'))value=null;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const membershipMeta=catalogObject(catalogReadPath('categoryMeta').value);const projected=catalogProjectServiceMemberships(value,membershipMeta);value=Object.fromEntries(Object.entries(projected).map(([key,row])=>[key,isAdmin(req)?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row))}else if(raw.startsWith('services/')&&value&&typeof value==='object')value=isAdmin(req)?catalogDisplayServiceRow(value):publicCatalogServiceRow(value,raw.slice('services/'.length));return json(res,200,{ok:true,value,source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',warning:freeServicesWarning});}
     const got=catalogReadPath(raw);let value=got.value;
     if(raw==='categoryMeta'&&value&&typeof value==='object'&&!Array.isArray(value)){
       value=dedupeCatalogCategoryMeta(value);
@@ -11299,7 +11271,7 @@ async function routeAPI(req,res,urlObj){
       // refreshes and archive restores. Never trust a replacement ID from an
       // incoming provider payload when a valid local ID already exists.
       const preservedSiteId=String(existing?.siteServiceId||existing?.internalServiceId||existing?.sadaServiceId||'').trim();
-      if(/^\d{4,6}$/.test(preservedSiteId)){row.siteServiceId=preservedSiteId;if(existing?.internalServiceId)row.internalServiceId=String(existing.internalServiceId);if(existing?.sadaServiceId)row.sadaServiceId=String(existing.sadaServiceId);}
+      if(/^\d{4}$/.test(preservedSiteId)){row.siteServiceId=preservedSiteId;if(existing?.internalServiceId)row.internalServiceId=String(existing.internalServiceId);if(existing?.sadaServiceId)row.sadaServiceId=String(existing.sadaServiceId);}
       if(wasQuarantined)delete row.unapprovedAutoImport;
       if(!key)key='svc_'+crypto.randomBytes(12).toString('hex');
       root[key]=row;
@@ -11318,7 +11290,7 @@ async function routeAPI(req,res,urlObj){
       const oldPlatformValues=[...(Array.isArray(old.platforms)?old.platforms:[]),old.platform,old.platformScope].filter(Boolean).map(catalogPlatformScope).filter(Boolean);const categoryPlatforms=isGlobalImport?['all']:(hasExplicitDestinationPlatform?[importScope]:[...new Set([...oldPlatformValues,importScope].filter(Boolean))]);metaRoot[categoryKey]={...old,...incomingCategoryMeta,name:dest,platform:isGlobalImport?'all':(categoryPlatforms[0]||importScope),platformScope:isGlobalImport?'all':(categoryPlatforms.length===1?categoryPlatforms[0]:''),platforms:categoryPlatforms,platformsExplicit:true,explicitPlatformMembership:true,globalCatalogSection:isGlobalImport,isGlobalCatalogSection:isGlobalImport,description:categoryDescription,desc:categoryDescription,categoryDescription,providerCategoryDescription:incomingProviderCategoryDescription||String(old.providerCategoryDescription||''),descriptionSource:oldCategoryDescriptionManual?'manual':(incomingProviderCategoryDescription?'provider':(old.descriptionSource||'')),serviceKeys:[...new Set([...serviceKeys,...(Array.isArray(old.serviceKeys)?old.serviceKeys.map(String):[])])],updatedAt:at,updatedBy:String(session(req)?.username||ADMIN_USER)};
     }
     let firebasePatchAccepted=false;
-    try{writeJSON('services.json',root);ensureNumericSiteServiceIds();if(restoredArchived)writeJSON('quarantined_provider_services.json',quarantineArchive);writeJSON('category_meta.json',metaRoot);const cfg=readJSON('catalog_settings.json',{});cfg.legacySeedAttempted=true;cfg.catalogUpdatedAt=at;cfg.lastImportCount=serviceKeys.length;const order=cfg.catalogOrder&&typeof cfg.catalogOrder==='object'?cfg.catalogOrder:{categories:[],services:{}};if(!Array.isArray(order.categories))order.categories=[];if(!order.services||typeof order.services!=='object'||Array.isArray(order.services))order.services={};if(dest!=='__all__'&&!order.categories.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(dest)))order.categories.push(dest);order.platforms=order.platforms&&typeof order.platforms==='object'?order.platforms:{};if(hasExplicitDestinationPlatform){for(const [oldScope,oldRaw] of Object.entries(order.platforms)){if(oldScope===importScope||oldScope==='all'||!oldRaw||typeof oldRaw!=='object')continue;const oldCats=Array.isArray(oldRaw.categories)?oldRaw.categories:[];const oldServices=oldRaw.services&&typeof oldRaw.services==='object'?{...oldRaw.services}:{};delete oldServices[categoryKey||normalizeCatalogKey(dest)];order.platforms[oldScope]={...oldRaw,categories:oldCats.filter(x=>normalizeCatalogLabel(x)!==normalizeCatalogLabel(dest)),services:oldServices};}}const scopedOrder=order.platforms[importScope]&&typeof order.platforms[importScope]==='object'?order.platforms[importScope]:{};const scopedCategories=Array.isArray(scopedOrder.categories)?scopedOrder.categories:[];order.platforms[importScope]={...scopedOrder,categories:dest==='__all__'?scopedCategories:(importScope==='all'?[dest,...scopedCategories.filter(x=>normalizeCatalogLabel(x)!==normalizeCatalogLabel(dest))]:(scopedCategories.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(dest))?scopedCategories:[dest,...scopedCategories]))};const destBucket=dest==='__all__'?'__all__':(categoryKey||normalizeCatalogKey(dest));for(const bucket of new Set([destBucket,'__all__'])){const previous=Array.isArray(order.services[bucket])?order.services[bucket].map(String):[];order.services[bucket]=[...serviceKeys,...previous.filter(k=>!serviceKeys.includes(k))];}order.platforms[importScope].services=order.platforms[importScope].services&&typeof order.platforms[importScope].services==='object'?order.platforms[importScope].services:{};if(dest!=='__all__'){const scopedServices=order.platforms[importScope].services;const previous=Array.isArray(scopedServices[destBucket])?scopedServices[destBucket].map(String):[];scopedServices[destBucket]=[...serviceKeys,...previous.filter(k=>!serviceKeys.includes(k))];}cfg.catalogOrder=canonicalCatalogOrder(order,metaRoot);writeJSON('catalog_settings.json',cfg);const verify=readJSON('services.json',{});const missing=serviceKeys.filter(k=>!verify[k]||String(verify[k].providerServiceId||verify[k].smmpartyId||'')===''||!/^\d{4,6}$/.test(String(verify[k].siteServiceId||verify[k].internalServiceId||verify[k].sadaServiceId||'')));if(missing.length)throw new Error('فشل التحقق من '+missing.length+' خدمة بعد الحفظ المحلي: تأكد من وجود رقم المزود والرقم الداخلي من 4 إلى 6 خانات.');
+    try{writeJSON('services.json',root);ensureNumericSiteServiceIds();if(restoredArchived)writeJSON('quarantined_provider_services.json',quarantineArchive);writeJSON('category_meta.json',metaRoot);const cfg=readJSON('catalog_settings.json',{});cfg.legacySeedAttempted=true;cfg.catalogUpdatedAt=at;cfg.lastImportCount=serviceKeys.length;const order=cfg.catalogOrder&&typeof cfg.catalogOrder==='object'?cfg.catalogOrder:{categories:[],services:{}};if(!Array.isArray(order.categories))order.categories=[];if(!order.services||typeof order.services!=='object'||Array.isArray(order.services))order.services={};if(dest!=='__all__'&&!order.categories.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(dest)))order.categories.push(dest);order.platforms=order.platforms&&typeof order.platforms==='object'?order.platforms:{};if(hasExplicitDestinationPlatform){for(const [oldScope,oldRaw] of Object.entries(order.platforms)){if(oldScope===importScope||oldScope==='all'||!oldRaw||typeof oldRaw!=='object')continue;const oldCats=Array.isArray(oldRaw.categories)?oldRaw.categories:[];const oldServices=oldRaw.services&&typeof oldRaw.services==='object'?{...oldRaw.services}:{};delete oldServices[categoryKey||normalizeCatalogKey(dest)];order.platforms[oldScope]={...oldRaw,categories:oldCats.filter(x=>normalizeCatalogLabel(x)!==normalizeCatalogLabel(dest)),services:oldServices};}}const scopedOrder=order.platforms[importScope]&&typeof order.platforms[importScope]==='object'?order.platforms[importScope]:{};const scopedCategories=Array.isArray(scopedOrder.categories)?scopedOrder.categories:[];order.platforms[importScope]={...scopedOrder,categories:dest==='__all__'?scopedCategories:(importScope==='all'?[dest,...scopedCategories.filter(x=>normalizeCatalogLabel(x)!==normalizeCatalogLabel(dest))]:(scopedCategories.some(x=>normalizeCatalogLabel(x)===normalizeCatalogLabel(dest))?scopedCategories:[dest,...scopedCategories]))};const destBucket=dest==='__all__'?'__all__':(categoryKey||normalizeCatalogKey(dest));for(const bucket of new Set([destBucket,'__all__'])){const previous=Array.isArray(order.services[bucket])?order.services[bucket].map(String):[];order.services[bucket]=[...serviceKeys,...previous.filter(k=>!serviceKeys.includes(k))];}order.platforms[importScope].services=order.platforms[importScope].services&&typeof order.platforms[importScope].services==='object'?order.platforms[importScope].services:{};if(dest!=='__all__'){const scopedServices=order.platforms[importScope].services;const previous=Array.isArray(scopedServices[destBucket])?scopedServices[destBucket].map(String):[];scopedServices[destBucket]=[...serviceKeys,...previous.filter(k=>!serviceKeys.includes(k))];}cfg.catalogOrder=canonicalCatalogOrder(order,metaRoot);writeJSON('catalog_settings.json',cfg);const verify=readJSON('services.json',{});const missing=serviceKeys.filter(k=>!verify[k]||String(verify[k].providerServiceId||verify[k].smmpartyId||'')===''||!/^\d{4}$/.test(String(verify[k].siteServiceId||verify[k].internalServiceId||verify[k].sadaServiceId||'')));if(missing.length)throw new Error('فشل التحقق من '+missing.length+' خدمة بعد الحفظ المحلي: تأكد من وجود رقم المزود والرقم الداخلي ذي الأربع خانات.');
       const freshRoot=readJSON('services.json',{}),freshMeta=readJSON('category_meta.json',{}),freshCfg=readJSON('catalog_settings.json',{}),remotePatch={};
       for(const key of serviceKeys){if(!freshRoot[key])throw new Error('الخدمة '+key+' غير موجودة في الكتالوج بعد الحفظ المحلي.');remotePatch['services/'+key]=freshRoot[key];}
       if(dest!=='__all__'&&freshMeta[categoryKey])remotePatch['categoryMeta/'+categoryKey]=freshMeta[categoryKey];
@@ -12572,11 +12544,7 @@ async function routeAPI(req,res,urlObj){
     let snapshot=cachedOrdersForUser(username);
     try{
       const needsScan=snapshot.orders.some(row=>!validPublicOrderNo(row?.publicOrderNo||row?.publicOrderNumber));
-      // A legacy row may lack its public number. Do not force a full global order scan
-      // on every user's page refresh: coalesce it behind the counter's short cache TTL.
-      // This avoids an O(total orders) read for every concurrent /api/user/orders call.
-      const counterScanDue=needsScan&&(!PUBLIC_ORDER_COUNTER_CACHE.initialized||Date.now()-PUBLIC_ORDER_COUNTER_CACHE.at>=PUBLIC_ORDER_COUNTER_CACHE_MS);
-      await ensurePublicOrderCounter({forceScan:counterScanDue});
+      await ensurePublicOrderCounter({forceScan:needsScan});
       if(needsScan)snapshot=cachedOrdersForUser(username);
     }catch(sequenceError){warning='تعذر تحديث أرقام الطلبات حالياً؛ نحتفظ بالسجلات كما هي ونحاول مجدداً. '+String(sequenceError.message||sequenceError).slice(0,100);}
     const syncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase())||{lastAt:0,lastError:''};
@@ -12731,7 +12699,7 @@ async function routeAPI(req,res,urlObj){
     if(svc.providerAvailable===false||String(svc.availabilityStatus||'').toLowerCase()==='unavailable')return json(res,409,{ok:false,error:'هذه الخدمة غير متاحة حالياً أو لم نتمكن من التحقق من سعرها. لم يُخصم أي رصيد.',stage:'provider_service_unavailable',siteServiceId:String(svc.siteServiceId||'')});
     const siteServiceId=String(svc.siteServiceId||requestedSiteServiceId||svc.fbKey||firebaseServiceKey||(!requestedProviderServiceId?legacyServiceId:'')).trim();
     const providerServiceId=String(svc.providerServiceId||requestedProviderServiceId||legacyServiceId||'').trim();
-    if(!/^\d{4,6}$/.test(siteServiceId))return json(res,409,{ok:false,error:'معرّف الخدمة الداخلي في صدى العراق غير صالح. يجب أن يكون من 4 إلى 6 أرقام؛ لم يُخصم أي رصيد ولم يُرسل طلب.',stage:'site_service_id'});
+    if(!/^\d{4}$/.test(siteServiceId))return json(res,409,{ok:false,error:'معرّف الخدمة الداخلي في صدى العراق غير صالح. يجب أن يكون أربعة أرقام؛ لم يُخصم أي رصيد ولم يُرسل طلب.',stage:'site_service_id'});
     if(!providerServiceId)return json(res,409,{ok:false,error:'تعذر ربط الخدمة بمصدر التنفيذ. لم يُخصم أي رصيد؛ تواصل مع الدعم.',stage:'provider_service_id',siteServiceId});
     const mn=Math.max(1,Number(svc.min||100)),mx=Math.max(mn,Number(svc.max||10000)); if(quantity<mn||quantity>mx)return json(res,422,{ok:false,error:'الكمية خارج حدود الخدمة',stage:'validate',siteServiceId,min:mn,max:mx});
     const rawServiceRate=svc.sellingUsd??svc.rateUsd??svc.rate;
@@ -13504,11 +13472,11 @@ const STATIC_CACHE=new Map();
 const STATIC_TEXT_EXTS=new Set(['.html','.js','.css','.svg','.json','.txt','.xml']);
 function staticRecord(file,st,ext,callback){
   const key=file, cached=STATIC_CACHE.get(key);
-  if(cached&&cached.mtimeMs===st.mtimeMs&&cached.ctimeMs===st.ctimeMs&&cached.ino===st.ino&&cached.size===st.size)return callback(null,cached);
+  if(cached&&cached.mtimeMs===st.mtimeMs&&cached.size===st.size)return callback(null,cached);
   fs.readFile(file,(err,raw)=>{
     if(err)return callback(err);
     const etag='"'+crypto.createHash('sha1').update(raw).digest('hex')+'"';
-    const record={mtimeMs:st.mtimeMs,ctimeMs:st.ctimeMs,ino:st.ino,size:st.size,etag,lastModified:st.mtime.toUTCString(),raw,br:null,gzip:null};
+    const record={mtimeMs:st.mtimeMs,size:st.size,etag,lastModified:st.mtime.toUTCString(),raw,br:null,gzip:null};
     if(STATIC_TEXT_EXTS.has(ext)&&raw.length>=512){
       try{record.br=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}})}catch(_){}
       try{record.gzip=zlib.gzipSync(raw,{level:6})}catch(_){}
@@ -13873,7 +13841,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
     // Reserve canonical and legacy IDs across every local service catalog before import.
     // Otherwise a new Sada ID can collide with a row's alternate/legacy identifier.
     const usedSiteServiceIds=new Set(),siteServiceIdOwners=new Map();
-    for(const entry of allSiteServiceRows())for(const value of [entry.row.siteServiceId,entry.row.internalServiceId,entry.row.sadaServiceId,entry.row.catalogId,...(Array.isArray(entry.row.legacySiteServiceIds)?entry.row.legacySiteServiceIds:[])]){const id=String(value??'').trim();if(/^\d{4,6}$/.test(id)){usedSiteServiceIds.add(id);if(!siteServiceIdOwners.has(id))siteServiceIdOwners.set(id,new Set());siteServiceIdOwners.get(id).add(String(entry.key));}}
+    for(const entry of allSiteServiceRows())for(const value of [entry.row.siteServiceId,entry.row.internalServiceId,entry.row.sadaServiceId,entry.row.catalogId,...(Array.isArray(entry.row.legacySiteServiceIds)?entry.row.legacySiteServiceIds:[])]){const id=String(value??'').trim();if(/^\d{4}$/.test(id)){usedSiteServiceIds.add(id);if(!siteServiceIdOwners.has(id))siteServiceIdOwners.set(id,new Set());siteServiceIdOwners.get(id).add(String(entry.key));}}
     const categoryDefs=new Map(),categoryMembership=new Map(),serviceKeys=[];
     const decodeImportLabel=(value,fallback='')=>{const clean=input=>{let out=String(input??'').trim();for(let i=0;i<2&&/%[0-9a-f]{2}/i.test(out);i++){try{out=decodeURIComponent(out)}catch{break}}out=out.replace(/^[^:]{1,100}__:/,'').replace(/[\u200B-\u200F\uFEFF]/g,'').trim();return out.includes('�')?'':out};return clean(value)||clean(fallback)||''};
     const importLegacyGlobalLabels=['أقسام عامة - منصة الكل','قسم عام - منصة الكل','أقسام عامة الكل'];
@@ -13966,8 +13934,8 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       const categoryDescription=String(data.categoryDescriptionArabic||data.categoryDescription||data.providerCategoryDescription||existing?.providerCategoryDescription||'').trim().slice(0,4000);
       const assignedPlatform=hasExplicitDestinationPlatform?importPlatformName:(data.app||data.platform||existing?.app||'');const assignedPlatforms=hasExplicitDestinationPlatform?[importPlatformName]:(Array.isArray(data.platforms)?data.platforms:(data.platform?[data.platform]:existing?.platforms||[]));const row={...(existing||{}),...data,providerId,providerServiceId:sourceId,smmpartyId:sourceId,sourceServiceId:sourceId,serviceId:sourceId,name,category,groups,categories:groups.slice(),app:globalImport?'all':assignedPlatform,apps:globalImport?['all']:assignedPlatforms,platforms:globalImport?['all']:assignedPlatforms,serviceApp:globalImport?'all':assignedPlatform,servicePlatform:globalImport?'all':assignedPlatform,platformScope:globalImport?'all':safePlatformScope,platformsExplicit:hasExplicitDestinationPlatform?true:(data.platformsExplicit===true||data.explicitPlatformMembership===true),explicitPlatformMembership:hasExplicitDestinationPlatform?true:(data.explicitPlatformMembership===true||data.platformsExplicit===true),globalCatalogSection:globalImport,isGlobalCatalogSection:globalImport,isSadaOffers:hasExplicitDestinationPlatform?requestedPlatformScope==='sadairaq':data.isSadaOffers===true,description:finalDescription,desc:finalDescription,descriptionSource:existingManualDescription?'manual':(providerDescription?'provider':(existing?.descriptionSource||'')),providerDescription,providerDescriptionArabic:String(data.providerDescriptionArabic||data.descriptionArabic||data.description_ar||data.desc_ar||existing?.providerDescriptionArabic||'').trim().slice(0,4000),providerDescriptionEnglish,providerDescriptionSource:providerDescription?'provider':(existing?.providerDescriptionSource||''),categoryDescription,providerCategoryDescription:categoryDescription,scope:'all',showInAll:true,visibility:'all',providerRateUsd:baseRate,smmRateUsd:baseRate,smmRate:baseRate,sellingUsd:Number(price.toFixed(8)),sellingPriceUsd:Number(price.toFixed(8)),rateUsd:Number(price.toFixed(8)),rate:Number(price.toFixed(8)),markupPct:FIXED_PROVIDER_MARKUP_PCT,markupMode:'global',price:Number((price*FIXED_RATE).toFixed(4)),basePrice:Number((baseRate*FIXED_RATE).toFixed(4)),source:'smmparty',createdAt:existing?.createdAt||at,updatedAt:at,updatedBy:actor,
         ...(wasQuarantined?{active:true,explicitlyApprovedAt:at,explicitlyApprovedBy:actor}: {})};
-      if(/^\d{4,6}$/.test(preservedSiteId)&&[...(siteServiceIdOwners.get(preservedSiteId)||[])].some(owner=>owner!==String(key)))throw Object.assign(new Error('رقم الخدمة الداخلي '+preservedSiteId+' مستخدم في سجل خدمة آخر؛ لم نحفظ دفعة جزئية.'),{statusCode:409});
-      const assignedSiteServiceId=/^\d{4,6}$/.test(preservedSiteId)?preservedSiteId:allocateFourDigitSiteServiceId(usedSiteServiceIds);
+      if(/^\d{4}$/.test(preservedSiteId)&&[...(siteServiceIdOwners.get(preservedSiteId)||[])].some(owner=>owner!==String(key)))throw Object.assign(new Error('رقم الخدمة الداخلي '+preservedSiteId+' مستخدم في سجل خدمة آخر؛ لم نحفظ دفعة جزئية.'),{statusCode:409});
+      const assignedSiteServiceId=/^\d{4}$/.test(preservedSiteId)?preservedSiteId:allocateFourDigitSiteServiceId(usedSiteServiceIds);
       usedSiteServiceIds.add(assignedSiteServiceId);
       row.siteServiceId=assignedSiteServiceId;
       row.internalServiceId=assignedSiteServiceId;
@@ -14054,7 +14022,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       writeJSON('catalog_settings.json',settings);
       const verifyLocal=readJSON('services.json',{});
       const missingProviderIds=serviceKeys.filter(key=>!verifyLocal[key]||String(verifyLocal[key].providerServiceId||verifyLocal[key].smmpartyId||'')==='');
-      const missingSiteIds=serviceKeys.filter(key=>!verifyLocal[key]||!/^\d{4,6}$/.test(String(verifyLocal[key].siteServiceId||verifyLocal[key].internalServiceId||verifyLocal[key].sadaServiceId||'')));
+      const missingSiteIds=serviceKeys.filter(key=>!verifyLocal[key]||!/^\d{4}$/.test(String(verifyLocal[key].siteServiceId||verifyLocal[key].internalServiceId||verifyLocal[key].sadaServiceId||'')));
       if(missingProviderIds.length||missingSiteIds.length)throw new Error('تعذر التحقق من أرقام الخدمات بعد الحفظ: '+missingProviderIds.length+' رقم مزود مفقود و'+missingSiteIds.length+' رقم داخلي لصدى العراق مفقود.');
       const freshMeta=catalogObject(readJSON('category_meta.json',{})),freshSettings=catalogObject(readJSON('catalog_settings.json',{})),remotePatch={};
       for(const key of serviceKeys)remotePatch['services/'+key]=verifyLocal[key];
@@ -14153,15 +14121,11 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   setTimeout(()=>{ensureLocalServiceCatalogSeeded().then(async result=>{
     console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'SQLite catalog ready:',JSON.stringify({services:result.count,source:result.source}));
     try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_ADMIN_FREE_SERVICES_READY]':'SQLite admin-funded free services ready:',Object.keys(adminFreeServiceObject(free)).length)}catch(error){console.warn('Admin-funded free services hydration deferred:',String(error.message||error).slice(0,180))}
-    // The section manager is admin-only: do not synchronously build its full index
-    // during boot. It is built on first admin use and then cached until catalog mutation.
-    // Defer the public snapshot warmup so /healthz and the first HTML request can be
-    // served immediately after listen, rather than blocking the event loop at startup.
-    const snapshotWarmTimer=setTimeout(async()=>{
-      try{const started=Date.now(),warm=await warmPublicCatalogSnapshotCache();if(warm.status===200)console.log('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-started,status:warm.status}));else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm))}
-      catch(error){console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
-    },15000);
-    snapshotWarmTimer.unref?.();
+    // Precompute the common "all" section index and public customer catalog while the
+    // server is warming after boot. This moves the first 1.6s/3s catalog build away from
+    // the first customer/admin tap and leaves subsequent reads on the in-memory cache.
+    try{const sectionIndex=catalogSectionIndexForPlatform('all');if(sectionIndex?.ok)console.log('[CATALOG_SECTION_INDEX_WARMED]',sectionIndex.sections.length)}catch(error){console.warn('[CATALOG_SECTION_INDEX_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
+    try{const started=Date.now(),warm=await warmPublicCatalogSnapshotCache();if(warm.status===200)console.log('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-started,status:warm.status}));else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm))}catch(error){console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
   }).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},250);
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)
   // synchronized from SQLite. Requests continue reading the last committed local snapshot

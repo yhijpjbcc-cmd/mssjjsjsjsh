@@ -79,9 +79,7 @@ function createLocalRtdb(options = {}) {
   const insertParentStmt = db.prepare("INSERT OR IGNORE INTO rtdb_nodes(path,kind,value) VALUES(?, 'object', NULL)");
 
   function getRevision() { return Number(getRevisionStmt.get()?.value || 0); }
-  const subtreeReadCache = new Map();
-  const SUBTREE_READ_CACHE_LIMIT = 16;
-  function bumpRevision() { setRevisionStmt.run(String(getRevision() + 1)); subtreeReadCache.clear(); }
+  function bumpRevision() { setRevisionStmt.run(String(getRevision() + 1)); }
   function flatten(value, basePath, insert = insertNodeStmt) {
     if (value === undefined) return;
     if (value === null) { insert.run(basePath, 'null', null); return; }
@@ -128,14 +126,8 @@ function createLocalRtdb(options = {}) {
     }
     return root;
   }
-  function getSharedWithin(pathname) {
+  function getWithin(pathname) {
     const p = normalizePath(pathname);
-    const revision = getRevision();
-    const cached = subtreeReadCache.get(p);
-    if (cached && cached.revision === revision) {
-      subtreeReadCache.delete(p); subtreeReadCache.set(p, cached);
-      return cached.value;
-    }
     const prefix = p ? p + '/' : '';
     // Use an indexed lexical prefix range. substr(path,1,?) prevents SQLite from using
     // the path index and makes a per-user snapshot read scan every node in a large database.
@@ -145,15 +137,7 @@ function createLocalRtdb(options = {}) {
     // Replacing the separator with its ASCII successor gives a strict upper bound
     // for every descendant while preserving the indexed range scan.
     const rows = p ? selectTree.all(p, prefix, p + '0') : selectAll.all();
-    const value = buildFromRows(rows, p);
-    subtreeReadCache.set(p, { revision, value });
-    while (subtreeReadCache.size > SUBTREE_READ_CACHE_LIMIT) subtreeReadCache.delete(subtreeReadCache.keys().next().value);
-    return value;
-  }
-  function getWithin(pathname) {
-    const value = getSharedWithin(pathname);
-    // Public get() preserves the original isolated-copy semantics.
-    return value === null ? null : structuredClone(value);
+    return buildFromRows(rows, p);
   }
   function deleteWithin(pathname) {
     const p = normalizePath(pathname);
