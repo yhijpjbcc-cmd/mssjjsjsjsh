@@ -19,7 +19,7 @@
 
 مهم: لم يتم النشر إلى حساب Railway من هذه البيئة. يجب التحقق من persistentVolumeConfigured=true بعد النشر، ثم استعادة نسخة البوت واختبار الإحصائيات والقائمة الجانبية على الخدمة الفعلية.
 
-معرّف البناء: SADA-4.0-R27.9-SPEED-NAV-PROVIDER-RESTORE-20261208-2
+معرّف البناء: SADA-4.0-R27.9-FAST-TELEGRAM-CATALOG-20261208-4
 
 
 تحسينات 8 ديسمبر 2026 (Modern Boot + Mobile Responsiveness):

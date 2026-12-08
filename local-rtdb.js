@@ -85,6 +85,7 @@ function createLocalRtdb(options = {}) {
   const insertNodeStmt = db.prepare('INSERT INTO rtdb_nodes(path,kind,value) VALUES(?,?,?)');
   const insertParentStmt = db.prepare("INSERT OR IGNORE INTO rtdb_nodes(path,kind,value) VALUES(?, 'object', NULL)");
   const countTopLevelStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path<>'' AND instr(path,'/')=0");
+  const countSubtreeStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path=? OR (path>=? AND path<?)");
   const countChildrenStmt = db.prepare("SELECT COUNT(*) AS n FROM rtdb_nodes WHERE path>=? AND path<? AND instr(substr(path,length(?)+1),'/')=0");
   const collectionFieldStatements = new Map();
   function readCollectionRecords(pathname, fields = []) {
@@ -330,6 +331,11 @@ function createLocalRtdb(options = {}) {
     const prefix = p + '/';
     return Number(countChildrenStmt.get(prefix, p + '0', prefix)?.n || 0);
   }
+  function countNodes(pathname = '') {
+    const p = normalizePath(pathname);
+    if (!p) return Number(db.prepare('SELECT COUNT(*) AS n FROM rtdb_nodes').get()?.n || 0);
+    return Number(countSubtreeStmt.get(p, p + '/', p + '0')?.n || 0);
+  }
   function status() {
     const count = Number(db.prepare('SELECT COUNT(*) AS n FROM rtdb_nodes').get()?.n || 0);
     const top = db.prepare("SELECT path,kind FROM rtdb_nodes WHERE instr(path,'/')=0 AND path<>'' ORDER BY path").all();
@@ -349,7 +355,7 @@ function createLocalRtdb(options = {}) {
   }
   function revision(pathname) { return pathname === undefined ? getRevision() : getRootRevision(pathname); }
   function close() { try { db.close(); } catch {} }
-  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, readCollectionRecords, importRoot, exportRoot, countChildren, status, revision, backupTo, close, _db: db };
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, readCollectionRecords, importRoot, exportRoot, countChildren, countNodes, status, revision, backupTo, close, _db: db };
 }
 
 module.exports = { createLocalRtdb, normalizePath };

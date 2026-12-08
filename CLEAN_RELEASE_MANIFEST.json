@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.9-SPEED-NAV-PROVIDER-RESTORE-20261208-2",
+  "buildId": "SADA-4.0-R27.9-FAST-TELEGRAM-CATALOG-20261208-4",
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -56,5 +56,5 @@
   ],
   "excluded": "36 historical/legacy regression files are preserved in the optional QA archive. Do not upload that archive to Railway; only the clean release ZIP is the deployable project.",
   "fileCount": 49,
-  "changeSummary": "Fast navigation: revision-scoped category-image index, route-scoped navigation hooks, removed duplicate menu rebuild timers, lazy wallet/users rendering, cached service/category picker snapshots; provider restore persists encrypted credentials canonically in SQLite."
+  "changeSummary": "Telegram SQLite speed pass: warm the actual catalog roots before the first customer request, pre-compress the Brotli catalog snapshot, ignore the oversized derived legacy platforms tree when budgeting warmup, remove repeated identical service image aliases from public JSON while restoring UI compatibility in memory, preserve encrypted provider restore, and keep all services/categories available. After in-place admin ZIP restore, warm all supported platform section indexes and prebuild the Brotli public catalog snapshot before the restore route reports success; restore response and status record expose catalogWarmup diagnostics."
 }

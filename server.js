@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.9-SPEED-NAV-PROVIDER-RESTORE-20261208-2';
+const BUILD_ID = 'SADA-4.0-R27.9-FAST-TELEGRAM-CATALOG-20261208-4';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -801,6 +801,15 @@ function publicCatalogServiceRow(row,key=''){
     'freeDescription','perAccountLimit','limitHours','freeLimit','freeLimitHours','dailyLimit','dailyLimitHours','averageTime','visibility','scope','showInAll'
   ];
   const out={};for(const field of safeFields)if(Object.prototype.hasOwnProperty.call(row,field))out[field]=row[field];
+  // Provider backups commonly repeat the exact same image in five legacy aliases.
+  // Keep one canonical value in the public payload; the browser restores compatibility
+  // aliases in memory. Never collapse fields when their actual values differ.
+  const imageAliases=['image','serviceImage','categoryImage','sectionImage','groupImage'];
+  const canonicalImage=imageAliases.map(field=>out[field]).find(value=>value!==undefined&&value!==null&&value!=='');
+  if(canonicalImage!==undefined){
+    if(out.image===undefined||out.image===null||out.image==='')out.image=canonicalImage;
+    for(const field of imageAliases){if(field!=='image'&&out[field]===canonicalImage)delete out[field];}
+  }
   const siteId=String(row.siteServiceId||row.internalServiceId||row.sadaServiceId||row.catalogId||row.id||key||'').trim();
   if(siteId){out.siteServiceId=siteId;out.internalServiceId=siteId;out.id=siteId;out.serviceId=siteId;}
   out.fbKey=String(row.fbKey||key||'');
@@ -1965,17 +1974,46 @@ function catalogApplyBatch(updates){
   return {ok:true,count:entries.length,storage:'hosting-json'};
 }
 function warmPublicCatalogSnapshotCache(){
-  // Build the public customer snapshot during the post-listen warmup, not when the
-  // first customer opens the order page. Use identity encoding internally so startup
-  // does not waste CPU compressing a response that is immediately discarded.
+  // Build and pre-compress the common Brotli variant during post-listen warmup. The
+  // previous identity-only warmup left the first mobile visitor to pay synchronous
+  // JSON compression for the full catalog, even though the raw snapshot was cached.
   return new Promise(resolve=>{
     let settled=false;const finish=value=>{if(settled)return;settled=true;resolve(value);};
-    const request=http.get({hostname:'127.0.0.1',port:Number(PORT),path:'/api/catalog/snapshot',method:'GET',headers:{'Accept':'application/json','Accept-Encoding':'identity','Connection':'close'}},response=>{
+    const request=http.get({hostname:'127.0.0.1',port:Number(PORT),path:'/api/catalog/snapshot',method:'GET',headers:{'Accept':'application/json','Accept-Encoding':'br','Connection':'close'}},response=>{
       response.resume();response.once('end',()=>finish({status:response.statusCode}));
     });
     request.setTimeout(15000,()=>{request.destroy(new Error('catalog snapshot warmup timeout'));});
     request.once('error',error=>finish({error:String(error.message||error).slice(0,140)}));
   });
+}
+
+async function warmRestoredCatalogForFirstVisitor(){
+  const started=Date.now();
+  // A database imported while the server is already running has no startup warmup.
+  // Prepare the customer-facing catalog and every known platform section index before
+  // reporting restore success, so the first user does not pay the cold-read/rebuild cost.
+  const seeded=await ensureLocalServiceCatalogSeeded(true);
+  await ensureAdminFreeServicesSQLite({refresh:true});
+  const warmedScopes=[];
+  for(const scope of LOCAL_PLATFORM_INDEX_SCOPES){
+    const index=catalogSectionIndexForPlatform(scope);
+    if(index?.ok)warmedScopes.push({scope,sections:Array.isArray(index.sections)?index.sections.length:0});
+  }
+  invalidateCatalogSnapshotCache();
+  const snapshot=await warmPublicCatalogSnapshotCache();
+  const result={
+    ok:snapshot?.status===200,
+    services:Number(seeded?.count||0),
+    categories:Number(seeded?.categories||0),
+    sectionIndexes:warmedScopes.length,
+    scopes:warmedScopes,
+    snapshotStatus:Number(snapshot?.status||0),
+    elapsedMs:Date.now()-started,
+    warning:snapshot?.error||''
+  };
+  if(result.ok)console.log('[POST_RESTORE_CATALOG_WARMED]',JSON.stringify(result));
+  else console.warn('[POST_RESTORE_CATALOG_WARMUP_DEFERRED]',JSON.stringify(result));
+  return result;
 }
 
 function negotiateJsonEncoding(res){
@@ -9296,10 +9334,16 @@ async function routeAPI(req,res,urlObj){
         DATABASE_BOT_POLLER?.reset?.();
         if(restoredBot.token)startDatabaseBotPolling();
         LOCAL_DATABASE_RECOVERY_MODE=false;
+        // Run the same catalog warmup used after process startup, but also from the
+        // in-place restore path. Without this, the first visitor after an admin ZIP
+        // restore pays the full cold catalog build and Brotli compression cost.
+        let catalogWarmup={ok:false,warning:'warmup_not_run'};
+        try{catalogWarmup=await warmRestoredCatalogForFirstVisitor();}
+        catch(warmError){catalogWarmup={ok:false,warning:String(warmError?.message||warmError).slice(0,180)};console.warn('[POST_RESTORE_CATALOG_WARMUP_DEFERRED]',catalogWarmup.warning);}
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
-        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,catalogWarmup,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
         if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
-        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,database:dbAfter,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restoredCredentialUnavailable.length?'تنبيه: بيانات '+restoredCredentialUnavailable.length+' مزود/مزودين محفوظة لكن مفتاح API الأصلي غير قابل للاستعادة؛ ستظهر هذه المزودات غير نشطة حتى إعادة إدخال المفتاح من لوحة المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
+        return json(res,200,{ok:true,verified:true,mode:'local-primary',recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,database:dbAfter,catalogWarmup,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامة SQLite. '+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restoredCredentialUnavailable.length?'تنبيه: بيانات '+restoredCredentialUnavailable.length+' مزود/مزودين محفوظة لكن مفتاح API الأصلي غير قابل للاستعادة؛ ستظهر هذه المزودات غير نشطة حتى إعادة إدخال المفتاح من لوحة المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(DATA_IS_PERSISTENT?'القاعدة محفوظة على Railway Volume الدائم.':'تحذير مهم: الاستعادة تمت على تخزين الإصدار المؤقت؛ اربط Railway Volume على /data فوراً قبل أي نشر جديد حتى لا تضيع البيانات المستعادة.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:DATA_IS_PERSISTENT,warning:DATA_IS_PERSISTENT?'':'قاعدة البيانات المستعادة مؤقتة حتى ربط Railway Volume على /data.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         let fullRollbackSucceeded=false;
@@ -14350,24 +14394,28 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   console.log(`${APP_NAME} v${APP_VERSION} build ${BUILD_ID} running on port ${PORT}`);
   if(databaseBackupBotConfig().token)startDatabaseBotPolling();
   startDatabaseAutomationScheduler();
-  // Large SQLite backups must not materialize the full service/category trees,
-  // build section Maps, and serialize the public snapshot during process startup.
-  // Railway may enforce a much smaller memory ceiling than local development.
-  // Keep startup lightweight and build the catalog on the first real catalog request.
-  // Set SADA_FORCE_CATALOG_WARMUP=true only on hosts with explicitly verified headroom.
+  // Warm the customer-facing catalog after the HTTP listener is ready, but size the
+  // decision by the roots actually used for browsing instead of total SQLite nodes.
+  // Telegram backups can contain a very large denormalized `platforms` index that is not
+  // materialized for the catalog snapshot; counting it used to defer warmup for an otherwise
+  // manageable services/category dataset and made the first customer pay the cold-start cost.
   const sqliteNodeCountAtBoot=LOCAL_DATABASE_PRIMARY?Number(LOCAL_DB?.status?.().nodeCount||0):0;
+  const catalogRootsForWarmup=['services','categoryMeta','providerServices','adminFreeServices','manualServices','catalogSettings','settings'];
+  const sqliteCatalogNodeCountAtBoot=LOCAL_DATABASE_PRIMARY&&typeof LOCAL_DB?.countNodes==='function'?catalogRootsForWarmup.reduce((sum,root)=>sum+Number(LOCAL_DB.countNodes(root)||0),0):sqliteNodeCountAtBoot;
   const configuredWarmupLimit=Number(process.env.SADA_EAGER_CATALOG_WARMUP_NODE_LIMIT);
-  const sqliteWarmupNodeLimit=Number.isFinite(configuredWarmupLimit)&&configuredWarmupLimit>=0?configuredWarmupLimit:75000;
-  const deferLargeSqliteCatalogWarmup=LOCAL_DATABASE_PRIMARY&&sqliteNodeCountAtBoot>sqliteWarmupNodeLimit&&String(process.env.SADA_FORCE_CATALOG_WARMUP||'').toLowerCase()!=='true';
+  const sqliteWarmupNodeLimit=Number.isFinite(configuredWarmupLimit)&&configuredWarmupLimit>=0?configuredWarmupLimit:250000;
+  const deferLargeSqliteCatalogWarmup=LOCAL_DATABASE_PRIMARY&&sqliteCatalogNodeCountAtBoot>sqliteWarmupNodeLimit&&String(process.env.SADA_FORCE_CATALOG_WARMUP||'').toLowerCase()!=='true';
   if(deferLargeSqliteCatalogWarmup){
-    console.warn('[SQLITE_CATALOG_LAZY_BOOT]',JSON.stringify({nodeCount:sqliteNodeCountAtBoot,warmupNodeLimit:sqliteWarmupNodeLimit,reason:'defer_full_catalog_materialization_until_first_request'}));
+    console.warn('[SQLITE_CATALOG_LAZY_BOOT]',JSON.stringify({nodeCount:sqliteNodeCountAtBoot,catalogNodeCount:sqliteCatalogNodeCountAtBoot,warmupNodeLimit:sqliteWarmupNodeLimit,reason:'catalog_roots_exceed_warmup_budget'}));
   }else{
+    // Give Railway health checks time to pass, then warm the first-use catalog and
+    // compressed snapshot before customers begin browsing.
     setTimeout(()=>{ensureLocalServiceCatalogSeeded().then(async result=>{
       console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'SQLite catalog ready:',JSON.stringify({services:result.count,source:result.source}));
       try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_ADMIN_FREE_SERVICES_READY]':'SQLite admin-funded free services ready:',Object.keys(adminFreeServiceObject(free)).length)}catch(error){console.warn('Admin-funded free services hydration deferred:',String(error.message||error).slice(0,180))}
       try{const sectionIndex=catalogSectionIndexForPlatform('all');if(sectionIndex?.ok)console.log('[CATALOG_SECTION_INDEX_WARMED]',sectionIndex.sections.length)}catch(error){console.warn('[CATALOG_SECTION_INDEX_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
       try{const started=Date.now(),warm=await warmPublicCatalogSnapshotCache();if(warm.status===200)console.log('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-started,status:warm.status}));else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm))}catch(error){console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
-    }).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},250);
+    }).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},1500);
   }
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)
   // synchronized from SQLite. Requests continue reading the last committed local snapshot
