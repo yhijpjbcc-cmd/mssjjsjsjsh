@@ -18,7 +18,7 @@
   "engines": {
     "node": "22.23.0"
   },
-  "buildId": "SADA-4.0-R27.16-ARABIC-CATALOG-PURGE-CURRENCY-20261208-01",
+  "buildId": "SADA-4.0-R27.17-SNOW-RESTORE-CATALOG-RECOVERY-CACHE-20261208-01",
   "dependencies": {
     "google-auth-library": "11.3.4"
   },

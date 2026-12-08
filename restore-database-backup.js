@@ -397,6 +397,7 @@ function applyStagedRestore({ root, staging, manifest, stagedDb, entryPaths, ski
       }
     }
     let restoredFiles = 0, skippedFiles = 0;
+    const restoredFileNames=[];
     if (!replace) {
       for (const row of fileRows) if (fs.existsSync(row.target)) skippedFiles++;
     }
@@ -441,6 +442,7 @@ function applyStagedRestore({ root, staging, manifest, stagedDb, entryPaths, ski
         if (!replace && fs.existsSync(row.target)) continue;
         atomicCopy(row.staged, row.target, root);
         restoredFiles++;
+        restoredFileNames.push(row.relative);
       }
     } catch (applyError) {
       if (rollbackToken) {
@@ -455,6 +457,9 @@ function applyStagedRestore({ root, staging, manifest, stagedDb, entryPaths, ski
       createdAt: manifest.createdAt,
       databasePath: dbTarget,
       restoredFiles,
+      restoredFileNames,
+      summary: manifest.summary&&typeof manifest.summary==='object'?manifest.summary:{},
+      catalogStorage: String(manifest.catalogStorage||''),
       skippedFiles,
       skippedSensitiveFiles: skippedSensitiveFiles.slice(),
       providerCredentialsIncluded: entryPaths.has('secrets/provider-credentials.json'),

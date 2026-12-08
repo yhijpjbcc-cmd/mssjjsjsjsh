@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.16-ARABIC-CATALOG-PURGE-CURRENCY-20261208-01';
+const BUILD_ID = 'SADA-4.0-R27.17-SNOW-RESTORE-CATALOG-RECOVERY-CACHE-20261208-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4798,6 +4798,101 @@ function cleanupLegacyCatalogJsonMirrors(){
   }
   return removed;
 }
+const MAX_LEGACY_CATALOG_SIDECAR_BYTES=256*1024*1024;
+function restoreLegacyCatalogSidecarsFromArchive(restoredFileNames=[]){
+  if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {skipped:true,importedFiles:[],counts:{}};
+  const included=new Set((Array.isArray(restoredFileNames)?restoredFileNames:[]).map(value=>String(value||'').replace(/^data\//,'')));
+  const specs=[
+    ['services.json','services'],
+    ['category_meta.json','categoryMeta'],
+    ['provider_services.json','providerServices'],
+    ['free_services.json','adminFreeServices'],
+    ['manual_services.json','manualServices'],
+    ['free_service_groups.json','adminFreeServiceGroups']
+  ];
+  const importedFiles=[];
+  const archiveRoots={};
+  for(const [file,root] of specs){
+    if(!included.has(file))continue;
+    const target=path.join(DATA,file);
+    let stat;try{stat=fs.lstatSync(target)}catch(error){if(error?.code==='ENOENT')throw new Error('ملف الكتالوج '+file+' مذكور في النسخة لكنه غير موجود بعد فك الضغط.');throw error;}
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>MAX_LEGACY_CATALOG_SIDECAR_BYTES)throw new Error('ملف الكتالوج '+file+' غير آمن أو يتجاوز الحجم المسموح.');
+    let parsed;try{parsed=JSON.parse(fs.readFileSync(target,'utf8'));}catch(error){throw new Error('ملف الكتالوج '+file+' داخل النسخة غير صالح JSON: '+String(error.message||error).slice(0,120));}
+    const incoming=catalogObject(sanitizeBackupValue(parsed,[file]));
+    archiveRoots[root]=incoming;
+    const current=catalogObject(LOCAL_DB.get(root));
+    const merged=catalogObject(mergeBackupPreservingExisting(current,incoming));
+    LOCAL_DB.set(root,merged);
+    if(!isDeepStrictEqual(LOCAL_DB.get(root),merged))throw new Error('تعذر التحقق من استعادة '+file+' إلى SQLite.');
+    importedFiles.push(file);
+  }
+  if(included.has('catalog_settings.json')){
+    const file='catalog_settings.json',target=path.join(DATA,file);
+    let stat;try{stat=fs.lstatSync(target)}catch(error){if(error?.code==='ENOENT')throw new Error('ملف إعدادات الأقسام مذكور في النسخة لكنه غير موجود بعد فك الضغط.');throw error;}
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>MAX_LEGACY_CATALOG_SIDECAR_BYTES)throw new Error('ملف إعدادات الأقسام داخل النسخة غير آمن أو يتجاوز الحجم المسموح.');
+    let parsed;try{parsed=JSON.parse(fs.readFileSync(target,'utf8'));}catch(error){throw new Error('ملف catalog_settings.json داخل النسخة غير صالح JSON: '+String(error.message||error).slice(0,120));}
+    archiveRoots.catalogSettings=catalogObject(sanitizeBackupValue(parsed,[file]));
+    importedFiles.push(file);
+  }
+  if(!importedFiles.length)return {skipped:true,importedFiles:[],counts:{services:0,categories:0}};
+
+  const currentSettings=catalogObject(LOCAL_DB.get('catalogSettings'));
+  const archivedSettings=archiveRoots.catalogSettings||{};
+  const generalSettings=catalogObject(LOCAL_DB.get('settings'));
+  const mergedSettings=catalogObject(mergeBackupPreservingExisting(currentSettings,archivedSettings));
+  const services=catalogObject(LOCAL_DB.get('services'));
+  const categoryMeta=catalogObject(LOCAL_DB.get('categoryMeta'));
+  const providerServices=catalogObject(LOCAL_DB.get('providerServices'));
+  const freeServices=catalogObject(LOCAL_DB.get('adminFreeServices'));
+  const manualServices=catalogObject(LOCAL_DB.get('manualServices'));
+  const archivedOrder=archivedSettings.catalogOrder||generalSettings.catalogOrder||{};
+  const currentOrder=currentSettings.catalogOrder||generalSettings.catalogOrder||{};
+  const catalogOrder=catalogMergeOrder(archivedOrder,currentOrder,categoryMeta,services);
+  const deletedSections=mergeDeletionLedgers(
+    archivedSettings.catalogDeletedSections,
+    generalSettings.catalogDeletedSections,
+    currentSettings.catalogDeletedSections
+  );
+  const deletedFreeServices=mergeFreeServiceDeletionLedgers(
+    archivedSettings.catalogDeletedFreeServices,
+    generalSettings.catalogDeletedFreeServices,
+    currentSettings.catalogDeletedFreeServices
+  );
+  const filtered=filterCatalogByDeletionLedger({
+    services,freeServices,manualServices,categoryMeta,providerServices,
+    settings:{...mergedSettings,catalogOrder,catalogDeletedSections:deletedSections,catalogDeletedFreeServices:deletedFreeServices}
+  },deletedSections);
+  const nextSettings={...mergedSettings,...filtered.settings,catalogOrder:filtered.settings.catalogOrder||catalogOrder,catalogDeletedSections:deletedSections,catalogDeletedFreeServices:deletedFreeServices};
+  for(const [root,value] of [
+    ['services',filtered.services],
+    ['categoryMeta',filtered.categoryMeta],
+    ['providerServices',filtered.providerServices],
+    ['adminFreeServices',filtered.freeServices],
+    ['manualServices',filtered.manualServices],
+    ['catalogSettings',nextSettings]
+  ]){
+    LOCAL_DB.set(root,value);
+    if(!isDeepStrictEqual(LOCAL_DB.get(root),value))throw new Error('تعذر التحقق من جذر '+root+' بعد استعادة ملفات الكتالوج القديمة.');
+  }
+  const nextGeneralSettings={...generalSettings,catalogOrder:nextSettings.catalogOrder,catalogDeletedSections:deletedSections,catalogDeletedFreeServices:deletedFreeServices};
+  LOCAL_DB.set('settings',nextGeneralSettings);
+  LOCAL_JSON_ROOT_CACHE.clear();
+  LOCAL_CATALOG_READONLY_ROOT_CACHE.clear();
+  LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:'',result:null,epoch:-1};
+  invalidateCatalogSectionIndexCache();
+  invalidateCatalogSnapshotCache();
+  const counts={
+    services:Object.keys(filtered.services).length,
+    categories:Object.keys(filtered.categoryMeta).length,
+    providerServices:Object.keys(filtered.providerServices).length,
+    freeServices:Object.keys(filtered.freeServices).length,
+    manualServices:Object.keys(filtered.manualServices).length,
+    freeServiceGroups:Object.keys(catalogObject(LOCAL_DB.get('adminFreeServiceGroups'))).length
+  };
+  console.info('[RESTORE_LEGACY_CATALOG_SIDECARS]',JSON.stringify({importedFiles,counts,removedServices:filtered.removedServices,removedSections:filtered.removedSections}));
+  return {skipped:false,importedFiles,counts,removedServices:filtered.removedServices,removedSections:filtered.removedSections};
+}
+
 function migrateLegacyCatalogJsonMirrorsToSQLite(){
   if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {skipped:true,migrated:[],removed:0};
   const previous=LOCAL_DB.get(LOCAL_CATALOG_JSON_MIGRATION_MARKER);
@@ -9476,6 +9571,10 @@ async function routeAPI(req,res,urlObj){
         const restored=await restoreDatabaseArchiveStreaming({archivePath:uploadPath,dataDir:DATA,replace:true});
         appliedRestore=restored;
         LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
+        // Import only JSON sidecars that were actually included in this exact ZIP.
+        // Older archives may contain the catalog in JSON while SQLite carries empty
+        // roots plus a migration marker; migration cleanup must never discard that data.
+        const legacyCatalogRecovery=restoreLegacyCatalogSidecarsFromArchive(restored.restoredFileNames||[]);
         migrateLegacyCatalogJsonMirrorsToSQLite();
         migrateLegacyApplicationJsonStoresToSQLite();
         migrateLegacyNamedRootsIntoDatabaseFolders();
@@ -9487,6 +9586,7 @@ async function routeAPI(req,res,urlObj){
         LOCAL_JSON_ROOT_CACHE.clear();
         LOCAL_CATALOG_READONLY_ROOT_CACHE.clear();
         LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:'',result:null,epoch:-1};
+        SITE_SNOW_CONFIG_CACHE={at:0,value:null};
         invalidateCatalogSectionIndexCache();
         invalidateCatalogSnapshotCache();
         // The provider credential sidecar is merged into providers/runtime during ZIP restore.
@@ -9496,6 +9596,21 @@ async function routeAPI(req,res,urlObj){
         const restoredProviderState=providerStore();
         const restoredUsableProviders=Object.values(restoredProviderState.providers||{}).filter(row=>row?.url&&row?.key&&row?.hasKey!==false&&row?.requiresCredentialReentry!==true).length;const restoredCredentialUnavailable=Array.isArray(restored.providerCredentialsUnavailable)?restored.providerCredentialsUnavailable:[];
         const dbAfter=LOCAL_DB.status();if(!dbAfter.nodeCount)throw new Error('تم فك النسخة لكن قاعدة SQLite الجديدة فارغة.');
+        const catalogVerification={
+          services:LOCAL_DB.countChildren('services'),
+          categories:LOCAL_DB.countChildren('categoryMeta'),
+          providerServices:LOCAL_DB.countChildren('providerServices'),
+          freeServices:LOCAL_DB.countChildren('adminFreeServices'),
+          manualServices:LOCAL_DB.countChildren('manualServices'),
+          freeServiceGroups:LOCAL_DB.countChildren('adminFreeServiceGroups')
+        };
+        const expectedCatalog=restored.summary&&typeof restored.summary==='object'?restored.summary:{};
+        const catalogChecks=[['services','services'],['categories','categories'],['providerServices','providerServices'],['freeServices','freeServices'],['manualServices','manualServices'],['freeServiceGroups','freeServiceGroups']];
+        for(const [actualKey,expectedKey] of catalogChecks){
+          const expected=Math.max(0,Number(expectedCatalog[expectedKey])||0),actual=Number(catalogVerification[actualKey]||0);
+          if(expected>0&&actual<expected)throw new Error('فشل تحقق كتالوج النسخة: '+actualKey+' المستعاد '+actual+' بينما النسخة تؤكد '+expected+'. أوقفنا إعلان النجاح وبدأنا التراجع الكامل.');
+        }
+        if(Number(expectedCatalog.services)>0&&catalogVerification.services===0)throw new Error('ملف النسخة يحتوي خدمات مؤكدة لكن جذر services فارغ بعد الاستعادة.');
         if(FIREBASE_MIRROR)FIREBASE_MIRROR.reattach(LOCAL_DB);
         invalidateCatalogSnapshotCache();ORDER_AUDIT_SNAPSHOT_CACHE.loaded=false;PUBLIC_SITE_ORDER_STATS_CACHE={at:0,value:null};ADMIN_DASHBOARD_CACHE={at:0,value:null};
         // The archive's bot token/chat pairing and settings are authoritative when present.
@@ -9518,9 +9633,9 @@ async function routeAPI(req,res,urlObj){
         catch(warmError){catalogWarmup={ok:false,warning:String(warmError?.message||warmError).slice(0,180)};console.warn('[POST_RESTORE_CATALOG_WARMUP_DEFERRED]',catalogWarmup.warning);}
         const telegramRestored=!!(restoredBot.token&&restoredBot.chatId);
         let firebaseRestoreSync=null;if(FIREBASE_MIRROR){firebaseRestoreSync=await FIREBASE_MIRROR.replaceFromLocal({timeoutMs:30000});await FIREBASE_MIRROR.verify({timeoutMs:12000});firebaseRestoreSync={...firebaseRestoreSync,verified:true};}
-        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,firebaseRestoreSync,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,catalogWarmup,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
+        writeJSON('database-restore-status.json',{ok:true,restoredAt:nowISO(),filename,buildId:restored.buildId,createdAt:restored.createdAt,database:dbAfter,catalogVerification,legacyCatalogRecovery,firebaseRestoreSync,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,skippedSensitiveFiles:restored.skippedSensitiveFiles||[],preRestorePath,catalogWarmup,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId});
         if(appliedRestore?.rollbackToken){try{finalizeDatabaseRestore({dataDir:DATA,rollbackToken:appliedRestore.rollbackToken});appliedRestore=null;}catch(cleanupError){console.warn('[DATABASE_RESTORE_ROLLBACK_JOURNAL_RETAINED]',String(cleanupError.message||cleanupError).slice(0,180));}}
-        return json(res,200,{ok:true,verified:true,mode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',firebaseRestoreSync,recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,database:dbAfter,catalogWarmup,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامتها. '+(FIREBASE_MIRROR?'تمت مزامنة جميع جذور البيانات المستعادة إلى Firebase. ':'')+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restoredCredentialUnavailable.length?'تنبيه: بيانات '+restoredCredentialUnavailable.length+' مزود/مزودين محفوظة لكن مفتاح API الأصلي غير قابل للاستعادة؛ ستظهر هذه المزودات غير نشطة حتى إعادة إدخال المفتاح من لوحة المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(isStructuredDataPersistent()?'البيانات المنظمة محفوظة سحابياً في Firebase. تبقى ملفات الصور والوسائط ملفات منفصلة تحتاج نسخة تيليجرام أو مساحة ملفات دائمة.':'تحذير مهم: لم يتم تأكيد مخزن بيانات دائم؛ لا تستخدم الموقع للإنتاج قبل ربط Firebase.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:isStructuredDataPersistent(),warning:isStructuredDataPersistent()?'':'البيانات المستعادة محلية مؤقتة حتى ربط Firebase.'});
+        return json(res,200,{ok:true,verified:true,mode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',firebaseRestoreSync,recoveryMode:false,filename,buildId:restored.buildId,createdAt:restored.createdAt,restoredFiles:restored.restoredFiles,catalogVerification,legacyCatalogRecovery,providerCredentialsRestored:Number(restored.providerCredentialsRestored||0),usableProvidersAfterRestore:restoredUsableProviders,providerCredentialsUnavailable:restoredCredentialUnavailable,database:dbAfter,catalogWarmup,telegramRestored,botTokenRestored:!!restoredBot.token,telegramChatRestored:!!restoredBot.chatId,savedArchive:savedArchive||{filename,size:fs.statSync(uploadPath).size,persistent:DATA_IS_PERSISTENT,alreadySaved:true},message:'✅ تم استرجاع قاعدة البيانات بالكامل من ملف ZIP والتحقق من سلامتها. '+(FIREBASE_MIRROR?'تمت مزامنة جميع جذور البيانات المستعادة إلى Firebase. ':'')+(restoredBot.token?'تم استرجاع إعداد توكن البوت الموجود داخل النسخة. ':'النسخة لا تحتوي توكن بوت محفوظاً؛ يمكنك ربطه لاحقاً لإرسال نسخ جديدة. ')+'لا يلزم الضغط على /start لاستعادة الملف. '+(restoredCredentialUnavailable.length?'تنبيه: بيانات '+restoredCredentialUnavailable.length+' مزود/مزودين محفوظة لكن مفتاح API الأصلي غير قابل للاستعادة؛ ستظهر هذه المزودات غير نشطة حتى إعادة إدخال المفتاح من لوحة المزودين. ':'')+(restored.skippedSensitiveFiles?.length?'تم تجاهل ملفات مفاتيح/أسرار قديمة '+restored.skippedSensitiveFiles.length+' لأنها لا تُستعاد من النسخ. ':'')+(isStructuredDataPersistent()?'البيانات المنظمة محفوظة سحابياً في Firebase. تبقى ملفات الصور والوسائط ملفات منفصلة تحتاج نسخة تيليجرام أو مساحة ملفات دائمة.':'تحذير مهم: لم يتم تأكيد مخزن بيانات دائم؛ لا تستخدم الموقع للإنتاج قبل ربط Firebase.')+' حدّث الصفحة وأعد تسجيل الدخول إذا طُلب منك ذلك.',skippedSensitiveFiles:restored.skippedSensitiveFiles||[],persistent:isStructuredDataPersistent(),warning:isStructuredDataPersistent()?'':'البيانات المستعادة محلية مؤقتة حتى ربط Firebase.'});
       }catch(applyError){
         try{LOCAL_DB?.close?.()}catch(_){}LOCAL_DB=null;
         let fullRollbackSucceeded=false;
@@ -9530,6 +9645,21 @@ async function routeAPI(req,res,urlObj){
           catch(rollbackError){console.error('[DATABASE_RESTORE_FULL_ROLLBACK_FAILED]',String(rollbackError.message||rollbackError).slice(0,200));}
         }
         if(fullRollbackSucceeded){
+          // The transactional rollback restores files on disk after the old SQLite
+          // handle was closed. Reopen it before serving the next request; otherwise a
+          // rejected/incomplete archive can leave the running process with LOCAL_DB=null.
+          try{
+            LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});
+            if(FIREBASE_MIRROR)FIREBASE_MIRROR.reattach(LOCAL_DB);
+            LOCAL_DATABASE_RECOVERY_MODE=previousRecoveryMode;
+            LOCAL_JSON_ROOT_CACHE.clear();LOCAL_CATALOG_READONLY_ROOT_CACHE.clear();
+            LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:'',result:null,epoch:-1};
+            SITE_SNOW_CONFIG_CACHE={at:0,value:null};
+            rebuildLocalPlatformIndexes();
+            invalidateCatalogSectionIndexCache();invalidateCatalogSnapshotCache();
+            PROVIDER_RUNTIME_HYDRATED=false;PROVIDER_RUNTIME_HYDRATION_PROMISE=null;
+            try{await ensureProviderRuntimeHydrated();}catch(hydrationError){console.warn('[DATABASE_RESTORE_ROLLBACK_PROVIDER_HYDRATION]',String(hydrationError.message||hydrationError).slice(0,140));}
+          }catch(reopenError){console.error('[DATABASE_RESTORE_ROLLBACK_REOPEN_FAILED]',String(reopenError.message||reopenError).slice(0,160));LOCAL_DATABASE_RECOVERY_MODE=true;LOCAL_DB=null;}
           try{DATABASE_BOT_POLLER?.reset?.();const previousBot=databaseBackupBotConfig();if(previousBot.token)startDatabaseBotPolling();}catch(botRollbackError){console.warn('[DATABASE_RESTORE_BOT_ROLLBACK]',String(botRollbackError.message||botRollbackError).slice(0,140));}
         }else if(pendingRollbackToken){
           // Never serve a possibly mixed SQLite/side-file state. Keep the restore journal
@@ -12941,7 +13071,7 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/settings' && req.method==='GET'){
     const cfg=readJSON('settings.json',{});const waUrl=normalizeWhatsAppUrl(cfg.waUrl||cfg.waNum||'https://wa.me/9647762267959');
-    const SNOW_DEFAULT_REVISION='R20.6';
+    const SNOW_DEFAULT_REVISION='R27.17';
     let snow=cfg.snow&&typeof cfg.snow==='object'?cfg.snow:{enabled:true,speed:0.92,size:2.65};
     if(SITE_SNOW_CONFIG_CACHE.value&&Date.now()-SITE_SNOW_CONFIG_CACHE.at<30000)snow=SITE_SNOW_CONFIG_CACHE.value;
     else try{
@@ -12951,13 +13081,16 @@ async function routeAPI(req,res,urlObj){
       const adminChoice=!!(remote&&typeof remote==='object'&&!Array.isArray(remote)&&remote.updatedAt&&typeof remote.enabled==='boolean');
       const speed=adminChoice?Math.max(.3,Math.min(1.8,Number(remote.speed)||.92)):.92;
       const size=adminChoice?Math.max(1,Math.min(6,Number(remote.size)||2.65)):2.65;
-      const enabled=adminChoice?remote.enabled===true:true;
+      const needsSnowRestore=!remote||typeof remote!=='object'||Array.isArray(remote)||remote.adminDefaultRevision!==SNOW_DEFAULT_REVISION;
+      // R27.17 intentionally restores the site-wide snow effect once, even when an older
+      // saved admin toggle was off. Keep the saved speed/size; later admin saves are respected.
+      const enabled=needsSnowRestore?true:(adminChoice?remote.enabled===true:true);
       if(!remote||typeof remote!=='object'||Array.isArray(remote)||remote.adminDefaultRevision!==SNOW_DEFAULT_REVISION){
         const initial={enabled,speed:Number(speed.toFixed(2)),size:Number(size.toFixed(2)),adminDefaultRevision:SNOW_DEFAULT_REVISION,...(adminChoice?{updatedAt:remote.updatedAt,updatedBy:String(remote.updatedBy||'admin')}:{autoEnabledAt:nowISO(),updatedBy:'release-default'})};
         try{
           await firebaseWriteJson('config/siteEffects/snow',initial,6500);
           const verified=await firebaseGetJson('config/siteEffects/snow',6500);
-          if(!verified||verified.adminDefaultRevision!==SNOW_DEFAULT_REVISION||verified.enabled!==enabled||Number(verified.speed)!==initial.speed||Number(verified.size)!==initial.size)throw new Error('R20.6 snow default verification failed');
+          if(!verified||verified.adminDefaultRevision!==SNOW_DEFAULT_REVISION||verified.enabled!==enabled||Number(verified.speed)!==initial.speed||Number(verified.size)!==initial.size)throw new Error('R27.17 snow default verification failed');
           snow={enabled,speed:initial.speed,size:initial.size,adminDefaultRevision:SNOW_DEFAULT_REVISION};
         }catch(migrationError){
           snow={enabled,speed:initial.speed,size:initial.size,adminDefaultRevision:SNOW_DEFAULT_REVISION};
@@ -12971,7 +13104,7 @@ async function routeAPI(req,res,urlObj){
     catch(e){
       if(snow?.adminDefaultRevision!==SNOW_DEFAULT_REVISION||typeof snow.enabled!=='boolean')snow={enabled:true,speed:0.92,size:2.65,adminDefaultRevision:SNOW_DEFAULT_REVISION};
       SITE_SNOW_CONFIG_CACHE={at:Date.now(),value:{enabled:snow.enabled===true,speed:Number(snow.speed)||0.92,size:Number(snow.size)||2.65,adminDefaultRevision:SNOW_DEFAULT_REVISION}};
-      console.warn('R20.6 snow settings read unavailable; using safe automatic default or persisted R20.6 choice:',String(e.message||e).slice(0,140));
+      console.warn('R27.17 snow settings read unavailable; using safe automatic default or persisted R27.17 choice:',String(e.message||e).slice(0,140));
     }
     return json(res,200,{ok:true,settings:{waUrl,waNum:normalizeWhatsAppNumber(waUrl),snow}});
   }
@@ -12986,13 +13119,13 @@ async function routeAPI(req,res,urlObj){
       const speed=Number(b.snow.speed),size=Number(b.snow.size);
       if(!Number.isFinite(speed)||speed<.3||speed>1.8)return json(res,422,{ok:false,error:'سرعة الثلج يجب أن تكون بين 0.3 و1.8'});
       if(!Number.isFinite(size)||size<1||size>6)return json(res,422,{ok:false,error:'حجم الثلج يجب أن يكون بين 1 و6'});
-      snow={enabled:b.snow.enabled,speed:Number(speed.toFixed(2)),size:Number(size.toFixed(2)),adminDefaultRevision:'R20.6',updatedAt:nowISO(),updatedBy:String(session(req)?.username||ADMIN_USER)};
+      snow={enabled:b.snow.enabled,speed:Number(speed.toFixed(2)),size:Number(size.toFixed(2)),adminDefaultRevision:'R27.17',updatedAt:nowISO(),updatedBy:String(session(req)?.username||ADMIN_USER)};
       try{
         await firebaseWriteJson('config/siteEffects/snow',snow,10000);
         const verified=await firebaseGetJson('config/siteEffects/snow',10000);
         if(!verified||verified.enabled!==snow.enabled||Number(verified.speed)!==snow.speed||Number(verified.size)!==snow.size)throw new Error('لم يؤكد SQLite حفظ إعداد الثلج.');
       }catch(e){return json(res,503,{ok:false,error:'لم يتم حفظ إعداد الثلج بشكل دائم في SQLite، لذلك لم نعلن نجاح التغيير. '+String(e.message||e).slice(0,160)});}
-      cfg.snow=snow;SITE_SNOW_CONFIG_CACHE={at:Date.now(),value:{enabled:snow.enabled,speed:snow.speed,size:snow.size,adminDefaultRevision:'R20.6'}};
+      cfg.snow=snow;SITE_SNOW_CONFIG_CACHE={at:Date.now(),value:{enabled:snow.enabled,speed:snow.speed,size:snow.size,adminDefaultRevision:'R27.17'}};
     }
     writeJSON('settings.json',cfg);
     return json(res,200,{ok:true,persisted:(b.snow!==undefined)?true:undefined,settings:{waUrl:cfg.waUrl||normalizeWhatsAppUrl('https://wa.me/9647762267959'),waNum:normalizeWhatsAppNumber(cfg.waUrl||''),snow}});
