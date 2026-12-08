@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01';
+const BUILD_ID = 'SADA-4.0-R27.19-CENTRAL-CATALOG-INSTANT-SYNC-AUTO-PRICING-20261209-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -6082,7 +6082,8 @@ async function priceGuardPersist(pid,sid,fbKey,patch){
 const TRANSIENT_PROVIDER_UNAVAILABLE_REASONS = new Set([
   'not_found_in_live_supplier_catalog','provider_catalog_unverified','live_provider_price_unverified',
   'suspicious_zero_provider_rate','live_price_check_failed','live_price_guard_disabled',
-  'provider_mapping_incomplete','awaiting_live_price_verification'
+  'provider_mapping_incomplete','awaiting_live_price_verification',
+  'price_change_requires_review','price_change_rejected'
 ]);
 function hasExplicitSiteServiceDisable(row={}){
   return row.active===false || row.enabled===false || row.isActive===false || row.hidden===true || row.isHidden===true || row.deleted===true || String(row.status||'').trim().toLowerCase()==='disabled';
@@ -6164,9 +6165,9 @@ async function guardServicePrice(svc){
     if(live===null||live===undefined||!Number.isFinite(Number(live)))return transientProviderCheckFailure(svc,'live_provider_price_unverified');
     if(Number(live)===0){const storedCost=catalogRate(svc);if(storedCost!==null&&storedCost>0)return transientProviderCheckFailure(svc,'suspicious_zero_provider_rate');}
     const oldCost=catalogRate(svc);
-    let review=priceReviewForService(pid,sid,Number(live));
-    if(!review&&priceChangeExceedsReviewThreshold(oldCost,Number(live)))review=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:svc.fbKey,serviceName:svc.name,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellingUsd:svc.sellingUsd,markupPct:rowMarkupPct,source:'order-time-live-guard'});
-    if(review){const unavailable=priceReviewUnavailablePatch(review);try{await priceGuardPersist(pid,sid,svc.fbKey,unavailable)}catch(persistError){PRICE_GUARD_STATUS.lastError=String(persistError.message||persistError).slice(0,180)}return transientProviderCheckFailure({...svc,...unavailable},unavailable.providerAvailabilityReason);}
+    // A valid, positive supplier rate is the source of truth. Normal and unusually large
+    // supplier price changes are repriced automatically using the configured global markup;
+    // only malformed/empty/zero/unverified API data is rejected by the guards above.
     const mayRestoreAvailability=canRestoreProviderAvailability(svc);
     const availability=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerCheckedAt:nowISO(),providerAvailabilityReason:''}:{};
     if(!priceGuardNeeds(svc,Number(live),rowMarkupPct)){
@@ -6221,9 +6222,8 @@ async function runPriceWatch(){
               localUnverified++;continue;
             }
             const rowMarkupPct=Number(cfg.pct);
-            let activeReview=priceReviewForService(pid,sid,Number(live));
-            if(!activeReview&&priceChangeExceedsReviewThreshold(oldCost,Number(live)))activeReview=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:key,serviceName:row.name,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellingUsd:row.sellingUsd,markupPct:rowMarkupPct,source:'scheduled-price-watcher'});
-            if(activeReview){const unavailable=priceReviewUnavailablePatch(activeReview);if(row.providerAvailable!==false||row.providerAvailabilityReason!==unavailable.providerAvailabilityReason){Object.assign(row,unavailable);availability++;changedKeys.add(key);}localUnverified++;continue;}
+            // Supplier price changes are published automatically after a valid live rate is
+            // confirmed. Never wait for a manual admin approval for an ordinary price update.
             const mayRestoreAvailability=canRestoreProviderAvailability(row);
             const availablePatch=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',providerCheckedAt:nowISO()}:{ };
             const availabilityWasChanged=Object.keys(availablePatch).length>0&&(row.providerAvailable!==true||String(row.availabilityStatus||'')!=='available'||String(row.providerAvailabilityReason||'')!=='');
@@ -6252,7 +6252,7 @@ async function runPriceWatch(){
             }
             if(Object.keys(remotePatch).length){remotePatch['settings/svcsVersion']=String(Date.now());await persistSQLiteCatalogPatch(remotePatch,{verify:true,batchSize:150,timeoutMs:25000});}
             writeJSON('services.json',fresh);const catalogSettings=readJSON('catalog_settings.json',{});if(remotePatch['settings/svcsVersion'])catalogSettings.firebaseSvcsVersion=remotePatch['settings/svcsVersion'];writeJSON('catalog_settings.json',catalogSettings);markCatalogSeeded();invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();
-            if(changed)try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'watcher',providerId:pid,count:changed,availabilityChanged:availability,pricingMode:'single-global-markup',sqlitePersisted:true,samples});}catch(_){}
+            if(changed)try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'watcher-auto-pricing',providerId:pid,count:changed,availabilityChanged:availability,pricingMode:'single-global-markup',manualApprovalRequired:false,sqlitePersisted:true,samples});}catch(_){}
           }
           return {changed,availability,unverified:localUnverified};
         });
@@ -6561,15 +6561,8 @@ async function runProviderPriceSync(options={}){
             continue;
           }
           const rowMarkupPct=Number(pct);
-          let activeReview=priceReviewForService(pid,sid,Number(base));
-          if(!activeReview&&priceChangeExceedsReviewThreshold(oldBase,Number(base)))activeReview=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:key,serviceName:svc.name,oldCostUsd:oldBase,newCostUsd:Number(base),oldSellingUsd:svc.sellingUsd,markupPct:rowMarkupPct,source:'scheduled-provider-catalog-sync'});
-          if(activeReview){
-            const unavailable=priceReviewUnavailablePatch(activeReview);
-            appendChangedServicePatch(allPatches,key,svc,unavailable);
-            result.unverified++;result.skipped++;result.priceReviewsRequired=(Number(result.priceReviewsRequired)||0)+1;
-            result.providerErrors.push(pid+' الخدمة '+sid+': تغير السعر بنسبة غير اعتيادية؛ أُخفيت مؤقتاً وتحتاج مراجعة الإدارة.');
-            pUpdated++;continue;
-          }
+          // Automatically recalculate the site price for every valid supplier price,
+          // regardless of the size of the change. Invalid/missing/zero prices were rejected above.
           const expectedSell=Number((Number(base)*(1+rowMarkupPct/100)).toFixed(8));
           const storedSell=Number(svc.sellingUsd);
           const priceNeeds=priceGuardNeeds(svc,Number(base),rowMarkupPct)||!Number.isFinite(storedSell)||Math.abs(storedSell-expectedSell)>Math.max(1e-9,Math.abs(expectedSell)*1e-6);
@@ -6676,11 +6669,12 @@ async function runProviderPriceSync(options={}){
     // api_services.json is a compatibility mirror only. Avoid rewriting the whole legacy mirror on every price poll.
     // The authoritative approved catalog above powers API service discovery and order validation.
     result.localUpdated=0;
+    if(result.pricesChanged>0){try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'provider-catalog-auto-sync',pricesChanged:result.pricesChanged,markupPct:FIXED_PROVIDER_MARKUP_PCT,manualApprovalRequired:false,samples:result.priceChanges.slice(0,100)});}catch(_){}}
     cfg=localGlobalPricing();cfg.lastAttemptAt=nowISO();cfg.lastResult={updated:result.updated,pricesChanged:result.pricesChanged,descriptionsUpdated:result.descriptionsUpdated,categoriesUpdated:result.categoriesUpdated,namesUpdated:result.namesUpdated,metadataUpdated:result.metadataUpdated,availabilityChanged:result.availabilityChanged,removedConfirmed:result.removedConfirmed,sqlitePersisted:result.sqlitePersisted,sqliteServicesUpdated:result.sqliteServicesUpdated,visibilityUpdated:result.visibilityUpdated,skipped:result.skipped,providers:result.providers,localUpdated:result.localUpdated,namesFixed:Number(result.namesFixed||0),imported:Number(result.imported||0),newServicesRequireApproval:result.newServicesRequireApproval,newServicesReported:result.newServices.length,missingServicesReported:result.missingServices.length,priceChangesReported:result.priceChanges.length,unavailable:result.unavailable,unverified:result.unverified,recovered:result.recovered,priceVerified:result.priceVerified};cfg.lastError=result.providerErrors.join(' | ').slice(0,700);if(result.providers>0&&!result.providerErrors.length){cfg.lastSuccessAt=nowISO();cfg.lastSuccessfulResult=cfg.lastResult;}else if(!result.providerErrors.length){cfg.lastError='لم يتم العثور على مزودين مرتبطين بالخدمات أو خدمات صالحة للمزامنة'};
     const st=readJSON('settings.json',{});st.pricing=cfg;writeJSON('settings.json',st);
     try{const pricingPath=LOCAL_DATABASE_PRIMARY?'pricing/settings':'config/pricing';await firebaseWriteJson(pricingPath,cfg,9000);const savedPricing=await firebaseGetJson(pricingPath,7000);if(!savedPricing||String(savedPricing.lastAttemptAt||'')!==String(cfg.lastAttemptAt||''))throw new Error('لم يتأكد حفظ نتيجة مزامنة الأسعار في قاعدة البيانات');}
     catch(persistPricingError){result.ok=false;result.providerErrors.push('تعذر حفظ حالة مزامنة الأسعار في قاعدة البيانات: '+String(persistPricingError.message||persistPricingError).slice(0,130));cfg.lastError=result.providerErrors.join(' | ').slice(0,700);}
-    result.importPolicy='auto-import-only-when-provider-category-is-explicitly-mapped-to-an-active-site-section';result.safetyPolicy='Every minute, synchronize approved services and prices using the saved global markup. A new supplier service is automatically imported only when its supplier category is mapped to one unambiguous active site section; unmatched/ambiguous services remain pending review. After two complete supplier catalogs miss a service at least one minute apart, the service is hidden/disabled for new orders while its row and historical orders are preserved.';result.pricing=cfg;return result;
+    result.importPolicy='auto-import-only-when-provider-category-is-explicitly-mapped-to-an-active-site-section';result.safetyPolicy='Every minute, valid supplier cost changes are automatically repriced and published using the saved global markup, without per-change admin approval. Empty, partial, malformed, timed-out, missing-rate, or suspicious-zero provider responses never overwrite a trusted price. A supplier service is hidden for new orders only after two complete supplier catalogs miss it at least one minute apart; the service row and historical orders remain preserved. New supplier services are auto-imported only when their supplier category maps unambiguously to an active site section.';result.pricing=cfg;return result;
   }catch(e){result.ok=false;result.providerErrors.push(String(e.message||e).slice(0,180));const st=readJSON('settings.json',{});const p=cleanGlobalPricing(st.pricing||{});p.lastAttemptAt=nowISO();p.lastError=result.providerErrors.join(' | ').slice(0,700);st.pricing=p;writeJSON('settings.json',st);try{await firebaseWriteJson(LOCAL_DATABASE_PRIMARY?'pricing/settings':'config/pricing',p,7000)}catch(persistError){result.providerErrors.push('تعذر حفظ فشل المزامنة: '+String(persistError.message||persistError).slice(0,100));}return result;
   }finally{GLOBAL_PRICE_SYNC_RUNNING=false}
 }
