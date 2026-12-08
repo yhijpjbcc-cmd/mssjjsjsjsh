@@ -344,7 +344,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.9-FAST-TELEGRAM-CATALOG-20261208-4';
+const BUILD_ID = 'SADA-4.0-R27.10-SQLITE-CATALOG-HOTPATH-20261208-5';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -1090,6 +1090,7 @@ function invalidateCatalogAfterDatabaseMutation(pathname){
 
 const LOCAL_CATALOG_SECTION_INDEX_CACHE=new Map();
 let LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;
+let LOCAL_CATALOG_SECTION_INDEX_CACHE_EPOCH=-1;
 const LOCAL_CATALOG_READONLY_ROOT_CACHE=new Map();
 function localCatalogRootsRevision(){
   if(typeof LOCAL_DB?.revision!=='function')return -1;
@@ -1116,14 +1117,22 @@ function readCatalogRootReadonly(file,fallback={}){
 }
 function invalidateCatalogSectionIndexCache(){
   LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();
-  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=localCatalogRootsRevision();
+  LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;
+  LOCAL_CATALOG_SECTION_INDEX_CACHE_EPOCH=CATALOG_SNAPSHOT_EPOCH;
 }
 function catalogSectionIndexForPlatform(platformValue){
   const scope=catalogPlatformScope(platformValue);if(!scope)return {ok:false,error:'المنصة المختارة غير معروفة'};
-  const revision=localCatalogRootsRevision();
-  if(revision!==-1&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
-  const cached=revision!==-1?LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope):null;
+  // Every catalog write, restore, or provider-sync mutation advances the in-memory
+  // catalog epoch. Serve warm platform indexes in O(1) without issuing 7×SQLite
+  // revision queries on every sidebar/category request. Revision checks remain on
+  // cache misses as a defensive consistency check before building a fresh index.
+  const epoch=CATALOG_SNAPSHOT_EPOCH;
+  if(LOCAL_CATALOG_SECTION_INDEX_CACHE_EPOCH!==epoch){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();LOCAL_CATALOG_SECTION_INDEX_CACHE_EPOCH=epoch;LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=-1;}
+  const cached=LOCAL_CATALOG_SECTION_INDEX_CACHE.get(scope);
   if(cached)return cached;
+  const revision=localCatalogRootsRevision();
+  if(revision!==-1&&LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION!==-1&&revision!==LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION){LOCAL_CATALOG_SECTION_INDEX_CACHE.clear();}
+  if(revision!==-1)LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;
   const metaRoot=catalogObject(readCatalogRootReadonly('category_meta.json',{}));
   const metaByNormalizedName=new Map();
   for(const [metaKey,meta] of Object.entries(metaRoot)){const normalized=normalizeCatalogLabel(meta?.name||metaKey);if(normalized&&!metaByNormalizedName.has(normalized))metaByNormalizedName.set(normalized,meta);}
@@ -1203,7 +1212,7 @@ function catalogSectionIndexForPlatform(platformValue){
   // Pinned positions are absolute slots; all other sections fill gaps in ascending price order.
   const ordered=applyCatalogPinnedPositions(entries);
   const result={ok:true,platform:scope,sections:ordered.map((entry,index)=>({...entry,currentPosition:index+1,serviceKeys:undefined}))};
-  if(revision!==-1&&localCatalogRootsRevision()===revision)LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);
+  if(revision!==-1&&CATALOG_SNAPSHOT_EPOCH===epoch&&localCatalogRootsRevision()===revision){LOCAL_CATALOG_SECTION_INDEX_CACHE.set(scope,result);LOCAL_CATALOG_SECTION_INDEX_CACHE_REVISION=revision;}
   return result;
 }
 
@@ -1998,6 +2007,9 @@ async function warmRestoredCatalogForFirstVisitor(){
   for(const scope of LOCAL_PLATFORM_INDEX_SCOPES){
     const index=catalogSectionIndexForPlatform(scope);
     if(index?.ok)warmedScopes.push({scope,sections:Array.isArray(index.sections)?index.sections.length:0});
+    // Let HTTP/auth/order requests run between platform-index builds. The old loop
+    // performed all scope scans in one uninterrupted event-loop turn after restore.
+    await new Promise(resolve=>setImmediate(resolve));
   }
   invalidateCatalogSnapshotCache();
   const snapshot=await warmPublicCatalogSnapshotCache();

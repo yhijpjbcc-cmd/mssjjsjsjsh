@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.9-FAST-TELEGRAM-CATALOG-20261208-4",
+  "buildId": "SADA-4.0-R27.10-SQLITE-CATALOG-HOTPATH-20261208-5",
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -52,9 +52,10 @@
     "load-400-concurrent.js",
     "load-catalog-1000-5000.js",
     "r279-speed-provider-persistence-regression.js",
-    "r279-navigation-performance-regression.js"
+    "r279-navigation-performance-regression.js",
+    "r279-restore-catalog-hotpath-regression.js"
   ],
   "excluded": "36 historical/legacy regression files are preserved in the optional QA archive. Do not upload that archive to Railway; only the clean release ZIP is the deployable project.",
-  "fileCount": 49,
-  "changeSummary": "Telegram SQLite speed pass: warm the actual catalog roots before the first customer request, pre-compress the Brotli catalog snapshot, ignore the oversized derived legacy platforms tree when budgeting warmup, remove repeated identical service image aliases from public JSON while restoring UI compatibility in memory, preserve encrypted provider restore, and keep all services/categories available. After in-place admin ZIP restore, warm all supported platform section indexes and prebuild the Brotli public catalog snapshot before the restore route reports success; restore response and status record expose catalogWarmup diagnostics."
+  "fileCount": 50,
+  "changeSummary": "R27.10 catalog hot-path optimization after Telegram ZIP restore: make UI catalog normalization idempotent, index category serviceKeys and metadata once per catalog epoch, reuse platform-specific category/service models, avoid repeated SQLite revision reads on warm section-index hits, and yield to HTTP requests between post-restore platform warmups. Retains Telegram as backup transport and SQLite as the live database. No user data archive or credentials included."
 }
