@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.15-ORDER-PROGRESS-MEDIA-LAYOUT-20261208-01",
+  "buildId": "SADA-4.0-R27.16-ARABIC-CATALOG-PURGE-CURRENCY-20261208-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -41,7 +41,9 @@
     "R27.14_FIREBASE_OUTBOX_FIX_AR.md",
     "R27.14_FULL_STACK_TEST_RESULTS_AR.md",
     "R27.15_FIXES_AR.md",
-    "R27.15_TEST_RESULTS_AR.md"
+    "R27.15_TEST_RESULTS_AR.md",
+    "R27.16_CATALOG_PURGE_ARABIC_CURRENCY_FIX_AR.md",
+    "R27.16_TEST_RESULTS_AR.md"
   ],
   "retainedTests": [
     "tests/database-backup-restore-regression.js",
@@ -67,10 +69,11 @@
     "tests/r2712-large-service-delete-regression.js",
     "tests/r2713-session-catalog-regression.js",
     "full-stack-e2e.js",
-    "tests/r2715-order-progress-media-regression.js"
+    "tests/r2715-order-progress-media-regression.js",
+    "tests/r2716-catalog-wipe-arabic-language-regression.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "fileCount": 66,
-  "changeSummary": "R27.14 fixes Firebase multi-location PATCH outbox serialization: slash-delimited Firebase patch keys are stored as a JSON scalar in SQLite and decoded before REST replay. Adds regression coverage for slash-path writes/deletions and outage/restart replay, plus a strict full-stack HTTP E2E suite covering 3,681 services, category creation, admin/user sessions, provider balance/diagnostics/catalog preview, paid order and wallet debit, Telegram ZIP backup, full imported-service purge while preserving users/orders/category metadata, and restart from Firebase after deleting the local SQLite hot cache. R27.13 session/catalog protections and R27.12 safe deletion remain included. R27.15 fixes customer/admin order progress contradictions (pending remains 0%, unconfirmed provider data is not fabricated, and cancelled/failed/refunded states stay terminal), renders long Arabic service names without truncation while preserving a separate price column, and rejects production media uploads when no persistent Railway Volume is configured. Adds automated regression tests.",
+  "fileCount": 69,
+  "changeSummary": "R27.14 fixes Firebase multi-location PATCH outbox serialization: slash-delimited Firebase patch keys are stored as a JSON scalar in SQLite and decoded before REST replay. Adds regression coverage for slash-path writes/deletions and outage/restart replay, plus a strict full-stack HTTP E2E suite covering 3,681 services, category creation, admin/user sessions, provider balance/diagnostics/catalog preview, paid order and wallet debit, Telegram ZIP backup, full imported-service purge while preserving users/orders/category metadata, and restart from Firebase after deleting the local SQLite hot cache. R27.13 session/catalog protections and R27.12 safe deletion remain included. R27.15 fixes customer/admin order progress contradictions (pending remains 0%, unconfirmed provider data is not fabricated, and cancelled/failed/refunded states stay terminal), renders long Arabic service names without truncation while preserving a separate price column, and rejects production media uploads when no persistent Railway Volume is configured. Adds automated regression tests. R27.16 adds a two-button full-catalog purge without typed phrase or required manual backup, clearing imported/free/manual/provider-cache services and category descriptions/order in SQLite and Firebase while retaining accounts, credentials, orders, balances, discounts, ledgers, payments, refunds, providers and pricing. It enforces Arabic-only UI/account locale, moves the USD/IQD display-currency control to the final sidebar item, and adds local plus fake-Firebase end-to-end coverage that deletes the SQLite hot cache and verifies the cloud-purged catalog remains empty after restart.",
   "version": "4.0"
 }

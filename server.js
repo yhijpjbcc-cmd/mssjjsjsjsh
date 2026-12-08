@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.15-ORDER-PROGRESS-MEDIA-LAYOUT-20261208-01';
+const BUILD_ID = 'SADA-4.0-R27.16-ARABIC-CATALOG-PURGE-CURRENCY-20261208-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -9240,24 +9240,21 @@ async function routeAPI(req,res,urlObj){
     if(!username)return json(res,401,{ok:false,authenticated:false,error:'جلسة الحساب غير مكتملة.'});
     const preferenceKey=crypto.createHash('sha256').update(username.toLowerCase()).digest('hex');
     const preferencePath='userPreferences/'+preferenceKey;
-    if(req.method==='GET'){
-      const saved=LOCAL_DB.get(preferencePath);
-      const language=['ar','en'].includes(String(saved?.language||''))?String(saved.language):null;
-      return json(res,200,{ok:true,authenticated:true,language,saved:!!language,source:'sqlite-user-preference'});
-    }
-    let body={};try{body=await bodyJSON(req,4*1024)}catch(error){return json(res,400,{ok:false,error:'اختيار اللغة غير صالح.'});}
-    const language=String(body.language||body.lang||'').trim().toLowerCase();
-    if(!['ar','en'].includes(language))return json(res,422,{ok:false,error:'اختر العربية أو الإنجليزية فقط.'});
     try{
+      if(req.method==='POST'){
+        let body={};try{body=await bodyJSON(req,4*1024)}catch(error){return json(res,400,{ok:false,error:'اختيار اللغة غير صالح.'});}
+        const requested=String(body.language||body.lang||'').trim().toLowerCase();
+        if(requested!=='ar')return json(res,422,{ok:false,error:'الموقع يدعم اللغة العربية فقط.'});
+      }
       const previous=LOCAL_DB.get(preferencePath);
-      const record={...(previous&&typeof previous==='object'&&!Array.isArray(previous)?previous:{}),schemaVersion:2,username,language,updatedAt:nowISO()};
-      LOCAL_DB.set(preferencePath,record);
+      const record={...(previous&&typeof previous==='object'&&!Array.isArray(previous)?previous:{}),schemaVersion:2,username,language:'ar',updatedAt:nowISO()};
+      if(!previous||String(previous.language||'')!=='ar'||String(previous.username||'').toLowerCase()!==username.toLowerCase())LOCAL_DB.set(preferencePath,record);
       const verified=LOCAL_DB.get(preferencePath);
-      if(!verified||String(verified.language||'')!==language||String(verified.username||'').toLowerCase()!==username.toLowerCase())throw new Error('قراءة التحقق لم تطابق اللغة المحفوظة.');
-      return json(res,200,{ok:true,authenticated:true,saved:true,language,storage:'sqlite',path:'userPreferences/'+preferenceKey,updatedAt:String(verified.updatedAt||'')});
+      if(!verified||String(verified.language||'')!=='ar'||String(verified.username||'').toLowerCase()!==username.toLowerCase())throw new Error('قراءة التحقق لم تطابق تفضيل اللغة العربية.');
+      return json(res,200,{ok:true,authenticated:true,saved:true,language:'ar',storage:'sqlite',path:'userPreferences/'+preferenceKey,updatedAt:String(verified.updatedAt||'')});
     }catch(error){
       console.error('[USER_LANGUAGE_PREFERENCE_SAVE_FAILED]',String(error.message||error).slice(0,160));
-      return json(res,503,{ok:false,authenticated:true,error:'تعذر تأكيد حفظ اللغة في قاعدة البيانات المركزية؛ لم نطبّق التغيير.'});
+      return json(res,503,{ok:false,authenticated:true,error:'تعذر تأكيد حفظ اللغة العربية في قاعدة البيانات المركزية.'});
     }
   }
   if(p==='/api/translate/text'&&req.method==='POST'){
@@ -10598,7 +10595,13 @@ async function routeAPI(req,res,urlObj){
         price:Number(row?.sellingUsd??row?.rateUsd??row?.price??0),
         active:row?.active!==false&&row?.enabled!==false&&row?.hidden!==true&&row?.deleted!==true
       }));
-      const payload={ok:true,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-fallback',verified:true,providers,items,total:items.length,buildId:BUILD_ID};
+      const freeServices=catalogObject(readAdminFreeServices()),manualServices=catalogObject(readAdminManualServices()),freeGroups=catalogObject(readJSON('free_service_groups.json',{})),manualGroups=catalogObject(readJSON('manual_service_groups.json',{}));
+      const categories=new Set();
+      for(const row of Object.values(catalogObject(readJSON('category_meta.json',{})))){const name=String(row?.name||'').trim();if(name)categories.add(normalizeCatalogLabel(name));}
+      for(const [key,row] of Object.entries({...freeGroups,...manualGroups})){const name=String(row?.name||row?.title||key||'').trim();if(name)categories.add(normalizeCatalogLabel(name));}
+      for(const row of [...Object.values(freeServices),...Object.values(manualServices)])for(const name of [row?.category,...(Array.isArray(row?.groups)?row.groups:[]),...(Array.isArray(row?.categories)?row.categories:[])])if(String(name||'').trim())categories.add(normalizeCatalogLabel(name));
+      const catalogCounts={importedServices:Object.keys(services).length,freeServices:Object.keys(freeServices).length,manualServices:Object.keys(manualServices).length,totalServices:Object.keys(services).length+Object.keys(freeServices).length+Object.keys(manualServices).length,sections:categories.size};
+      const payload={ok:true,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-fallback',verified:true,providers,items,total:items.length,catalogCounts,buildId:BUILD_ID};
       // Pre-serialize and compress the 3k+ service maintenance list once per catalog epoch.
       // Reopening the admin dialog should not repeat a large synchronous Brotli operation.
       return jsonCached(res,200,payload,'admin-delete-services-list');
@@ -10607,6 +10610,58 @@ async function routeAPI(req,res,urlObj){
     const action=String(b.action||'').trim();
     const platform=normPlatform(b.platform);
     const providerId=String(b.providerId??'all').trim()||'all';
+    if(action==='purge-all-catalog'){
+      if(b.confirmation!=='DELETE_ALL_CATALOG')return json(res,422,{ok:false,error:'تأكيد الحذف غير صالح.'});
+      return withCatalogMutationLock(async()=>{
+        let servicesBefore={},metaBefore={},freeBefore={},manualBefore={},freeGroupsBefore={},providerServicesBefore={},categoryNames=new Set();
+        try{
+          await ensureLocalServiceCatalogSeeded();
+          await ensureAdminFreeServicesSQLite({refresh:true});
+          const reads={services:catalogReadPath('services'),meta:catalogReadPath('categoryMeta'),providerServices:catalogReadPath('providerServices')};
+          for(const [name,read] of Object.entries(reads))if(!read.ok)throw new Error('تعذر قراءة '+name+' من قاعدة البيانات.');
+          servicesBefore=catalogObject(reads.services.value);metaBefore=catalogObject(reads.meta.value);freeBefore=catalogObject(readJSON('free_services.json',{}));manualBefore=catalogObject(readJSON('manual_services.json',{}));freeGroupsBefore=catalogObject(readJSON('free_service_groups.json',{}));providerServicesBefore=catalogObject(reads.providerServices.value);
+          const manualGroups=catalogObject(LOCAL_DB.get('manualServiceGroups'));
+          for(const row of Object.values(metaBefore)){const name=String(row?.name||'').trim();if(name)categoryNames.add(normalizeCatalogLabel(name));}
+          for(const [key,row] of Object.entries({...freeGroupsBefore,...manualGroups})){const name=String(row?.name||row?.title||key||'').trim();if(name)categoryNames.add(normalizeCatalogLabel(name));}
+          for(const row of [...Object.values(freeBefore),...Object.values(manualBefore)])for(const name of [row?.category,...(Array.isArray(row?.groups)?row.groups:[]),...(Array.isArray(row?.categories)?row.categories:[])])if(String(name||'').trim())categoryNames.add(normalizeCatalogLabel(name));
+        }catch(error){
+          console.error('[ADMIN_FULL_CATALOG_PURGE_PRELOAD_FAILED]',String(error?.stack||error?.message||error).slice(0,900));
+          return json(res,503,{ok:false,verified:false,error:'تعذر قراءة كل جذور الخدمات والأقسام من قاعدة البيانات؛ لم نحذف أي شيء. '+String(error.message||error).slice(0,150)});
+        }
+        const now=nowISO(),version=String(Date.now()),settingsBefore=catalogObject(readJSON('catalog_settings.json',{}));
+        const emptyOrder={categories:[],services:{},platforms:{},allServices:[]};
+        const marker={initialized:true,initializedAt:String(settingsBefore.adminFreeServicesInitializedAt?.initializedAt||now),updatedAt:now,source:'admin-full-catalog-purge',count:0,storage:'sqlite'};
+        const settingsNext={...settingsBefore,catalogOrder:emptyOrder,catalogDeletedSections:{},catalogDeletedFreeServices:{},firebaseSvcsVersion:version,legacySeedAttempted:true,legacySeedAt:now,adminFreeServicesInitializedAt:marker,lastFullCatalogPurgeAt:now};
+        const removed={services:Object.keys(servicesBefore).length,free:Object.keys(freeBefore).length,manual:Object.keys(manualBefore).length,providerCache:Object.keys(providerServicesBefore).length,sections:categoryNames.size};
+        const patch={
+          services:null,categoryMeta:null,adminFreeServices:null,adminFreeServiceGroups:null,manualServices:null,providerServices:null,manualServiceGroups:null,
+          quarantinedProviderServices:null,catalogRecovery:null,
+          'settings/catalogOrder':emptyOrder,'settings/catalogDeletedSections':{},'settings/catalogDeletedFreeServices':{},'settings/adminFreeServicesInitializedAt':marker,'settings/svcsVersion':version,
+          catalogSettings:settingsNext
+        };
+        try{
+          await persistSQLiteCatalogPatch(patch,{verify:false,atomic:true,timeoutMs:90000});
+          const emptyRoots=['services','categoryMeta','adminFreeServices','adminFreeServiceGroups','manualServices','providerServices','manualServiceGroups','quarantinedProviderServices','catalogRecovery'];
+          for(const key of emptyRoots){const value=LOCAL_DB.get(key);if(value!==null&&value!==undefined&&Object.keys(catalogObject(value)).length)throw new Error('بقيت بيانات في جذر '+key+'.');}
+          const savedSettings=catalogObject(readJSON('catalog_settings.json',{}));
+          if((savedSettings.catalogOrder?.categories||[]).length||Object.keys(catalogObject(savedSettings.catalogOrder?.services)).length)throw new Error('ترتيب الأقسام لم يصبح فارغاً بعد الحذف.');
+          if(FIREBASE_MIRROR){
+            const flush=await FIREBASE_MIRROR.flush({timeoutMs:90000});
+            if(flush?.ok===false&&Number(flush.pending||0)>0)throw new Error('تم حذف الكتالوج محلياً، لكن مزامنة Firebase ما زالت بانتظار الاتصال ('+flush.pending+' عمليات).');
+          }
+          markCatalogSeeded();
+          ADMIN_FREE_SERVICES_READY=true;ADMIN_FREE_SERVICES_SYNC_AT=Date.now();
+          invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();rebuildLocalPlatformIndexes();
+          const finalSettings=catalogObject(readJSON('catalog_settings.json',{}));
+          if((finalSettings.catalogOrder?.categories||[]).length||Object.keys(catalogObject(finalSettings.catalogOrder?.services)).length)throw new Error('فشل التحقق النهائي من تصفير الأقسام والخدمات.');
+        }catch(error){
+          console.error('[ADMIN_FULL_CATALOG_PURGE_FAILED]',String(error?.stack||error?.message||error).slice(0,1200));
+          invalidateCatalogSnapshotCache();purgeCatalogServiceSnapshots();
+          return json(res,503,{ok:false,verified:false,persisted:false,partial:true,error:'تعذر تأكيد حذف جميع الخدمات والأقسام ومزامنتها. لم نعرض العملية كنجاح. '+String(error.message||error).slice(0,180),localCounts:removed});
+        }
+        return json(res,200,{ok:true,action,deleted:removed.services+removed.free+removed.manual,deletedImportedServices:removed.services,deletedFreeServices:removed.free,deletedManualServices:removed.manual,deletedProviderCacheServices:removed.providerCache,deletedCategories:removed.sections,backupCreated:false,verified:true,storage:FIREBASE_MIRROR?'firebase+sqlite-outbox':'sqlite-local-fallback',preserved:['users','orders','payments','balanceLedger','discountLedger','refunds','providers','settings','statsState'],catalogCounts:{totalServices:0,sections:0},buildId:BUILD_ID});
+      });
+    }
     if(action==='reclassify'){
       const newPlatform=normPlatform(b.newPlatform);
       const keys=[...new Set((Array.isArray(b.keys)?b.keys:[]).map(x=>String(x??'').trim()).filter(Boolean))];

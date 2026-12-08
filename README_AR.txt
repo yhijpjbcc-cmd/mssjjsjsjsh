@@ -1,6 +1,6 @@
 صدى العراق 4.0 — R27.14 إصلاح مزامنة Firebase متعددة المسارات واختبار شامل
 
-Build ID: SADA-4.0-R27.15-ORDER-PROGRESS-MEDIA-LAYOUT-20261208-01
+Build ID: SADA-4.0-R27.16-ARABIC-CATALOG-PURGE-CURRENCY-20261208-01
 
 هذا الإصدار يعالج فشل عمليات Firebase Realtime Database متعددة المسارات عند حفظها في سجل المزامنة المحلي SQLite. مسارات PATCH التي تحتوي مفاتيح slash-delimited تُحفظ كنص JSON آمن ثم تُرسل إلى Firebase REST كما هي، مع دعم قراءة سجلات outbox القديمة.
 

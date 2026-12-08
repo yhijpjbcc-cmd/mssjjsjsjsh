@@ -367,20 +367,23 @@ async function main() {
     assert.ok(telegramCalls.some(c => c.path.endsWith('/sendDocument') && c.bytes > 1000), 'Telegram fake must receive actual ZIP bytes');
     results.push('Telegram: backup endpoint generated a ZIP and transmitted multipart document to fake Telegram API');
 
-    // Exercise full catalog purge; backup must be acknowledged before any service is removed.
-    const purge = await request('POST', '/api/admin/catalog/delete-services', { action: 'purge-all-services-only', confirmation: 'DELETE_ALL_SERVICES_ONLY' }, adminCookie);
-    if (purge.status === 200 && purge.data?.deleted === 3681) {
-      assert.equal(purge.data.backupCreated, true);
-      assert.deepEqual(firebaseRoot.services, {}, 'all imported service rows should be removed from Firebase after purge');
-      assert.equal(firebaseRoot.categoryMeta.instagram.serviceKeys.length, 0, 'section definition must remain with empty service links');
-      results.push('Catalog purge PASS: Telegram backup confirmed first; imported services removed; users/balances/orders/category definition preserved');
+    // Exercise the new two-button full catalog purge. The standalone Telegram backup
+    // workflow above remains tested, but the purge itself must not require a backup or typed phrase.
+    const purge = await request('POST', '/api/admin/catalog/delete-services', { action: 'purge-all-catalog', confirmation: 'DELETE_ALL_CATALOG' }, adminCookie);
+    if (purge.status === 200 && purge.data?.deletedImportedServices === 3681) {
+      assert.equal(purge.data.backupCreated, false, 'full catalog purge must not force a Telegram backup');
+      assert.ok(!firebaseRoot.services || Object.keys(firebaseRoot.services).length === 0, 'all imported service rows should be removed from Firebase after purge');
+      assert.ok(!firebaseRoot.categoryMeta || Object.keys(firebaseRoot.categoryMeta).length === 0, 'all category metadata/descriptions should be removed from Firebase after full purge');
+      assert.ok(!firebaseRoot.adminFreeServices || Object.keys(firebaseRoot.adminFreeServices).length === 0, 'free service catalog must be empty');
+      assert.ok(!firebaseRoot.manualServices || Object.keys(firebaseRoot.manualServices).length === 0, 'manual service catalog must be empty');
+      results.push('Full catalog purge PASS: explicit confirm API cleared services, category descriptions/order and provider cache in fake Firebase without a forced backup; user data, balances, discounts, orders and payment ledgers preserved');
     } else {
-      failures.push('SERVICE DELETE BLOCKED: '+purge.status+' '+JSON.stringify(purge.data)+'; service catalog and account data were not assumed deleted.');
-      results.push('Delete workflow safely refused operation after backup; deletion path FAILED and data remains intact');
+      failures.push('FULL CATALOG PURGE BLOCKED: '+purge.status+' '+JSON.stringify(purge.data)+'; service catalog and account data were not assumed deleted.');
+      results.push('Full catalog purge did not complete; data was not assumed deleted');
     }
     assert.equal(firebaseRoot.users.sampleuser.balance, order?.status===200?9812.5:10000, 'wallet must remain untouched by catalog purge');
     assert.equal(Object.keys(firebaseRoot.orders || {}).length, order?.status===200?1:0, 'order count should reflect the confirmed paid-order result');
-    assert.ok(telegramCalls.filter(c => c.path.endsWith('/sendDocument')).length >= 1, 'Telegram should receive manual backup');
+    assert.ok(telegramCalls.filter(c => c.path.endsWith('/sendDocument')).length >= 1, 'the standalone Telegram backup endpoint should still work');
 
     // Stop the server, delete only the local SQLite hot cache, and restart from fake Firebase.
     await stopApp();
@@ -401,12 +404,15 @@ async function main() {
     assert.equal(Object.keys(restoredOrders.data.data || {}).length, order?.status===200?1:0);
     const restoredSections = await request('GET', '/api/admin/catalog/sections?platform=Instagram', undefined, adminCookie);
     assert.equal(restoredSections.status, 200, JSON.stringify(restoredSections.data));
-    assert.ok(restoredSections.data.sections.some(s => s.name === 'قسم انستغرام'), 'category must still be listed after cloud rehydrate');
+    if (purge?.status === 200) assert.equal(restoredSections.data.sections.length, 0, 'all category definitions must remain deleted after cloud rehydrate');
+    else assert.ok(restoredSections.data.sections.some(s => s.name === 'قسم انستغرام'), 'category must remain if full purge did not complete');
     const restoredCatalog = await request('GET', '/api/catalog/snapshot');
     assert.equal(restoredCatalog.status, 200, JSON.stringify(restoredCatalog.data));
-    if (purge?.status === 200) assert.equal(restoredCatalog.data.value.services.svc_4111, undefined);
-    else assert.ok(restoredCatalog.data.value.services.svc_4111, 'service should remain after delete was safely refused');
-    results.push('Redeploy simulation: local SQLite cache deleted; app rehydrated from fake Firebase; customer session, wallet, orders and empty section survived restart');
+    if (purge?.status === 200) {
+      assert.ok(!restoredCatalog.data.value.services || Object.keys(restoredCatalog.data.value.services).length === 0, 'service catalog must remain empty after cloud rehydrate');
+      assert.ok(!restoredCatalog.data.value.categoryMeta || Object.keys(restoredCatalog.data.value.categoryMeta).length === 0, 'category metadata must remain deleted after cloud rehydrate');
+    } else assert.ok(restoredCatalog.data.value.services?.svc_4111, 'service should remain after delete did not complete');
+    results.push('Redeploy simulation: local SQLite cache deleted; app rehydrated from fake Firebase; customer session, wallet and orders survived while the fully deleted catalog stayed empty');
 
     // Confirm exact fake service counts and write operations to remote Firebase.
     assert.ok(firebaseCalls.some(c => c.method === 'PATCH' || c.method === 'PUT'), 'Firebase fake received cloud writes');
