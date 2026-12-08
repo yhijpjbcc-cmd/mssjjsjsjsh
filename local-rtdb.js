@@ -285,6 +285,39 @@ function createLocalRtdb(options = {}) {
     }
     throw new Error('تعذر تثبيت التعديل بسبب تغيّر البيانات بالتزامن؛ أعد المحاولة.');
   }
+  // Apply an application mutation and append its Firebase outbox record in the same
+  // SQLite transaction. This removes the crash window where local data could commit
+  // but the cloud-sync journal had not yet been written.
+  function mirrorWrite(operation, pathname, value, outboxPath, outboxRow) {
+    const op=String(operation||'');
+    const p=normalizePath(pathname);
+    const queuePath=normalizePath(outboxPath);
+    if(!['set','patch','remove'].includes(op))throw new Error('عملية المزامنة المحلية غير مدعومة.');
+    if(!queuePath||!outboxRow||typeof outboxRow!=='object')throw new Error('سجل مزامنة Firebase غير صالح.');
+    let result;
+    transaction(()=>{
+      if(op==='set') { setWithin(p,value); result=value===undefined?null:value; }
+      else if(op==='remove') { setWithin(p,null); result=null; }
+      else {
+        if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('بيانات التحديث المحلي يجب أن تكون كائناً.');
+        for(const [key,next] of Object.entries(value))setWithin(normalizePath([p,key].filter(Boolean).join('/')),next);
+        result=getWithin(p);
+      }
+      setWithin(queuePath,outboxRow);
+    });
+    return result;
+  }
+  function mirrorCompareAndSet(pathname, expected, next, outboxPath, outboxRow) {
+    const p=normalizePath(pathname),queuePath=normalizePath(outboxPath);
+    if(!queuePath||!outboxRow||typeof outboxRow!=='object')throw new Error('سجل مزامنة Firebase غير صالح.');
+    return transaction(()=>{
+      const current=getWithin(p);
+      if(JSON.stringify(current)!==JSON.stringify(expected))return {committed:false,value:current};
+      setWithin(p,next);
+      setWithin(queuePath,outboxRow);
+      return {committed:true,value:next};
+    });
+  }
   function query(pathname, query = {}) {
     const root = get(pathname);
     if (!root || typeof root !== 'object') return null;
@@ -355,7 +388,7 @@ function createLocalRtdb(options = {}) {
   }
   function revision(pathname) { return pathname === undefined ? getRevision() : getRootRevision(pathname); }
   function close() { try { db.close(); } catch {} }
-  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, query, readCollectionRecords, importRoot, exportRoot, countChildren, countNodes, status, revision, backupTo, close, _db: db };
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, mirrorWrite, mirrorCompareAndSet, query, readCollectionRecords, importRoot, exportRoot, countChildren, countNodes, status, revision, backupTo, close, _db: db };
 }
 
 module.exports = { createLocalRtdb, normalizePath };

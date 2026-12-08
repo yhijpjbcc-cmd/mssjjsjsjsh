@@ -88,7 +88,7 @@ function collectDataFiles(dataDir, options = {}) {
   return files;
 }
 
-function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false, providerCredentials = null }) {
+function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, databaseSummary = null, singleSourceCatalog = false, providerCredentials = null, firebaseSync = null }) {
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
   const manifest = {
@@ -104,8 +104,15 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
     providerCredentials: providerCredentials ? { included: true, format: String(providerCredentials.format || 'sada-provider-credentials-v1'), count: Array.isArray(providerCredentials.providers) ? providerCredentials.providers.length : 0, storage: 'plaintext-inside-unencrypted-zip' } : { included: false },
     securityWarning: providerCredentials ? 'This ZIP contains provider API credentials in plaintext. Anyone who obtains the file may use those provider accounts. Store it privately and never publish or forward it.' : 'No provider credential sidecar is included.',
     excluded: ['firebase-service-account.json', 'firebase-connection.json', '.sada-database-backup-key', '.sada-session-secret', '.sada-encryption-key', '.env and private key files', 'SQLite WAL/SHM temporary files', ...(singleSourceCatalog ? ['legacy catalog JSON mirrors (services/categories/providers/settings); these roots are stored inside sadairaq.sqlite'] : [])],
-    catalogStorage: singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included-for-firebase-primary-migration',
-    restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
+    catalogStorage: firebaseSync?.enabled === true ? 'firebase-realtime-database-authoritative+sqlite-hot-cache' : (singleSourceCatalog ? 'sqlite-single-source' : 'legacy-json-export-included'),
+    cloudDatabase: firebaseSync?.enabled === true ? {
+      provider: 'Firebase Realtime Database',
+      synchronizedBeforeSnapshot: true,
+      pendingWrites: Number(firebaseSync.pending || 0),
+      syncedWrites: Number(firebaseSync.synced || 0),
+      lastSuccessAt: firebaseSync.lastSuccessAt || null
+    } : { provider: 'not-connected', synchronizedBeforeSnapshot: false },
+    restore: 'ارفع ملف ZIP إلى لوحة إدارة صدى العراق، ثم اضغط «فحص الملف واستعادة كل البيانات». عند وجود اتصال Firebase سيتم نشر الجذور المستعادة إلى Firebase قبل إعلان نجاح الاستعادة. لا يحتاج استرجاع هذا الملف إلى ربط بوت تيليجرام أو إرسال /start.'
   };
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2), 'utf8') },
@@ -123,9 +130,9 @@ async function runPredeployBackup(){
   const privateDomain=String(process.env.RAILWAY_PRIVATE_DOMAIN||'').trim();
   if(!configuredBase&&publicDomain)configuredBase=/^https?:\/\//i.test(publicDomain)?publicDomain:'https://'+publicDomain;
   if(!configuredBase&&privateDomain)configuredBase='http://'+privateDomain+':'+String(process.env.PORT||3000);
-  const secret=String(process.env.SADA_PREDEPLOY_BACKUP_SECRET||'').trim();
+  const secret=String(process.env.SADA_PREDEPLOY_BACKUP_SECRET||process.env.SESSION_SECRET||'').trim();
   if(!configuredBase)throw new Error('تعذر تحديد عنوان الخدمة القديمة تلقائياً. اضبط SADA_PREDEPLOY_BACKUP_URL أو تأكد من وجود RAILWAY_PUBLIC_DOMAIN.');
-  if(secret.length<32)throw new Error('قبل أول نشر، أضف SADA_PREDEPLOY_BACKUP_SECRET في Railway بقيمة عشوائية لا تقل عن 32 حرفاً.');
+  if(secret.length<32)throw new Error('قبل أول نشر، اضبط SESSION_SECRET ثابتاً بطول 32 حرفاً على الأقل، أو أضف SADA_PREDEPLOY_BACKUP_SECRET مستقلاً بهذا الطول.');
   let base;
   try{base=new URL(configuredBase);}catch(_){throw new Error('رابط النسخ الاحتياطي ليس رابطاً صالحاً.');}
   const privateRailwayHost=/\.railway\.internal$/i.test(base.hostname);
