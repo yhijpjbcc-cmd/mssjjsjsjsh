@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.12-CATALOG-BULK-DELETE-PAGING-20261208-01",
+  "buildId": "SADA-4.0-R27.15-ORDER-PROGRESS-MEDIA-LAYOUT-20261208-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -37,7 +37,11 @@
     "README_AR.txt",
     "database/README_AR.md",
     "database/schema.json",
-    "version.txt"
+    "version.txt",
+    "R27.14_FIREBASE_OUTBOX_FIX_AR.md",
+    "R27.14_FULL_STACK_TEST_RESULTS_AR.md",
+    "R27.15_FIXES_AR.md",
+    "R27.15_TEST_RESULTS_AR.md"
   ],
   "retainedTests": [
     "tests/database-backup-restore-regression.js",
@@ -60,9 +64,13 @@
     "tests/railway-volume-fallback-regression.js",
     "tests/sqlite-local-only-regression.js",
     "tests/streaming-restore-regression.js",
-    "tests/r2712-large-service-delete-regression.js"
+    "tests/r2712-large-service-delete-regression.js",
+    "tests/r2713-session-catalog-regression.js",
+    "full-stack-e2e.js",
+    "tests/r2715-order-progress-media-regression.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "fileCount": 57,
-  "changeSummary": "R27.12 fixes the 1,000-service deletion limit, adds safe Telegram-backed purge of imported SMM services only, preserves users/wallets/orders/providers/manual and free services and category definitions, verifies catalog order cleanup, paginates the admin list to 60 rows, caches the pre-encoded maintenance list, retries safe GET requests after transient 502/503/504 responses, and clarifies Firebase-vs-Volume dashboard diagnostics. Firebase/SQLite/Telegram architecture from R27.11 is retained."
+  "fileCount": 66,
+  "changeSummary": "R27.14 fixes Firebase multi-location PATCH outbox serialization: slash-delimited Firebase patch keys are stored as a JSON scalar in SQLite and decoded before REST replay. Adds regression coverage for slash-path writes/deletions and outage/restart replay, plus a strict full-stack HTTP E2E suite covering 3,681 services, category creation, admin/user sessions, provider balance/diagnostics/catalog preview, paid order and wallet debit, Telegram ZIP backup, full imported-service purge while preserving users/orders/category metadata, and restart from Firebase after deleting the local SQLite hot cache. R27.13 session/catalog protections and R27.12 safe deletion remain included. R27.15 fixes customer/admin order progress contradictions (pending remains 0%, unconfirmed provider data is not fabricated, and cancelled/failed/refunded states stay terminal), renders long Arabic service names without truncation while preserving a separate price column, and rejects production media uploads when no persistent Railway Volume is configured. Adds automated regression tests.",
+  "version": "4.0"
 }

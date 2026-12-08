@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.12-CATALOG-BULK-DELETE-PAGING-20261208-01';
+const BUILD_ID = 'SADA-4.0-R27.15-ORDER-PROGRESS-MEDIA-LAYOUT-20261208-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -380,7 +380,8 @@ function asiacellWalletCreditUnits(amountIQD,rate=ASIACELL_RECHARGE_RATE){
 }
 // v1.5.40: signed stateless sessions survive Railway restarts/instance changes.
 const sessions = new Map(); // legacy sessions kept only during rolling deployments
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_COOKIE_MAX_AGE_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
 let SESSION_SECRET_SOURCE='unknown';
 function stableSessionSecretFromEnvironment(){
   const stableCandidates=[
@@ -391,6 +392,22 @@ function stableSessionSecretFromEnvironment(){
   const row=stableCandidates.find(item=>String(item.value||'').trim().length>=32);
   if(row){SESSION_SECRET_SOURCE=row.source;return crypto.createHash('sha512').update('SadaIraq|session-signing|v3|'+String(row.value).trim()).digest('base64url');}
   return '';
+}
+// A Firebase service-account private key is a stable server-only secret already required
+// by the cloud data layer. Derive a separate purpose-scoped signing key from it so stateless
+// login cookies remain verifiable after Railway replaces the application container, even
+// when no persistent Railway Volume is attached. The private key is never written or logged.
+function stableSessionSecretFromFirebaseCredential(){
+  try{
+    const account=parseServiceAccount({
+      serviceAccountJson:process.env.FIREBASE_SERVICE_ACCOUNT_JSON||process.env.GOOGLE_SERVICE_ACCOUNT_JSON||'',
+      serviceAccountBase64:process.env.FIREBASE_SERVICE_ACCOUNT_BASE64||'',
+      serviceAccountFile:process.env.FIREBASE_SERVICE_ACCOUNT_FILE||process.env.GOOGLE_APPLICATION_CREDENTIALS||''
+    });
+    if(!account?.private_key||!account?.project_id||!account?.client_email)return '';
+    SESSION_SECRET_SOURCE='firebase-service-credential';
+    return crypto.createHmac('sha512',account.private_key).update('SadaIraq|session-signing|v4|'+account.project_id+'|'+account.client_email).digest('base64url');
+  }catch(_){return '';}
 }
 
 function loadSessionSecret(){
@@ -407,7 +424,12 @@ function loadSessionSecret(){
   // container-local random file that can disappear on the next Railway deployment.
   const stable=stableSessionSecretFromEnvironment();
   if(stable)return stable;
-  // Only use a release-local key when no deterministic source exists at all.
+  // Firebase credentials are available on every deployment and provide a deterministic
+  // fallback when the app has no explicit SESSION_SECRET or stable encryption/admin key.
+  // Prefer this over a randomly generated release-local file, which is lost on redeploy.
+  const firebaseStable=stableSessionSecretFromFirebaseCredential();
+  if(firebaseStable)return firebaseStable;
+  // Only use a release-local legacy key when no deterministic source exists at all.
   if(!DATA_IS_PERSISTENT){
     const legacyLocal=readStored();
     if(legacyLocal){SESSION_SECRET_SOURCE='release-local-file';return legacyLocal;}
@@ -2271,7 +2293,7 @@ function setSession(res, value){
   sessions.set(token,{...sessionValue,createdAt:Date.now()});
   const forwarded=String(res._forwardedProto||'').toLowerCase();
   const secure=(String(process.env.COOKIE_SECURE||'auto').toLowerCase()==='true' || (String(process.env.COOKIE_SECURE||'auto').toLowerCase()==='auto' && forwarded==='https'))?'Secure; ':'';
-  res.setHeader('Set-Cookie',`${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; ${secure}Max-Age=86400`);
+  res.setHeader('Set-Cookie',`${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; ${secure}Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}`);
   res.setHeader('X-Sada-Session',token);
   return token;
 }
@@ -4820,6 +4842,59 @@ function migrateLegacyCatalogJsonMirrorsToSQLite(){
   console.info('[SQLITE_CATALOG_SINGLE_SOURCE]',JSON.stringify({migrated,removedLegacyFiles:removed,removedLegacySnapshots:snapshotsRemoved}));
   return {skipped:false,migrated,removed,snapshotsRemoved};
 }
+function reconcileCatalogSettingsCompatibilityRootsOnStartup(){
+  if(!LOCAL_DB)return {skipped:true,reason:'database-not-ready'};
+  const legacy=catalogObject(LOCAL_DB.get('settings'));
+  const current=catalogObject(LOCAL_DB.get('catalogSettings'));
+  const services=catalogObject(LOCAL_DB.get('services'));
+  const meta=catalogObject(LOCAL_DB.get('categoryMeta'));
+  const next={...current};
+  let changed=false;
+  if(legacy.catalogOrder!==undefined||current.catalogOrder!==undefined){
+    const merged=catalogMergeOrder(legacy.catalogOrder||{},current.catalogOrder||{},meta,services);
+    const validIds=new Set(Object.keys(services));
+    const pruneList=value=>Array.isArray(value)?[...new Set(value.map(String))].filter(id=>validIds.has(id)):[];
+    const serviceOrders=catalogObject(merged.services);
+    for(const [bucket,ids] of Object.entries(serviceOrders))serviceOrders[bucket]=pruneList(ids);
+    merged.services=serviceOrders;
+    const platformOrders=catalogObject(merged.platforms);
+    for(const [scope,raw] of Object.entries(platformOrders)){
+      const scoped={...catalogObject(raw)};
+      const scopedServices=catalogObject(scoped.services);
+      for(const [bucket,ids] of Object.entries(scopedServices))scopedServices[bucket]=pruneList(ids);
+      if(scoped.services)scoped.services=scopedServices;
+      platformOrders[scope]=scoped;
+    }
+    if(merged.platforms)merged.platforms=platformOrders;
+    next.catalogOrder=merged;
+    if(!catalogValuesEqual(legacy.catalogOrder,merged)){LOCAL_DB.set('settings/catalogOrder',merged);changed=true;}
+    if(!catalogValuesEqual(current.catalogOrder,merged))changed=true;
+  }
+  if(legacy.catalogDeletedSections!==undefined||current.catalogDeletedSections!==undefined){
+    const merged=mergeDeletionLedgers(legacy.catalogDeletedSections||{},current.catalogDeletedSections||{});
+    next.catalogDeletedSections=merged;
+    if(!catalogValuesEqual(legacy.catalogDeletedSections,merged)){LOCAL_DB.set('settings/catalogDeletedSections',merged);changed=true;}
+    if(!catalogValuesEqual(current.catalogDeletedSections,merged))changed=true;
+  }
+  if(legacy.catalogDeletedFreeServices!==undefined||current.catalogDeletedFreeServices!==undefined){
+    const merged=mergeFreeServiceDeletionLedgers(legacy.catalogDeletedFreeServices||{},current.catalogDeletedFreeServices||{});
+    next.catalogDeletedFreeServices=merged;
+    if(!catalogValuesEqual(legacy.catalogDeletedFreeServices,merged)){LOCAL_DB.set('settings/catalogDeletedFreeServices',merged);changed=true;}
+    if(!catalogValuesEqual(current.catalogDeletedFreeServices,merged))changed=true;
+  }
+  const versions=[legacy.svcsVersion,current.firebaseSvcsVersion].filter(v=>v!==undefined&&v!==null&&String(v)!=='');
+  if(versions.length){
+    const version=versions.map(v=>String(v)).sort((a,b)=>{const na=Number(a),nb=Number(b);return Number.isFinite(na)&&Number.isFinite(nb)?na-nb:a.localeCompare(b);}).at(-1);
+    next.firebaseSvcsVersion=version;
+    if(String(legacy.svcsVersion??'')!==version){LOCAL_DB.set('settings/svcsVersion',version);changed=true;}
+    if(String(current.firebaseSvcsVersion??'')!==version)changed=true;
+  }
+  if(changed)LOCAL_DB.set('catalogSettings',next);
+  const result={changed,serviceCount:Object.keys(services).length,categoryCount:Array.isArray(next.catalogOrder?.categories)?next.catalogOrder.categories.length:0,orderRootsAligned:true};
+  if(changed)console.info('[CATALOG_SETTINGS_COMPATIBILITY_RECONCILED]',JSON.stringify(result));
+  return result;
+}
+
 function migrateLegacyApplicationJsonStoresToSQLite(){
   if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {skipped:true,migrated:[],removed:0};
   const prior=LOCAL_DB.get(LOCAL_JSON_MIGRATION_MARKER);
@@ -4912,6 +4987,40 @@ function firebaseWithTimeout(operation,timeoutMs,label){
   let timer;
   return Promise.race([Promise.resolve(operation),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('انتهت مهلة عملية SQLite: '+label)),Math.max(1000,Number(timeoutMs)||8000));})]).finally(()=>clearTimeout(timer));
 }
+// The catalog configuration has a canonical local root (`catalogSettings`) while older
+// application APIs still address its compatibility mirror under `settings/*`. Keep both
+// views synchronized after every legacy-path mutation; otherwise a stale catalogOrder in
+// catalogSettings can shadow the newer settings/catalogOrder written by a bulk service update.
+const CATALOG_SETTINGS_COMPAT_ALIASES=Object.freeze([
+  ['settings/catalogOrder','catalogSettings/catalogOrder'],
+  ['settings/catalogDeletedSections','catalogSettings/catalogDeletedSections'],
+  ['settings/catalogDeletedFreeServices','catalogSettings/catalogDeletedFreeServices'],
+  ['settings/svcsVersion','catalogSettings/firebaseSvcsVersion']
+]);
+function catalogSettingsAliasForPath(rawPath){
+  const value=String(rawPath||'').replace(/^\/+|\/+$/g,'');
+  for(const [source,target] of CATALOG_SETTINGS_COMPAT_ALIASES){if(value===source||value.startsWith(source+'/'))return target+value.slice(source.length);}
+  return '';
+}
+function syncCatalogSettingsAliasesAfterMutation(localPath,payload){
+  const paths=new Set();
+  const addPath=value=>{const pathValue=String(value||'').replace(/^\/+|\/+$/g,'');if(pathValue)paths.add(pathValue);};
+  if(localPath){
+    addPath(localPath);
+    if(localPath==='settings'&&payload&&typeof payload==='object'&&!Array.isArray(payload))for(const key of Object.keys(payload))addPath('settings/'+key);
+  }else if(payload&&typeof payload==='object'&&!Array.isArray(payload)){
+    for(const key of Object.keys(payload)){
+      addPath(localDatabasePathForLegacyPath(key));
+      if(key==='settings'&&payload.settings&&typeof payload.settings==='object'&&!Array.isArray(payload.settings))for(const nested of Object.keys(payload.settings))addPath('settings/'+nested);
+    }
+  }
+  for(const pathValue of paths){
+    const alias=catalogSettingsAliasForPath(pathValue);if(!alias)continue;
+    const current=LOCAL_DB.get(pathValue);
+    if(current===null||current===undefined)LOCAL_DB.remove(alias);else LOCAL_DB.set(alias,current);
+  }
+}
+
 // Legacy database-compatible methods are retained as local SQLite adapters only.
 async function firebaseGetJson(pathname,timeoutMs=8000){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
@@ -4947,14 +5056,22 @@ async function firebaseWriteJson(pathname,value,timeoutMs=8000){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
   const localPath=localDatabasePathForLegacyPath(pathname);
   const out=value===null?LOCAL_DB.remove(localPath):LOCAL_DB.set(localPath,value);
-  invalidateCatalogAfterDatabaseMutation(localPath);
+  syncCatalogSettingsAliasesAfterMutation(localPath,value);
+  if(localPath)invalidateCatalogAfterDatabaseMutation(localPath);
+  else{rebuildLocalPlatformIndexes();invalidateCatalogSnapshotCache();}
   return out;
 }
 async function firebasePatchJson(pathname,value,timeoutMs=12000){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
   const localPath=localDatabasePathForLegacyPath(pathname);
   const out=LOCAL_DB.patch(localPath,value);
-  invalidateCatalogAfterDatabaseMutation(localPath);
+  syncCatalogSettingsAliasesAfterMutation(localPath,value);
+  // A root-level multi-location PATCH uses an empty localPath. Detect catalog children
+  // explicitly; without this, the SQLite root revisions change but section/snapshot HTTP
+  // caches remain live, so users can keep seeing an old or empty catalog after a write.
+  const touchesCatalog=!!localPath?catalogDatabasePathTouched(localPath):Object.keys(value||{}).some(key=>catalogDatabasePathTouched(localDatabasePathForLegacyPath(key)));
+  if(localPath)invalidateCatalogAfterDatabaseMutation(localPath);
+  else if(touchesCatalog){rebuildLocalPlatformIndexes();invalidateCatalogSnapshotCache();}
   return out;
 }
 // Apply a Realtime Database PATCH without downloading the entire database in the write response.
@@ -4964,6 +5081,7 @@ async function firebasePatchJsonSilent(pathname,value,timeoutMs=45000){
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('بيانات التحديث يجب أن تكون كائناً.');
   const localPath=localDatabasePathForLegacyPath(pathname);
   LOCAL_DB.patch(localPath,value);
+  syncCatalogSettingsAliasesAfterMutation(localPath,value);
   const touched=catalogDatabasePathTouched(localPath)||(localPath===''&&Object.keys(value||{}).some(key=>catalogDatabasePathTouched(localDatabasePathForLegacyPath(key))));
   if(touched){if(localPath)invalidateCatalogAfterDatabaseMutation(localPath);else{rebuildLocalPlatformIndexes();invalidateCatalogSnapshotCache();}}
   return {ok:true,status:200};
@@ -4972,7 +5090,9 @@ async function firebaseDeleteJson(pathname,timeoutMs=8000){
   if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
   const localPath=localDatabasePathForLegacyPath(pathname);
   const out=LOCAL_DB.remove(localPath);
-  invalidateCatalogAfterDatabaseMutation(localPath);
+  syncCatalogSettingsAliasesAfterMutation(localPath,null);
+  if(localPath)invalidateCatalogAfterDatabaseMutation(localPath);
+  else{rebuildLocalPlatformIndexes();invalidateCatalogSnapshotCache();}
   return out;
 }
 
@@ -5946,7 +6066,7 @@ async function guardServicePrice(svc){
     return {...svc,...patch,rateUsd:patch.sellingUsd,rate:patch.sellingUsd};
   }catch(e){
     PRICE_GUARD_STATUS.lastError=String(e.message||e).slice(0,200);
-    console.warn('Sada price guard check deferred without changing catalog state:',PRICE_GUARD_STATUS.lastError);
+    console.warn('Sada price guard check deferred without changing catalog state:',PRICE_GUARD_STATUS.lastError, process.env.NODE_ENV==='test'?String(e?.stack||''):'' );
     return transientProviderCheckFailure(svc,'live_price_check_failed');
   }
 }
@@ -9504,6 +9624,7 @@ async function routeAPI(req,res,urlObj){
     let imageUrl=String(old.imageUrl||'');
     if(b.removeImage===true){try{const fname=imageUrl.match(/^\/media\/maintenance\/([a-z0-9-]+\.(?:jpg|jpeg|png|webp))$/i)?.[1];if(fname)fs.unlinkSync(path.join(DATA,'maintenance-media',fname));}catch(_){}imageUrl='';}
     const dataUrl=String(b.imageData||'');
+    if(dataUrl&&process.env.NODE_ENV==='production'&&!DATA_IS_PERSISTENT)return json(res,503,{ok:false,code:'MEDIA_STORAGE_NOT_PERSISTENT',error:'لم يتم رفع الصورة: مساحة حفظ الملفات غير دائمة. اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data ثم أعد المحاولة. تم الاحتفاظ بإعدادات الصيانة النصية دون استبدال الصورة.'});
     if(dataUrl){const match=dataUrl.match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/i);if(!match)return json(res,422,{ok:false,error:'صيغة صورة الصيانة غير مدعومة.'});const bytes=Buffer.from(match[2],'base64');if(!bytes.length||bytes.length>1400*1024)return json(res,413,{ok:false,error:'صورة الصيانة يجب أن تكون أقل من 1.4 ميغابايت بعد الضغط.'});const ext=match[1].toLowerCase().replace('jpeg','jpg'),dir=path.join(DATA,'maintenance-media');fs.mkdirSync(dir,{recursive:true});const file='maintenance-'+crypto.randomUUID().replace(/-/g,'')+'.'+ext;fs.writeFileSync(path.join(dir,file),bytes,{flag:'wx'});imageUrl='/media/maintenance/'+file;}
     store.maintenance={enabled:b.enabled===true,title,message,reason,imageUrl,updatedAt:nowISO(),updatedBy:String(currentSession?.username||ADMIN_USER)};writeJSON('settings.json',store);
     return json(res,200,{ok:true,maintenance:store.maintenance,storageMode:DATA_STORAGE_MODE,warning:!DATA_IS_PERSISTENT?'تم الحفظ بالمجلد الحالي؛ اربط Railway Volume دائم حتى لا تضيع الإعدادات والصورة بعد إعادة النشر.':''});
@@ -9518,6 +9639,7 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/admin/custom-shop/image'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    if(process.env.NODE_ENV==='production'&&!DATA_IS_PERSISTENT)return json(res,503,{ok:false,code:'MEDIA_STORAGE_NOT_PERSISTENT',error:'لم يتم رفع الصورة: مساحة حفظ الملفات غير دائمة. اربط Railway Volume على /data واضبط SADA_DATA_DIR=/data ثم أعد المحاولة.'});
     try{const b=await bodyJSON(req,512*1024),data=String(b.imageData||'').trim(),m=data.match(/^data:image\/(png|jpe?g|webp);base64,([A-Za-z0-9+/=]+)$/i);if(!m)return json(res,422,{ok:false,error:'صيغة الصورة غير مدعومة. استخدم PNG أو JPG أو WebP.'});const bytes=Buffer.from(m[2],'base64');if(!bytes.length||bytes.length>320*1024)return json(res,413,{ok:false,error:'حجم الصورة بعد الضغط يجب ألا يتجاوز 320 كيلوبايت.'});const type=m[1].toLowerCase().replace('jpeg','jpg'),sig=type==='png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):type==='jpg'?bytes[0]===255&&bytes[1]===216:type==='webp'?bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP':false;if(!sig)return json(res,422,{ok:false,error:'محتوى الصورة لا يطابق نوع الملف.'});const ext=type==='jpg'?'jpg':type,dir=path.join(DATA,'custom-shop-media');fs.mkdirSync(dir,{recursive:true});const file='custom-'+crypto.randomUUID().replace(/-/g,'')+'.'+ext;fs.writeFileSync(path.join(dir,file),bytes,{flag:'wx'});return json(res,200,{ok:true,imageUrl:'/media/custom-shop/'+file,size:bytes.length,storageMode:DATA_STORAGE_MODE,warning:!DATA_IS_PERSISTENT?'لضمان بقاء الصور بعد إعادة النشر، اربط Railway Volume واضبط SADA_DATA_DIR.':''});}catch(e){return json(res,500,{ok:false,error:'تعذر حفظ صورة القسم/الخدمة: '+String(e.message||e).slice(0,140)});}
   }
   if(p==='/api/admin/custom-shop'&&req.method==='POST'){
@@ -10461,7 +10583,7 @@ async function routeAPI(req,res,urlObj){
       // repeating large object projections during mobile admin refreshes.
       if(sendCachedJson(res,200,'admin-delete-services-list'))return;
       let services;
-      try{await ensureLocalServiceCatalogSeeded();services=catalogObject(await firebaseGetJson('services',12000));}catch(e){return json(res,503,{ok:false,error:'تعذر قراءة الخدمات من قاعدة البيانات المحلية/السحابية؛ لم يتم عرض قائمة قديمة. '+String(e.message||e).slice(0,150)});}
+      try{await ensureLocalServiceCatalogSeeded();const read=catalogReadPath('services');if(!read.ok)throw new Error(read.error||'تعذر تحديد جذر الخدمات');services=catalogObject(read.value);}catch(e){console.error('[ADMIN_CATALOG_DELETE_LIST_READ_FAILED]',String(e?.stack||e?.message||e).slice(0,900));return json(res,503,{ok:false,code:'catalog_read_failed',retryable:true,error:'تعذر قراءة كتالوج الخدمات من الذاكرة المحلية السريعة. لم نعتبر القاعدة فارغة ولم نعرض قائمة قديمة. '+String(e.message||e).slice(0,150)});}
       const provs=providerNameMap();
       const providerIds=new Set(Object.keys(provs));
       for(const row of Object.values(services))if(providerOf(row))providerIds.add(providerOf(row));
@@ -10492,7 +10614,7 @@ async function routeAPI(req,res,urlObj){
       if(!keys.length||keys.length>1000)return json(res,422,{ok:false,error:'حدد من خدمة واحدة إلى 1000 خدمة لتصحيح منصتها.'});
       if(b.confirmation!=='RECLASSIFY_PLATFORM')return json(res,422,{ok:false,error:'يلزم تأكيد تصحيح المنصة.'});
       let services;
-      try{await ensureLocalServiceCatalogSeeded();services=catalogObject(await firebaseGetJson('services',12000));}catch(e){return json(res,503,{ok:false,error:'تعذر قراءة SQLite؛ لم يتم تعديل أي خدمة. '+String(e.message||e).slice(0,150)});}
+      try{await ensureLocalServiceCatalogSeeded();const read=catalogReadPath('services');if(!read.ok)throw new Error(read.error||'catalog-read-failed');services=catalogObject(read.value);}catch(e){console.error('[ADMIN_CATALOG_RECLASSIFY_READ_FAILED]',String(e?.stack||e?.message||e).slice(0,900));return json(res,503,{ok:false,code:'catalog_read_failed',retryable:true,error:'تعذر قراءة كتالوج الخدمات المحلي؛ لم يتم تعديل أي خدمة. '+String(e.message||e).slice(0,150)});}
       const patch={};let changed=0;
       for(const key of keys){
         const old=services[key];if(!old||typeof old!=='object')return json(res,409,{ok:false,error:'تغيّرت قائمة الخدمات أو لم تعد الخدمة موجودة؛ حدّث القائمة وأعد الاختيار.'});
@@ -10524,10 +10646,13 @@ async function routeAPI(req,res,urlObj){
     let servicesBefore,metaBefore,remoteOrder;
     try{
       await ensureLocalServiceCatalogSeeded();
-      await ensureAdminFreeServicesSQLite({refresh:true});
-      const loaded=await Promise.all([firebaseGetJson('services',12000),firebaseGetJson('categoryMeta',12000),firebaseGetJson('settings/catalogOrder',9000)]);
-      servicesBefore=catalogObject(loaded[0]);metaBefore=catalogObject(loaded[1]);remoteOrder=loaded[2];
-    }catch(e){return json(res,503,{ok:false,error:'تعذر قراءة كتالوج SQLite؛ لم يتم حذف أي خدمة. '+String(e.message||e).slice(0,150)});}
+      // Do not force-rebuild optional free-service state on every delete operation.
+      // Reuse the revision-scoped roots that the catalog UI and customer snapshots share.
+      await ensureAdminFreeServicesSQLite();
+      const servicesRead=catalogReadPath('services'),metaRead=catalogReadPath('categoryMeta'),orderRead=catalogReadPath('settings/catalogOrder');
+      if(!servicesRead.ok||!metaRead.ok||!orderRead.ok)throw new Error('تعذر قراءة أحد جذور الكتالوج المخبأة.');
+      servicesBefore=catalogObject(servicesRead.value);metaBefore=catalogObject(metaRead.value);remoteOrder=orderRead.value;
+    }catch(e){console.error('[ADMIN_CATALOG_DELETE_PRELOAD_FAILED]',String(e?.stack||e?.message||e).slice(0,900));return json(res,503,{ok:false,code:'catalog_read_failed',retryable:true,error:'تعذر قراءة كتالوج الخدمات من الذاكرة المحلية السريعة؛ لم يتم حذف أي خدمة أو تغيير البيانات. '+String(e.message||e).slice(0,150)});}
     const localServicesBefore=readJSON('services.json',{}),settingsBefore=readJSON('catalog_settings.json',{}),freeServicesBefore=readAdminFreeServices(),manualServicesBefore=readAdminManualServices();
     if(remoteOrder&&typeof remoteOrder==='object'&&!Array.isArray(remoteOrder))settingsBefore.catalogOrder=canonicalCatalogOrder(remoteOrder,metaBefore);
     const matchesFilter=(row)=>(!platform||platformOf(row)===platform)&&(providerId==='all'||(providerId==='__none__'?!providerOf(row):providerOf(row)===providerId))&&(!categoryFilter||categoryNamesOf(row).includes(categoryFilter));
@@ -10618,14 +10743,22 @@ async function routeAPI(req,res,urlObj){
       // Avoid thousands of individual read-backs. One atomic local patch and one root-level
       // read-back verify a large deletion, then json() waits for Firebase outbox confirmation.
       await persistSQLiteCatalogPatch(remotePatch,{verify:false,atomic:true,timeoutMs:90000});
-      const [servicesAfter,metaAfter,orderAfter]=await Promise.all([firebaseGetJson('services',30000),firebaseGetJson('categoryMeta',20000),firebaseGetJson('settings/catalogOrder',20000)]);
-      const savedServices=catalogObject(servicesAfter),savedMeta=catalogObject(metaAfter),savedOrder=catalogObject(orderAfter);
+      // The patch invalidates the root revision cache; read back once through the same
+      // immutable catalog access layer instead of rebuilding three full SQLite trees.
+      const servicesAfter=catalogReadPath('services'),metaAfter=catalogReadPath('categoryMeta'),orderAfter=catalogReadPath('settings/catalogOrder');
+      if(!servicesAfter.ok||!metaAfter.ok||!orderAfter.ok)throw new Error('تعذر إعادة قراءة جذور الكتالوج بعد الحذف.');
+      const savedServices=catalogObject(servicesAfter.value),savedMeta=catalogObject(metaAfter.value),savedOrder=catalogObject(orderAfter.value);
       if(purgeAllServicesOnly){
         if(Object.keys(savedServices).length)throw new Error('بقيت خدمات داخل جذر services بعد طلب الحذف الشامل.');
       }else if(keys.some(key=>Object.prototype.hasOwnProperty.call(savedServices,key)))throw new Error('بقيت خدمة واحدة أو أكثر في قاعدة البيانات بعد الحذف.');
       for(const [metaKey,meta] of Object.entries(savedMeta))if(Array.isArray(meta?.serviceKeys)&&meta.serviceKeys.some(key=>selected.has(String(key))))throw new Error('بقي ارتباط لخدمة محذوفة داخل القسم '+metaKey+'.');
-      const hasSelectedOrderReference=value=>Array.isArray(value)?value.some(item=>selected.has(String(item))||hasSelectedOrderReference(item)):value&&typeof value==='object'?Object.values(value).some(hasSelectedOrderReference):false;
-      if(hasSelectedOrderReference(savedOrder))throw new Error('بقيت مراجع للخدمات المحذوفة داخل ترتيب الكتالوج.');
+      const findSelectedOrderReference=(value,trail='catalogOrder')=>{
+        if(Array.isArray(value)){for(let i=0;i<value.length;i++){const item=value[i];if(item!==null&&typeof item!=='object'&&selected.has(String(item)))return trail+'['+i+']='+String(item);const nested=findSelectedOrderReference(item,trail+'['+i+']');if(nested)return nested;}return '';}
+        if(value&&typeof value==='object'){for(const [key,item] of Object.entries(value)){if(selected.has(String(key)))return trail+'.'+key+' (service-keyed entry)';const nested=findSelectedOrderReference(item,trail+'.'+key);if(nested)return nested;}}
+        return '';
+      };
+      const staleOrderReference=findSelectedOrderReference(savedOrder);
+      if(staleOrderReference)throw new Error('بقي مرجع للخدمة '+staleOrderReference+' داخل ترتيب الكتالوج.');
       const localServicesNext=purgeAllServicesOnly?{}:{...localServicesBefore};if(!purgeAllServicesOnly)for(const key of keys)delete localServicesNext[key];
       writeJSON('services.json',localServicesNext);writeJSON('category_meta.json',metaNext);
       settingsNext.firebaseSvcsVersion=String(Date.now());writeJSON('catalog_settings.json',settingsNext);markCatalogSeeded();
@@ -14160,6 +14293,8 @@ ensureData();
 // then import catalog roots into SQLite once and remove the old per-catalog files.
 try{LEGACY_CATALOG_MIGRATION_RESULT=migrateLegacyCatalogJsonMirrorsToSQLite();}
 catch(error){console.error('[SQLITE_CATALOG_MIGRATION_FAILED]',String(error.message||error).slice(0,220));throw error;}
+try{CATALOG_SETTINGS_RECONCILIATION_RESULT=reconcileCatalogSettingsCompatibilityRootsOnStartup();}
+catch(error){console.error('[CATALOG_SETTINGS_COMPATIBILITY_RECONCILE_FAILED]',String(error.message||error).slice(0,220));throw error;}
 try{LEGACY_APPLICATION_MIGRATION_RESULT=migrateLegacyApplicationJsonStoresToSQLite();}
 catch(error){console.error('[SQLITE_APPLICATION_MIGRATION_FAILED]',String(error.message||error).slice(0,220));throw error;}
 try{LEGACY_NAMED_ROOT_MIGRATION_RESULT=migrateLegacyNamedRootsIntoDatabaseFolders();}
@@ -14466,6 +14601,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
 
 const server=http.createServer(async (req,res)=>{
   res._requestMethod=String(req.method||'GET').toUpperCase();
+  const requestStartedAt=process.hrtime.bigint();
   try{
     res._forwardedProto=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim();
     res.setHeader('X-Sada-Release-Version',APP_VERSION);
@@ -14479,6 +14615,15 @@ const server=http.createServer(async (req,res)=>{
     res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
     if(res._forwardedProto==='https') res.setHeader('Strict-Transport-Security','max-age=15552000; includeSubDomains');
     const u=new URL(req.url,`http://${req.headers.host||'localhost'}`);
+    if(/^\/api\/(?:catalog(?:\/|$)|admin\/catalog(?:\/|$))/.test(u.pathname)){
+      res.once('finish',()=>{
+        const durationMs=Number(process.hrtime.bigint()-requestStartedAt)/1e6;
+        if(res.statusCode>=500||durationMs>=1200){
+          const mem=process.memoryUsage();
+          console.warn('[CATALOG_HTTP_DIAGNOSTIC]',JSON.stringify({method:req.method,path:u.pathname,status:res.statusCode,durationMs:Number(durationMs.toFixed(1)),rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1)),buildId:BUILD_ID}));
+        }
+      });
+    }
     if(u.pathname==='/healthz'&&req.method==='GET'){
       const mem=process.memoryUsage();
       return json(res,200,{ok:true,status:'ready',version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:ORDER_CACHE.status().ready,persistentStorageConfigured:isStructuredDataPersistent(),storageMode:FIREBASE_MIRROR?(DATA_IS_PERSISTENT?'firebase-cloud+sqlite-hot-cache+volume':'firebase-cloud+release-local-sqlite-cache'):DATA_STORAGE_MODE,storageWarning:FIREBASE_MIRROR?'البيانات المنظمة محفوظة في Firebase وتُحمّل إلى SQLite محلياً عند التشغيل. ملفات الصور والوسائط المرفوعة تبقى ملفات منفصلة؛ احتفظ بنسخة تيليجرام أو اربط مساحة ملفات دائمة.':(DATA_IS_PERSISTENT?'':'Firebase غير مربوط؛ لا تعتمد على SQLite المؤقتة كمخزن دائم.'),databaseMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',firebaseMirror:FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS,localDatabase:LOCAL_DB?.status?.()||null,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},checkedAt:nowISO()});
@@ -14491,6 +14636,9 @@ const server=http.createServer(async (req,res)=>{
   }catch(e){
     const st=Number(e?.statusCode)||500;
     const requestPath=String(req.url||'').split('?')[0];
+    if(st>=500&&/^\/api\/(?:catalog(?:\/|$)|admin\/catalog(?:\/|$))/.test(requestPath)){
+      console.error('[CATALOG_HTTP_EXCEPTION]',JSON.stringify({method:req.method,path:requestPath,status:st,error:String(e?.stack||e?.message||e).slice(0,1400),buildId:BUILD_ID}));
+    }
     if(st>=500 && /^\/api\/(?:order\/create|v1\/order)$/.test(requestPath)){
       const requestId=crypto.randomBytes(6).toString('hex');
       console.error('[Sada order exception '+requestId+'] '+requestPath+' '+String(e?.stack||e?.message||e).slice(0,1800));

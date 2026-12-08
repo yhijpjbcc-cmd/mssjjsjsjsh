@@ -221,7 +221,33 @@ function createFirebaseRtdbMirror(options = {}) {
     const queuedAt = Math.max(Date.now(), lastQueuedAt + 1);
     lastQueuedAt = queuedAt;
     const id = queuedAt.toString(36) + '-' + crypto.randomBytes(9).toString('hex');
-    return { id, operation, path: p, value: value === undefined ? null : clone(value), queuedAt, attempts: 0 };
+    const payload = value === undefined ? null : clone(value);
+    const row = { id, operation, path: p, queuedAt, attempts: 0 };
+
+    // Firebase REST multi-location PATCH payloads may use slash-delimited keys such
+    // as {"categoryMeta/instagram": {...}}. A slash is a path separator in our
+    // SQLite JSON-tree adapter, not a legal object key, so storing that PATCH object
+    // directly inside the outbox row makes SQLite flatten it as an invalid path.
+    // Keep only this special payload as a JSON scalar. Normal set/patch rows retain
+    // the readable structured `value` field for backwards compatibility.
+    const hasMultiLocationKeys = operation === 'patch' && isPlainObject(payload)
+      && Object.keys(payload).some(key => key.includes('/'));
+    if (hasMultiLocationKeys) {
+      row.valueJson = JSON.stringify(payload);
+      row.payloadEncoding = 'json-scalar-v1';
+    } else {
+      row.value = payload;
+    }
+    return row;
+  }
+
+  function readOutboxValue(row) {
+    if (row && typeof row.valueJson === 'string') {
+      try { return JSON.parse(row.valueJson); }
+      catch (_) { throw new Error('Firebase outbox row contains invalid encoded JSON payload.'); }
+    }
+    // Backwards compatibility for outbox rows created by earlier releases.
+    return row?.value;
   }
 
   function enqueue(operation, pathname, value) {
@@ -295,9 +321,10 @@ function createFirebaseRtdbMirror(options = {}) {
         for (const [id, row] of rows) {
           try {
             const pathName = String(row.path || '');
-            if (row.operation === 'set') await request(pathName, 'PUT', row.value, options.timeoutMs || requestTimeoutMs);
+            const payload = readOutboxValue(row);
+            if (row.operation === 'set') await request(pathName, 'PUT', payload, options.timeoutMs || requestTimeoutMs);
             else if (row.operation === 'patch') {
-              const patchValue = { ...(row.value && typeof row.value === 'object' ? row.value : {}) };
+              const patchValue = { ...(payload && typeof payload === 'object' ? payload : {}) };
               for (const key of Array.isArray(row.deletions) ? row.deletions : []) patchValue[String(key)] = null;
               await request(pathName, 'PATCH', patchValue, options.timeoutMs || requestTimeoutMs);
             }

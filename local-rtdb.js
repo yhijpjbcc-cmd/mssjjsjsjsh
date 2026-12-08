@@ -161,7 +161,7 @@ function createLocalRtdb(options = {}) {
     if (value && typeof value === 'object') {
       insert.run(basePath, 'object', null);
       for (const [key, child] of Object.entries(value)) {
-        if (FORBIDDEN.has(key) || /[.#$\[\]/\u0000-\u001f\u007f]/.test(key)) throw new Error('وجدت قاعدة البيانات مفتاحاً غير صالح.');
+        if (FORBIDDEN.has(key) || /[.#$\[\]/\u0000-\u001f\u007f]/.test(key)) throw new Error('وجدت قاعدة البيانات مفتاحاً غير صالح: '+JSON.stringify(key)+' at '+basePath);
         if (child !== undefined && child !== null) flatten(child, basePath ? basePath + '/' + key : key, insert);
       }
       return;
