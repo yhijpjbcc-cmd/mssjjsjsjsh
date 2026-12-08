@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.17-SNOW-RESTORE-CATALOG-RECOVERY-CACHE-20261208-01';
+const BUILD_ID = 'SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2923,7 +2923,7 @@ function normalizeProviderActiveIds(raw, providers){
   const out=[];
   for(const value of values){
     const id=providerIdInStore({providers:source},value);
-    if(id&&source[id]?.url&&source[id]?.key&&!out.includes(id))out.push(id);
+    if(id&&source[id]?.url&&providerCredentialValue(source[id])&&!out.includes(id))out.push(id);
   }
   return out;
 }
@@ -4640,6 +4640,7 @@ const LOCAL_JSON_ROOT_MAP=Object.freeze({
   'stats_state.json':{path:'statsState',shape:'object',fallback:{resetAt:null}},
   'catalog_recovery.json':{path:'catalogRecovery',shape:'array',fallback:[]},
   'price_changes.json':{path:'pricing/changes',shape:'array',fallback:[]},
+  'price_review_queue.json':{path:'pricing/reviewQueue',shape:'array',fallback:[]},
   'order_audit_state.json':{path:'orderAuditState',shape:'object',fallback:{alerts:{}}},
   'google_accounts.json':{path:'googleAccounts',shape:'object',fallback:{}},
   'free_service_usage.json':{path:'freeServiceUsage',shape:'object',fallback:{}},
@@ -6035,6 +6036,20 @@ function priceGuardNeeds(row,live,pct){
   const baseCurrencyMismatch=!Number.isFinite(Number(row?.basePrice))||Math.abs(Number(row.basePrice)-expectedBaseIqd)>Math.max(1e-5,Math.abs(expectedBaseIqd)*1e-6);
   return costMoved||priceMismatch||aliasMismatch||siteCurrencyMismatch||baseCurrencyMismatch;
 }
+const PRICE_CHANGE_REVIEW_PCT=Math.max(25,Math.min(500,Number(process.env.SADA_PRICE_CHANGE_REVIEW_PCT)||75));
+function readPriceReviewQueue(){const rows=readJSON('price_review_queue.json',[]);return Array.isArray(rows)?rows.filter(x=>x&&typeof x==='object'):[];}
+function writePriceReviewQueue(rows){writeJSON('price_review_queue.json',(Array.isArray(rows)?rows:[]).slice(-500));}
+function priceChangeExceedsReviewThreshold(oldCost,newCost){const a=Number(oldCost),b=Number(newCost);if(!Number.isFinite(a)||a<=0||!Number.isFinite(b)||b<=0)return false;return Math.abs((b-a)/a)*100>=PRICE_CHANGE_REVIEW_PCT;}
+function priceReviewForService(pid,sid,liveCost){const rows=readPriceReviewQueue();for(let i=rows.length-1;i>=0;i--){const row=rows[i];if(String(row.providerId||'')!==String(pid)||String(row.providerServiceId||'')!==String(sid)||!['pending','rejected'].includes(String(row.status||'')))continue;const expected=Number(row.newCostUsd),live=Number(liveCost);if(Number.isFinite(expected)&&Number.isFinite(live)&&Math.abs(expected-live)<=Math.max(1e-8,Math.abs(live)*1e-5))return row;}return null;}
+function recordPriceReview({providerId,providerServiceId,serviceKey,serviceName,oldCostUsd,newCostUsd,oldSellingUsd,markupPct,source}){
+ const queue=readPriceReviewQueue();const existing=priceReviewForService(providerId,providerServiceId,newCostUsd);
+ if(existing)return existing;
+ const oldCost=Number(oldCostUsd),newCost=Number(newCostUsd),pct=oldCost>0?Number((((newCost-oldCost)/oldCost)*100).toFixed(2)):null;
+ const proposedSell=Number((newCost*(1+Number(markupPct||FIXED_PROVIDER_MARKUP_PCT)/100)).toFixed(8));
+ const row={id:crypto.randomBytes(12).toString('hex'),providerId:String(providerId),providerServiceId:String(providerServiceId),serviceKey:String(serviceKey||''),serviceName:String(serviceName||'خدمة').slice(0,160),oldCostUsd:Number.isFinite(oldCost)?oldCost:null,newCostUsd:newCost,changePct:pct,oldSellingUsd:Number.isFinite(Number(oldSellingUsd))?Number(oldSellingUsd):null,proposedSellingUsd:proposedSell,markupPct:Number(markupPct||FIXED_PROVIDER_MARKUP_PCT),thresholdPct:PRICE_CHANGE_REVIEW_PCT,source:String(source||'automatic-sync'),status:'pending',createdAt:nowISO()};
+ queue.push(row);writePriceReviewQueue(queue);try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'automatic-review-quarantine',providerId:row.providerId,providerServiceId:row.providerServiceId,serviceKey:row.serviceKey,oldCostUsd:row.oldCostUsd,newCostUsd:row.newCostUsd,changePct:row.changePct,thresholdPct:PRICE_CHANGE_REVIEW_PCT,status:'pending'});}catch(_){}return row;
+}
+function priceReviewUnavailablePatch(review){return {providerAvailable:false,availabilityStatus:'unavailable',providerAvailabilityReason:review?.status==='rejected'?'price_change_rejected':'price_change_requires_review',providerCheckedAt:nowISO()};}
 async function priceGuardPersist(pid,sid,fbKey,patch){
   return withCatalogMutationLock(async()=>{
     const root=readJSON('services.json',{});if(!root||typeof root!=='object'||Array.isArray(root))throw new Error('تعذر قراءة كتالوج الخدمات المحلي.');
@@ -6148,6 +6163,10 @@ async function guardServicePrice(svc){
     const live=rates.get(sid);
     if(live===null||live===undefined||!Number.isFinite(Number(live)))return transientProviderCheckFailure(svc,'live_provider_price_unverified');
     if(Number(live)===0){const storedCost=catalogRate(svc);if(storedCost!==null&&storedCost>0)return transientProviderCheckFailure(svc,'suspicious_zero_provider_rate');}
+    const oldCost=catalogRate(svc);
+    let review=priceReviewForService(pid,sid,Number(live));
+    if(!review&&priceChangeExceedsReviewThreshold(oldCost,Number(live)))review=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:svc.fbKey,serviceName:svc.name,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellingUsd:svc.sellingUsd,markupPct:rowMarkupPct,source:'order-time-live-guard'});
+    if(review){const unavailable=priceReviewUnavailablePatch(review);try{await priceGuardPersist(pid,sid,svc.fbKey,unavailable)}catch(persistError){PRICE_GUARD_STATUS.lastError=String(persistError.message||persistError).slice(0,180)}return transientProviderCheckFailure({...svc,...unavailable},unavailable.providerAvailabilityReason);}
     const mayRestoreAvailability=canRestoreProviderAvailability(svc);
     const availability=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerCheckedAt:nowISO(),providerAvailabilityReason:''}:{};
     if(!priceGuardNeeds(svc,Number(live),rowMarkupPct)){
@@ -6201,10 +6220,13 @@ async function runPriceWatch(){
             if(live===null||live===undefined||!Number.isFinite(Number(live))||(Number(live)===0&&oldCost!==null&&oldCost>0)){
               localUnverified++;continue;
             }
+            const rowMarkupPct=Number(cfg.pct);
+            let activeReview=priceReviewForService(pid,sid,Number(live));
+            if(!activeReview&&priceChangeExceedsReviewThreshold(oldCost,Number(live)))activeReview=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:key,serviceName:row.name,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellingUsd:row.sellingUsd,markupPct:rowMarkupPct,source:'scheduled-price-watcher'});
+            if(activeReview){const unavailable=priceReviewUnavailablePatch(activeReview);if(row.providerAvailable!==false||row.providerAvailabilityReason!==unavailable.providerAvailabilityReason){Object.assign(row,unavailable);availability++;changedKeys.add(key);}localUnverified++;continue;}
             const mayRestoreAvailability=canRestoreProviderAvailability(row);
             const availablePatch=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',providerCheckedAt:nowISO()}:{ };
             const availabilityWasChanged=Object.keys(availablePatch).length>0&&(row.providerAvailable!==true||String(row.availabilityStatus||'')!=='available'||String(row.providerAvailabilityReason||'')!=='');
-            const rowMarkupPct=Number(cfg.pct);
             if(priceGuardNeeds(row,Number(live),rowMarkupPct)){
               const patch={...pricedPatch(row,Number(live),rowMarkupPct),...availablePatch};
               if(samples.length<10)samples.push({providerServiceId:sid,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellUsd:Number(row.sellingUsd),newSellUsd:patch.sellingUsd,markupPct:rowMarkupPct});
@@ -6389,7 +6411,7 @@ async function runProviderPriceSync(options={}){
   if(GLOBAL_PRICE_SYNC_RUNNING)return {ok:false,busy:true,updated:0,errors:['مزامنة أخرى قيد التنفيذ']};
   GLOBAL_PRICE_SYNC_RUNNING=true;
   let cfg=await getGlobalPricing();cfg.lastAttemptAt=nowISO();const settings=readJSON('settings.json',{});settings.pricing=cfg;writeJSON('settings.json',settings);
-  const result={ok:true,updated:0,skipped:0,providers:0,visibilityUpdated:0,providerErrors:[],localUpdated:0,imported:0,newServicesRequireApproval:0,newServices:[],missingServices:[],priceChanges:[],unavailable:0,removedConfirmed:0,unverified:0,recovered:0,priceVerified:0,pricesChanged:0,descriptionsUpdated:0,categoriesUpdated:0,namesUpdated:0,metadataUpdated:0,availabilityChanged:0,sqlitePersisted:false,sqliteServicesUpdated:0,firebasePersisted:false,firebaseServicesUpdated:0};
+  const result={ok:true,updated:0,skipped:0,providers:0,visibilityUpdated:0,providerErrors:[],localUpdated:0,imported:0,newServicesRequireApproval:0,priceReviewsRequired:0,newServices:[],missingServices:[],priceChanges:[],unavailable:0,removedConfirmed:0,unverified:0,recovered:0,priceVerified:0,pricesChanged:0,descriptionsUpdated:0,categoriesUpdated:0,namesUpdated:0,metadataUpdated:0,availabilityChanged:0,sqlitePersisted:false,sqliteServicesUpdated:0,firebasePersisted:false,firebaseServicesUpdated:0};
   try{
     // Migrate the legacy catalog once, then keep automatic pricing on host JSON.
     await ensureLocalServiceCatalogSeeded();
@@ -6539,6 +6561,15 @@ async function runProviderPriceSync(options={}){
             continue;
           }
           const rowMarkupPct=Number(pct);
+          let activeReview=priceReviewForService(pid,sid,Number(base));
+          if(!activeReview&&priceChangeExceedsReviewThreshold(oldBase,Number(base)))activeReview=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:key,serviceName:svc.name,oldCostUsd:oldBase,newCostUsd:Number(base),oldSellingUsd:svc.sellingUsd,markupPct:rowMarkupPct,source:'scheduled-provider-catalog-sync'});
+          if(activeReview){
+            const unavailable=priceReviewUnavailablePatch(activeReview);
+            appendChangedServicePatch(allPatches,key,svc,unavailable);
+            result.unverified++;result.skipped++;result.priceReviewsRequired=(Number(result.priceReviewsRequired)||0)+1;
+            result.providerErrors.push(pid+' الخدمة '+sid+': تغير السعر بنسبة غير اعتيادية؛ أُخفيت مؤقتاً وتحتاج مراجعة الإدارة.');
+            pUpdated++;continue;
+          }
           const expectedSell=Number((Number(base)*(1+rowMarkupPct/100)).toFixed(8));
           const storedSell=Number(svc.sellingUsd);
           const priceNeeds=priceGuardNeeds(svc,Number(base),rowMarkupPct)||!Number.isFinite(storedSell)||Math.abs(storedSell-expectedSell)>Math.max(1e-9,Math.abs(expectedSell)*1e-6);
@@ -10597,7 +10628,7 @@ async function routeAPI(req,res,urlObj){
           const allServices=catalogObject(catalogReadPath('services').value);
           const databaseServicesCount=Object.keys(allServices).length;
           const publicVisibleCount=Object.values(allServices).filter(row=>row&&typeof row==='object'&&!hasExplicitSiteServiceDisable(row)&&row.unapprovedAutoImport!==true).length;
-          let services=Object.fromEntries(Object.entries(allServices).filter(([,row])=>row&&typeof row==='object'&&(includeUnapproved||row.unapprovedAutoImport!==true)&&(role==='admin'||!hasExplicitSiteServiceDisable(row))));
+          let services=Object.fromEntries(Object.entries(allServices).filter(([,row])=>row&&typeof row==='object'&&(includeUnapproved||row.unapprovedAutoImport!==true)&&(role==='admin'||(!hasExplicitSiteServiceDisable(row)&&!['price_change_requires_review','price_change_rejected'].includes(String(row.providerAvailabilityReason||''))))));
           if(includeUnapproved){
             const archived=readJSON('quarantined_provider_services.json',{});
             for(const [key,row] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(row&&typeof row==='object')services[key]=row;
@@ -10651,7 +10682,7 @@ async function routeAPI(req,res,urlObj){
     // resolved. The first resumed request builds and caches the large root response;
     // the remaining requests reuse its pre-serialized/compressed bytes.
     if(rootResponseKey&&sendCachedJson(res,200,rootResponseKey))return;
-    if(raw==='services'||raw.startsWith('services/')){const freeServicesVerified=ADMIN_FREE_SERVICES_READY;const freeServicesWarning='';if(!freeServicesVerified)ensureAdminFreeServicesSQLite().then(()=>invalidateCatalogSnapshotCache()).catch(freeError=>console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(freeError.message||freeError).slice(0,140)));ensureNumericSiteServiceIds();const got=catalogReadPath(raw);let value=got.value;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const includeUnapproved=isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';value=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v==='object'&&(includeUnapproved||v.unapprovedAutoImport!==true)&&(isAdmin(req)||!hasExplicitSiteServiceDisable(v))));if(includeUnapproved){const archived=readJSON('quarantined_provider_services.json',{});for(const [archiveKey,archiveRow] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(archiveRow&&typeof archiveRow==='object')value[archiveKey]=archiveRow;}if(freeServicesVerified)for(const [freeKey,freeRow] of Object.entries(readAdminFreeServices())){if(!freeRow||freeRow.adminFreeService!==true||freeRow.enabled===false||freeRow.deleted===true)continue;const safeRow=isAdmin(req)?{...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey}:{...adminFreeServicePublic({...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey})};value[freeKey]=safeRow;}for(const [manualKey,manualRow] of Object.entries(readAdminManualServices())){if(!manualRow||manualRow.serviceKind!=='manual_support'||manualRow.enabled===false||manualRow.deleted===true)continue;value[manualKey]=adminManualServicePublic(manualRow,manualKey);}}else if(raw.startsWith('services/')){const serviceKey=raw.slice('services/'.length),freeRow=freeServicesVerified?readAdminFreeServices()[serviceKey]:null,manualFound=findAdminManualService(serviceKey,'');if(freeRow&&freeRow.adminFreeService===true)value=(freeRow.enabled===false||freeRow.deleted===true)?null:(isAdmin(req)?{...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey}:{...adminFreeServicePublic({...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey})});else if(manualFound&&manualFound.row?.serviceKind==='manual_support')value=(manualFound.row.enabled===false||manualFound.row.deleted===true)?null:adminManualServicePublic(manualFound.row,manualFound.key);else if(!isAdmin(req)&&value&&typeof value==='object'&&hasExplicitSiteServiceDisable(value))value=null;}if(value&&typeof value==='object'&&value.unapprovedAutoImport===true&&!(isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1'))value=null;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const membershipMeta=catalogObject(catalogReadPath('categoryMeta').value);const projected=catalogProjectServiceMemberships(value,membershipMeta);value=Object.fromEntries(Object.entries(projected).map(([key,row])=>[key,isAdmin(req)?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row))}else if(raw.startsWith('services/')&&value&&typeof value==='object')value=isAdmin(req)?catalogDisplayServiceRow(value):publicCatalogServiceRow(value,raw.slice('services/'.length));const payload={ok:true,value,source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',warning:freeServicesWarning};return rootResponseKey?jsonCached(res,200,payload,rootResponseKey):json(res,200,payload);}
+    if(raw==='services'||raw.startsWith('services/')){const freeServicesVerified=ADMIN_FREE_SERVICES_READY;const freeServicesWarning='';if(!freeServicesVerified)ensureAdminFreeServicesSQLite().then(()=>invalidateCatalogSnapshotCache()).catch(freeError=>console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(freeError.message||freeError).slice(0,140)));ensureNumericSiteServiceIds();const got=catalogReadPath(raw);let value=got.value;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const includeUnapproved=isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';value=Object.fromEntries(Object.entries(value).filter(([,v])=>v&&typeof v==='object'&&(includeUnapproved||v.unapprovedAutoImport!==true)&&(isAdmin(req)||(!hasExplicitSiteServiceDisable(v)&&!['price_change_requires_review','price_change_rejected'].includes(String(v.providerAvailabilityReason||''))))));if(includeUnapproved){const archived=readJSON('quarantined_provider_services.json',{});for(const [archiveKey,archiveRow] of Object.entries(archived&&typeof archived==='object'&&!Array.isArray(archived)?archived:{}))if(archiveRow&&typeof archiveRow==='object')value[archiveKey]=archiveRow;}if(freeServicesVerified)for(const [freeKey,freeRow] of Object.entries(readAdminFreeServices())){if(!freeRow||freeRow.adminFreeService!==true||freeRow.enabled===false||freeRow.deleted===true)continue;const safeRow=isAdmin(req)?{...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey}:{...adminFreeServicePublic({...freeRow,fbKey:freeKey,adminFreeServiceKey:freeKey})};value[freeKey]=safeRow;}for(const [manualKey,manualRow] of Object.entries(readAdminManualServices())){if(!manualRow||manualRow.serviceKind!=='manual_support'||manualRow.enabled===false||manualRow.deleted===true)continue;value[manualKey]=adminManualServicePublic(manualRow,manualKey);}}else if(raw.startsWith('services/')){const serviceKey=raw.slice('services/'.length),freeRow=freeServicesVerified?readAdminFreeServices()[serviceKey]:null,manualFound=findAdminManualService(serviceKey,'');if(freeRow&&freeRow.adminFreeService===true)value=(freeRow.enabled===false||freeRow.deleted===true)?null:(isAdmin(req)?{...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey}:{...adminFreeServicePublic({...freeRow,fbKey:serviceKey,adminFreeServiceKey:serviceKey})});else if(manualFound&&manualFound.row?.serviceKind==='manual_support')value=(manualFound.row.enabled===false||manualFound.row.deleted===true)?null:adminManualServicePublic(manualFound.row,manualFound.key);else if(!isAdmin(req)&&value&&typeof value==='object'&&hasExplicitSiteServiceDisable(value))value=null;}if(value&&typeof value==='object'&&value.unapprovedAutoImport===true&&!(isAdmin(req)&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1'))value=null;if(raw==='services'&&value&&typeof value==='object'&&!Array.isArray(value)){const membershipMeta=catalogObject(catalogReadPath('categoryMeta').value);const projected=catalogProjectServiceMemberships(value,membershipMeta);value=Object.fromEntries(Object.entries(projected).map(([key,row])=>[key,isAdmin(req)?{...catalogDisplayServiceRow(row),fbKey:row.fbKey||key}:publicCatalogServiceRow(row,key)]).filter(([,row])=>!!row))}else if(raw.startsWith('services/')&&value&&typeof value==='object')value=isAdmin(req)?catalogDisplayServiceRow(value):publicCatalogServiceRow(value,raw.slice('services/'.length));const payload={ok:true,value,source:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storage:LOCAL_DATABASE_PRIMARY?'sqlite-single-source':'firebase+verified-server-cache',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',warning:freeServicesWarning};return rootResponseKey?jsonCached(res,200,payload,rootResponseKey):json(res,200,payload);}
     const got=catalogReadPath(raw);let value=got.value;
     if(raw==='categoryMeta'&&value&&typeof value==='object'&&!Array.isArray(value)){
       value=dedupeCatalogCategoryMeta(value);
@@ -12363,6 +12394,35 @@ async function routeAPI(req,res,urlObj){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const pricing=await getGlobalPricing();return json(res,200,{ok:true,pricing,guard:{...PRICE_GUARD_STATUS,cacheTtlSeconds:PRICE_GUARD_TTL_MS/1000,watchMinutes:PRICE_WATCH_MS/60000}});
   }
+  if(p==='/api/admin/pricing/reviews' && req.method==='GET'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const rows=readPriceReviewQueue().filter(x=>['pending','rejected'].includes(String(x.status||''))).map(x=>({...x}));
+    return json(res,200,{ok:true,reviews:rows,thresholdPct:PRICE_CHANGE_REVIEW_PCT,pending:rows.filter(x=>x.status==='pending').length,rejected:rows.filter(x=>x.status==='rejected').length});
+  }
+  if(p==='/api/admin/pricing/reviews' && req.method==='POST'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const body=await bodyJSON(req);const id=String(body.id||'').trim();const action=String(body.action||'').trim().toLowerCase();if(!id||!['approve','reject'].includes(action))return json(res,400,{ok:false,error:'معرف المراجعة أو الإجراء غير صحيح'});
+    const queue=readPriceReviewQueue(),review=queue.find(x=>String(x.id)===id);if(!review||!['pending','rejected'].includes(String(review.status||'')))return json(res,404,{ok:false,error:'طلب المراجعة غير موجود أو عولج سابقاً'});
+    const pid=String(review.providerId||''),sid=String(review.providerServiceId||'');if(!pid||!sid)return json(res,422,{ok:false,error:'بيانات ربط الخدمة غير مكتملة'});
+    if(action==='reject'){
+      const root=readJSON('services.json',{});let serviceKey=String(review.serviceKey||'');if(!root[serviceKey]||String(root[serviceKey].providerId||'')!==pid||providerServiceKey(root[serviceKey])!==sid)serviceKey=Object.keys(root).find(k=>String(root[k]?.providerId||'')===pid&&providerServiceKey(root[k]||{})===sid)||'';
+      if(serviceKey)await priceGuardPersist(pid,sid,serviceKey,priceReviewUnavailablePatch({...review,status:'rejected'}));
+      review.status='rejected';review.reviewedAt=nowISO();review.reviewedBy='admin';writePriceReviewQueue(queue);
+      return json(res,200,{ok:true,review:{id:review.id,status:review.status},serviceHidden:!!serviceKey});
+    }
+    try{
+      const rates=await priceGuardProviderRates(pid,{force:true});if(!rates||!rates.has(sid))return json(res,409,{ok:false,error:'تعذر تأكيد سعر المزود الحالي؛ بقيت الخدمة محجوبة ولم يتم اعتماد السعر.'});
+      const live=Number(rates.get(sid)),expected=Number(review.newCostUsd);if(!Number.isFinite(live)||live<=0||!Number.isFinite(expected)||Math.abs(live-expected)>Math.max(1e-8,Math.abs(live)*1e-5))return json(res,409,{ok:false,error:'تغير سعر المزود بعد تسجيل المراجعة؛ أُبقيت الخدمة محجوبة ويجب مراجعة السعر الجديد.'});
+      const root=readJSON('services.json',{});let serviceKey=String(review.serviceKey||'');if(!root[serviceKey]||String(root[serviceKey].providerId||'')!==pid||providerServiceKey(root[serviceKey])!==sid)serviceKey=Object.keys(root).find(k=>String(root[k]?.providerId||'')===pid&&providerServiceKey(root[k]||{})===sid)||'';
+      if(!serviceKey)return json(res,404,{ok:false,error:'الخدمة لم تعد موجودة في كتالوج الموقع'});
+      const row=root[serviceKey];if(hasExplicitSiteServiceDisable(row))return json(res,409,{ok:false,error:'الخدمة معطلة يدوياً من الإدارة؛ لا يمكن تفعيلها تلقائياً'});
+      const cfg=await priceGuardConfig(),patch={...pricedPatch(row,live,cfg.pct),providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',providerCheckedAt:nowISO()};
+      await priceGuardPersist(pid,sid,serviceKey,patch);
+      review.status='approved';review.reviewedAt=nowISO();review.reviewedBy='admin';review.approvedCostUsd=live;writePriceReviewQueue(queue);
+      try{appendJsonLedger('price_changes.json',{at:nowISO(),via:'admin-approved-price-review',providerId:pid,providerServiceId:sid,serviceKey,approvedCostUsd:live,newSellingUsd:patch.sellingUsd,markupPct:cfg.pct,reviewId:id});}catch(_){}
+      return json(res,200,{ok:true,review:{id,status:'approved'},price:patch.sellingUsd,markupPct:cfg.pct});
+    }catch(error){return json(res,503,{ok:false,error:'لم يتم اعتماد السعر لأن التحقق أو الحفظ الدائم لم يكتمل: '+String(error.message||error).slice(0,180)});}
+  }
   if(p==='/api/admin/pricing' && req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const b=await bodyJSON(req);const pct=FIXED_PROVIDER_MARKUP_PCT;
@@ -12844,7 +12904,8 @@ async function routeAPI(req,res,urlObj){
         if(legacySmm.key){await firebaseDeleteJson('config/smm',8000);const removed=await firebaseGetJson('config/smm',5000);if(removed!==null)throw new Error('تعذر حذف config/smm القديم بعد حفظ المفتاح المشفر.');}
         report.push({path:'config/smm→'+metaPath+' + '+secretPath,added});
       }
-      await Promise.allSettled([hydrateProviderRuntimeFromSQLite(),hydrateApiServicesFromSQLite()]);
+      PROVIDER_RUNTIME_HYDRATED=false;PROVIDER_RUNTIME_HYDRATION_PROMISE=null;
+      await Promise.allSettled([ensureProviderRuntimeHydrated(),hydrateApiServicesFromSQLite()]);
       return json(res,200,{ok:true,imported:true,paths:report,totalAdded:report.reduce((n,x)=>n+x.added,0),excluded:['users','orders','payments','transactions','balanceLedger','userNotifications'],message:'تم دمج خدمات ومزودين فقط؛ لم تُستورد الحسابات أو الطلبات أو المعاملات، ولم تُستبدل البيانات الموجودة في القاعدة الجديدة.'});
     }catch(e){return json(res,503,{ok:false,error:'توقف استيراد الكتالوج قبل تأكيد جميع الكتابات: '+String(e.message||e).slice(0,220),partial:report});}
   }
@@ -13934,6 +13995,7 @@ async function routeAPI(req,res,urlObj){
   }
   if(p.startsWith('/api/providers/') && req.method==='DELETE'){
     if(!isAdmin(req)) return json(res,403,{ok:false,error:'غير مصرح'});
+    if(process.env.NODE_ENV!=='test'&&!isStructuredDataPersistent())return json(res,503,{ok:false,deleted:false,sqliteSynced:false,persistent:false,error:'التخزين الدائم غير مهيأ. اربط Firebase أو Railway Volume أولاً؛ لم نحذف المزود حتى لا تضيع البيانات عند إعادة النشر.'});
     const requestedId=decodeURIComponent(p.slice('/api/providers/'.length)).trim();
     if(!requestedId) return json(res,400,{ok:false,error:'معرف المزود مفقود'});
     const store=providerStore();
@@ -13988,6 +14050,7 @@ async function routeAPI(req,res,urlObj){
   if(p==='/api/providers'){
     if(req.method!=='GET'&&req.method!=='POST') return json(res,405,{error:'Method not allowed'});
     if(!isAdmin(req)) return json(res,403,{error:'غير مصرح — جلسة الإدارة غير صالحة'});
+    if(req.method==='POST'&&process.env.NODE_ENV!=='test'&&!isStructuredDataPersistent())return json(res,503,{ok:false,sqliteSynced:false,persistent:false,error:'التخزين الدائم غير مهيأ. لا يمكن حفظ مزود بشكل آمن داخل مجلد إصدار Railway المؤقت. اربط Firebase أو Railway Volume أولاً.'});
     let store=providerStore();
     if(req.method==='GET'){
       // Hydrate split legacy provider metadata/secrets from the local SQLite roots too.
@@ -14271,9 +14334,14 @@ async function hydrateProviderRuntimeFromSQLite(){
   const canonicalRuntime=LOCAL_DATABASE_PRIMARY&&LOCAL_DB?(LOCAL_DB.get('providers/runtime')||{}):{};
   const oldDisk=readJSON('providers.runtime.json',{activeProvider:'',providers:{},deletedProviderIds:[]});
   const canonicalSidecarRestored=!!canonicalRuntime.providerCredentialsRestoredAt;
+  // In SQLite-primary mode, the canonical providers/runtime record is the newest
+  // committed state. Legacy split aliases may still contain an older active-provider
+  // selection from before a save/redeploy, so never let those aliases override an
+  // explicitly stored canonical activeProviders array (including an empty array).
+  const canonicalActiveStatePresent=Array.isArray(canonicalRuntime.activeProviders);
   const old={...oldDisk,
-    activeProvider:canonicalRuntime.activeProvider||oldDisk.activeProvider||'',
-    activeProviders:Array.isArray(canonicalRuntime.activeProviders)&&canonicalRuntime.activeProviders.length?canonicalRuntime.activeProviders:oldDisk.activeProviders,
+    activeProvider:Object.prototype.hasOwnProperty.call(canonicalRuntime,'activeProvider')?String(canonicalRuntime.activeProvider||''):(oldDisk.activeProvider||''),
+    activeProviders:canonicalActiveStatePresent?canonicalRuntime.activeProviders:oldDisk.activeProviders,
     providers:{...(oldDisk.providers&&typeof oldDisk.providers==='object'?oldDisk.providers:{}),...(canonicalRuntime.providers&&typeof canonicalRuntime.providers==='object'?canonicalRuntime.providers:{})},
     deletedProviderIds:canonicalSidecarRestored
       ? (Array.isArray(canonicalRuntime.deletedProviderIds)?canonicalRuntime.deletedProviderIds:[])
@@ -14331,13 +14399,18 @@ async function hydrateProviderRuntimeFromSQLite(){
   for(const id of deletedSet){ for(const existing of Object.keys(providers)){if(String(existing)===String(id)||normalizeProviderId(existing)===normalizeProviderId(id))delete providers[existing];} }
   const env=envProvider(); if(env&&!deletedSet.has(String(env.id)))providers[env.id]={...(providers[env.id]||{}),...env};
   const activeFromRemote=typeof remoteActive==='string'?remoteActive:String(remoteActive?.id||remoteActive?.activeProvider||'');
-  let activeProviders=remoteActiveListPresent?normalizeProviderActiveIds(remoteActiveProviders,providers):[];
-  if(!activeProviders.length&&Array.isArray(old?.activeProviders))activeProviders=normalizeProviderActiveIds(old.activeProviders,providers);
-  if(!activeProviders.length&&Array.isArray(legacy?.activeProviders))activeProviders=normalizeProviderActiveIds(legacy.activeProviders,providers);
-  if(!activeProviders.length)activeProviders=normalizeProviderActiveIds(activeFromRemote||old?.activeProvider||legacy?.activeProvider||'',providers);
-  if(!activeProviders.length){const first=Object.keys(providers).find(id=>providers[id]?.url&&providers[id]?.key);if(first)activeProviders=[first];}
+  let activeProviders=canonicalActiveStatePresent
+    ? normalizeProviderActiveIds(canonicalRuntime.activeProviders,providers)
+    : (remoteActiveListPresent?normalizeProviderActiveIds(remoteActiveProviders,providers):[]);
+  if(!canonicalActiveStatePresent&&!activeProviders.length&&Array.isArray(old?.activeProviders))activeProviders=normalizeProviderActiveIds(old.activeProviders,providers);
+  if(!canonicalActiveStatePresent&&!activeProviders.length&&Array.isArray(legacy?.activeProviders))activeProviders=normalizeProviderActiveIds(legacy.activeProviders,providers);
+  if(!canonicalActiveStatePresent&&!activeProviders.length)activeProviders=normalizeProviderActiveIds(activeFromRemote||old?.activeProvider||legacy?.activeProvider||'',providers);
+  if(!canonicalActiveStatePresent&&!activeProviders.length){const first=Object.keys(providers).find(id=>providers[id]?.url&&providers[id]?.key);if(first)activeProviders=[first];}
   const oldPrimary=providerIdInStore({providers},old?.activeProvider||legacy?.activeProvider||'');
-  const active=activeProviders.includes(activeFromRemote)?activeFromRemote:(activeProviders.includes(oldPrimary)?oldPrimary:(activeProviders[0]||''));
+  const canonicalPrimary=providerIdInStore({providers},canonicalRuntime.activeProvider||'');
+  const active=canonicalActiveStatePresent
+    ? (activeProviders.includes(canonicalPrimary)?canonicalPrimary:(activeProviders[0]||''))
+    : (activeProviders.includes(activeFromRemote)?activeFromRemote:(activeProviders.includes(oldPrimary)?oldPrimary:(activeProviders[0]||'')));
   try{writeProviderRuntimeState({activeProvider:active,activeProviders,providers,deletedProviderIds:[...deletedSet],updatedAt:nowISO()});}catch(e){console.warn('[PROVIDER_SECRET_LOCAL_MIGRATION_PENDING]',String(e.message||e).slice(0,140));}
   try{writeProviderLegacyState({...legacy,activeProvider:active,activeProviders,providers,deletedProviderIds:[...deletedSet],updatedAt:nowISO()});}catch(e){console.warn('[PROVIDER_SECRET_LEGACY_MIGRATION_PENDING]',String(e.message||e).slice(0,140));}
   // Safe one-way backfill: if the newly selected database lacks a provider record,
@@ -14977,7 +15050,7 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   }
   if(!process.env.SADA_ENCRYPTION_KEY && !telegramEncryptionReady()) console.warn('SECURITY WARNING: could not create a stable encryption key; set a strong fixed SESSION_SECRET or attach persistent Railway storage.');
   // Bind HTTP before any remote SQLite hydration so saved sessions respond immediately.
-  Promise.allSettled([hydrateProviderRuntimeFromSQLite(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
+  Promise.allSettled([ensureProviderRuntimeHydrated(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
     // The bundled Base44 dump was removed from this release. Only the explicitly configured SQLite is used.
     if(process.env.NODE_ENV!=='test'){
       setTimeout(()=>{runRecentOrderCacheSync().catch(()=>{});runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},2500).unref();

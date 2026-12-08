@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.17-SNOW-RESTORE-CATALOG-RECOVERY-CACHE-20261208-01",
+  "buildId": "SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -21,7 +21,8 @@
     "server.js",
     "service-catalog-identity.js",
     "telegram-bot-polling.js",
-    "translation-providers.js"
+    "translation-providers.js",
+    "CLEAN_RELEASE_MANIFEST.json"
   ],
   "documentation": [
     "R27.12_CATALOG_DELETE_FIX_AR.md",
@@ -43,7 +44,10 @@
     "R27.15_FIXES_AR.md",
     "R27.15_TEST_RESULTS_AR.md",
     "R27.16_CATALOG_PURGE_ARABIC_CURRENCY_FIX_AR.md",
-    "R27.16_TEST_RESULTS_AR.md"
+    "R27.16_TEST_RESULTS_AR.md",
+    "R27.17_TEST_RESULTS_AR.md",
+    "R27.18_CHANGELOG_AR.md",
+    "R27.18_TEST_RESULTS_AR.md"
   ],
   "retainedTests": [
     "tests/database-backup-restore-regression.js",
@@ -70,10 +74,14 @@
     "tests/r2713-session-catalog-regression.js",
     "full-stack-e2e.js",
     "tests/r2715-order-progress-media-regression.js",
-    "tests/r2716-catalog-wipe-arabic-language-regression.js"
+    "tests/r2716-catalog-wipe-arabic-language-regression.js",
+    "tests/r2718-central-catalog-regression.js",
+    "tests/r2718-pricing-protection-regression.js",
+    "tests/r2718-provider-persistence-regression.js",
+    "tests/r2718-currency-sidebar-regression.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "fileCount": 69,
-  "changeSummary": "R27.14 fixes Firebase multi-location PATCH outbox serialization: slash-delimited Firebase patch keys are stored as a JSON scalar in SQLite and decoded before REST replay. Adds regression coverage for slash-path writes/deletions and outage/restart replay, plus a strict full-stack HTTP E2E suite covering 3,681 services, category creation, admin/user sessions, provider balance/diagnostics/catalog preview, paid order and wallet debit, Telegram ZIP backup, full imported-service purge while preserving users/orders/category metadata, and restart from Firebase after deleting the local SQLite hot cache. R27.13 session/catalog protections and R27.12 safe deletion remain included. R27.15 fixes customer/admin order progress contradictions (pending remains 0%, unconfirmed provider data is not fabricated, and cancelled/failed/refunded states stay terminal), renders long Arabic service names without truncation while preserving a separate price column, and rejects production media uploads when no persistent Railway Volume is configured. Adds automated regression tests. R27.16 adds a two-button full-catalog purge without typed phrase or required manual backup, clearing imported/free/manual/provider-cache services and category descriptions/order in SQLite and Firebase while retaining accounts, credentials, orders, balances, discounts, ledgers, payments, refunds, providers and pricing. It enforces Arabic-only UI/account locale, moves the USD/IQD display-currency control to the final sidebar item, and adds local plus fake-Firebase end-to-end coverage that deletes the SQLite hot cache and verifies the cloud-purged catalog remains empty after restart.",
+  "fileCount": 74,
+  "changeSummary": "R27.18 centralizes the customer catalog on the server with a shared pre-warmed snapshot and removes persistent browser IndexedDB/localStorage catalog storage. Adds smart provider catalog/price synchronization safeguards: unusual provider-cost jumps are quarantined, public orders are blocked until admin review and live provider recheck, approved mapped new provider services may auto-import with the configured 50% markup, and missing services are hidden only after repeated complete supplier catalog confirmation while historical orders remain. Provider settings and encrypted API credentials are persisted in canonical providers/runtime and mirrored to Firebase; production provider mutations fail closed without Firebase or a mounted Railway Volume. Fixes encrypted provider active-state hydration and single-flight startup hydration so provider records and active selection survive SQLite cache deletion/redeploy. Normalizes selected USD/IQD display formatting without changing accounting values, fixes mobile sidebar spacing/scroll/close-on-navigation while retaining Telegram links and putting Admin last among navigation actions, and preserves the global snow feature. Includes regression tests for central catalog, pricing, provider durability, currency/sidebar/snow, and a full-stack fake-Firebase redeploy test proving provider credential and active selection persistence.",
   "version": "4.0"
 }

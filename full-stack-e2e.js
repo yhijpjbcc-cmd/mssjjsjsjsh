@@ -385,6 +385,27 @@ async function main() {
     assert.equal(Object.keys(firebaseRoot.orders || {}).length, order?.status===200?1:0, 'order count should reflect the confirmed paid-order result');
     assert.ok(telegramCalls.filter(c => c.path.endsWith('/sendDocument')).length >= 1, 'the standalone Telegram backup endpoint should still work');
 
+    // Add a provider through the admin API and prove the encrypted canonical record
+    // is committed to Firebase before the API reports success. The following restart
+    // deletes only SQLite, so the same provider must hydrate again from Firebase.
+    const redeployProviderId = 'provider_redeploy_e2e';
+    const redeployProviderKey = 'fake-provider-api-key-redeploy-e2e-2026';
+    const providerSave = await request('POST', '/api/providers', {
+      providers: [{ id: redeployProviderId, name: 'مزود اختبار دوام إعادة النشر', url: 'https://provider-redeploy.mock.invalid/api/v2', key: redeployProviderKey, requestFormat: 'json' }],
+      activeProvider: redeployProviderId,
+      activeProviders: [redeployProviderId]
+    }, adminCookie);
+    assert.equal(providerSave.status, 200, JSON.stringify(providerSave.data));
+    assert.equal(providerSave.data.durableStorage, true, 'provider API must confirm Firebase durability');
+    assert.equal(providerSave.data.activeProvider, redeployProviderId, 'provider API must persist the selected provider');
+    assert.deepEqual(providerSave.data.activeProviders, [redeployProviderId], 'provider API must persist the active provider set');
+    const cloudProviderRecord = firebaseRoot.providers?.runtime?.providers?.[redeployProviderId];
+    assert.ok(cloudProviderRecord?.keyEncrypted, 'Firebase must contain an encrypted provider credential');
+    assert.equal(JSON.stringify(cloudProviderRecord).includes(redeployProviderKey), false, 'provider API key must never be stored in plaintext');
+    assert.equal(firebaseRoot.providers.runtime.activeProvider, redeployProviderId, 'Firebase canonical provider must store active selection');
+    assert.deepEqual(firebaseRoot.providers.runtime.activeProviders, [redeployProviderId], 'Firebase canonical provider must store the full active list');
+    results.push('Provider persistence PASS: admin added a provider; encrypted credentials and active state committed to Firebase without plaintext secrets');
+
     // Stop the server, delete only the local SQLite hot cache, and restart from fake Firebase.
     await stopApp();
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(path.join(DATA, 'database', 'sadairaq.sqlite' + suffix), { force: true });
@@ -396,6 +417,12 @@ async function main() {
     assert.equal(sessionAfterReboot.status, 200, JSON.stringify(sessionAfterReboot.data));
     assert.equal(sessionAfterReboot.data.authenticated, true, 'signed session must survive restart and cache rebuild');
     assert.equal(sessionAfterReboot.data.username, 'sampleuser');
+    const providersAfterReboot = await request('GET', '/api/providers', undefined, adminCookie);
+    assert.equal(providersAfterReboot.status, 200, JSON.stringify(providersAfterReboot.data));
+    assert.equal(providersAfterReboot.data.durableStorage, true);
+    assert.equal(providersAfterReboot.data.providers?.[redeployProviderId]?.hasKey, true, 'provider added before redeploy must still be present with a usable credential');
+    assert.equal(providersAfterReboot.data.activeProvider, redeployProviderId, 'active provider selection must survive redeploy');
+    results.push('Provider redeploy PASS: provider, encrypted key availability and active selection survived deletion of SQLite and Firebase rehydration');
     const restoredUsers = await request('GET', '/api/local-db?path=users', undefined, adminCookie);
     assert.equal(restoredUsers.status, 200, JSON.stringify(restoredUsers.data));
     assert.equal(restoredUsers.data.data.sampleuser.balance, order?.status===200?9812.5:10000);
