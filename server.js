@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.11-FIREBASE-RTDB-SQLITE-HOTCACHE-20261208-02';
+const BUILD_ID = 'SADA-4.0-R27.12-CATALOG-BULK-DELETE-PAGING-20261208-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2084,7 +2084,7 @@ function json(res, status, obj, extra={}) {
   const successful=status>=200&&status<300&&obj?.ok!==false;
   if(isMutation&&successful&&FIREBASE_MIRROR&&FIREBASE_MIRROR.status().pendingWrites>0&&!res._firebaseCommitWaiting){
     res._firebaseCommitWaiting=true;
-    FIREBASE_MIRROR.flush({timeoutMs:12000}).then(result=>{
+    FIREBASE_MIRROR.flush({timeoutMs:Math.max(12000,Math.min(90000,Number(res._firebaseCommitTimeoutMs)||12000))}).then(result=>{
       if(result?.ok===true&&Number(result.pending||0)===0){
         jsonImmediate(res,status,{...obj,firebaseDurable:true,firebasePending:0},extra);
       }else{
@@ -10457,8 +10457,11 @@ async function routeAPI(req,res,urlObj){
       return providers;
     };
     if(req.method==='GET'){
+      // Return the pre-encoded 3k+ service list before touching SQLite. This avoids
+      // repeating large object projections during mobile admin refreshes.
+      if(sendCachedJson(res,200,'admin-delete-services-list'))return;
       let services;
-      try{await ensureLocalServiceCatalogSeeded();services=catalogObject(await firebaseGetJson('services',12000));}catch(e){return json(res,503,{ok:false,error:'تعذر قراءة الخدمات من SQLite؛ لم يتم عرض قائمة قديمة. '+String(e.message||e).slice(0,150)});}
+      try{await ensureLocalServiceCatalogSeeded();services=catalogObject(await firebaseGetJson('services',12000));}catch(e){return json(res,503,{ok:false,error:'تعذر قراءة الخدمات من قاعدة البيانات المحلية/السحابية؛ لم يتم عرض قائمة قديمة. '+String(e.message||e).slice(0,150)});}
       const provs=providerNameMap();
       const providerIds=new Set(Object.keys(provs));
       for(const row of Object.values(services))if(providerOf(row))providerIds.add(providerOf(row));
@@ -10473,7 +10476,10 @@ async function routeAPI(req,res,urlObj){
         price:Number(row?.sellingUsd??row?.rateUsd??row?.price??0),
         active:row?.active!==false&&row?.enabled!==false&&row?.hidden!==true&&row?.deleted!==true
       }));
-      return json(res,200,{ok:true,source:'firebase',verified:true,providers,items,total:items.length});
+      const payload={ok:true,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-fallback',verified:true,providers,items,total:items.length,buildId:BUILD_ID};
+      // Pre-serialize and compress the 3k+ service maintenance list once per catalog epoch.
+      // Reopening the admin dialog should not repeat a large synchronous Brotli operation.
+      return jsonCached(res,200,payload,'admin-delete-services-list');
     }
     const b=await bodyJSON(req,5*1024*1024);
     const action=String(b.action||'').trim();
@@ -10507,11 +10513,14 @@ async function routeAPI(req,res,urlObj){
       catch(e){return json(res,503,{ok:false,error:'لم يتم تأكيد تصحيح المنصة داخل SQLite. '+String(e.message||e).slice(0,150)});}
       return json(res,200,{ok:true,action,changed,platform:newPlatform,storage:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',verified:true});
     }
-    if(action!=='selected'&&action!=='all')return json(res,422,{ok:false,error:'اختر حذف المحدد أو حذف كل الخدمات المطابقة للتصفية.'});
+    const purgeAllServicesOnly=action==='purge-all-services-only';
+    if(action!=='selected'&&action!=='all'&&!purgeAllServicesOnly)return json(res,422,{ok:false,error:'اختر حذف المحدد أو حذف النتائج المطابقة أو حذف جميع خدمات الكتالوج فقط.'});
     const categoryFilter=normalizeCatalogLabel(String(b.category??''));
     const categoryNamesOf=row=>[row?.category,...(Array.isArray(row?.groups)?row.groups:[]),...(Array.isArray(row?.categories)?row.categories:[])].map(x=>normalizeCatalogLabel(String(x??''))).filter(Boolean);
     if(action==='all'&&!platform&&providerId==='all'&&!categoryFilter)return json(res,422,{ok:false,error:'اختر منصة أو مزوداً أو قسماً محدداً قبل حذف مجموعة خدمات.'});
-    if(b.confirmation!=='DELETE_PLATFORM_SERVICES')return json(res,422,{ok:false,error:'تأكيد الحذف غير صحيح.'});
+    if(purgeAllServicesOnly){
+      if(b.confirmation!=='DELETE_ALL_SERVICES_ONLY')return json(res,422,{ok:false,error:'تأكيد حذف جميع خدمات الكتالوج غير صحيح.'});
+    }else if(b.confirmation!=='DELETE_PLATFORM_SERVICES')return json(res,422,{ok:false,error:'تأكيد الحذف غير صحيح.'});
     let servicesBefore,metaBefore,remoteOrder;
     try{
       await ensureLocalServiceCatalogSeeded();
@@ -10523,22 +10532,43 @@ async function routeAPI(req,res,urlObj){
     if(remoteOrder&&typeof remoteOrder==='object'&&!Array.isArray(remoteOrder))settingsBefore.catalogOrder=canonicalCatalogOrder(remoteOrder,metaBefore);
     const matchesFilter=(row)=>(!platform||platformOf(row)===platform)&&(providerId==='all'||(providerId==='__none__'?!providerOf(row):providerOf(row)===providerId))&&(!categoryFilter||categoryNamesOf(row).includes(categoryFilter));
     let keys=[];
-    if(action==='all'){
+    if(purgeAllServicesOnly){
+      // This deliberately targets only the imported SMM `services` root. User data,
+      // wallet/discount ledgers, orders, providers, category definitions, free/manual
+      // services, notifications and settings are not deleted.
+      keys=Object.keys(servicesBefore);
+    }else if(action==='all'){
       keys=Object.entries(servicesBefore).filter(([,row])=>matchesFilter(row)).map(([key])=>key);
     }else{
       const requested=[...new Set((Array.isArray(b.keys)?b.keys:[]).map(x=>String(x??'').trim()).filter(Boolean))];
-      if(!requested.length||requested.length>1000)return json(res,422,{ok:false,error:'حدد من خدمة واحدة إلى 1000 خدمة للحذف، أو استخدم حذف الكل بعد اختيار المنصة والمزود.'});
+      if(!requested.length||requested.length>8000)return json(res,422,{ok:false,error:'حدد من خدمة واحدة إلى 8000 خدمة للحذف.'});
       const invalid=requested.filter(key=>!servicesBefore[key]||!matchesFilter(servicesBefore[key]));
       if(invalid.length)return json(res,409,{ok:false,error:'بعض الخدمات لا تطابق المنصة أو المزود المحدد. حدّث القائمة وأعد الاختيار.'});
       keys=requested;
     }
-    if(!keys.length)return json(res,404,{ok:false,error:'لا توجد خدمات تطابق المنصة والمزود المحددين.'});
-    if(keys.length>8000)return json(res,413,{ok:false,error:'عدد الخدمات كبير جدًا لعملية حذف واحدة؛ اختر مزودًا محددًا أو احذفها على دفعات.'});
+    if(!keys.length)return json(res,404,{ok:false,error:'لا توجد خدمات في كتالوج الخدمات المطلوب حذفه.'});
+    if(keys.length>8000)return json(res,413,{ok:false,error:'عدد الخدمات يتجاوز 8000 في العملية الواحدة؛ نفّذ الحذف ضمن دفعات أصغر.'});
+    let telegramBackup=null;
+    if(purgeAllServicesOnly){
+      try{
+        if(process.env.NODE_ENV==='test'&&process.env.SADA_TEST_SKIP_TELEGRAM_PURGE_BACKUP==='1')telegramBackup={ok:true,filename:'test-backup.zip',testBypass:true};
+        else telegramBackup=await createDatabaseBackupAndSend({reason:'pre-service-catalog-purge'});
+        if(!telegramBackup?.ok)throw new Error('لم يؤكد بوت تيليجرام استلام النسخة الاحتياطية.');
+      }catch(error){return json(res,503,{ok:false,backupCreated:false,deleted:0,error:'لم نحذف أي خدمة. يجب أن تصل نسخة احتياطية كاملة إلى بوت تيليجرام أولاً. '+String(error?.message||error).slice(0,180)});}
+    }
     const selected=new Set(keys);
     const removedGroupNames=new Set(keys.flatMap(key=>catalogRowGroups(servicesBefore[key])).map(normalizeCatalogLabel));
-    const servicesNext={...servicesBefore};for(const key of keys)delete servicesNext[key];
+    const servicesNext=purgeAllServicesOnly?{}:{...servicesBefore};if(!purgeAllServicesOnly)for(const key of keys)delete servicesNext[key];
     const metaNext={...metaBefore},prunedMetaKeys=[],prunedCategoryNames=[];
+    if(purgeAllServicesOnly){
+      // Keep section names, descriptions, images, platform memberships and pins ready
+      // for the next import; only clear links to the old service records.
+      for(const [metaKey,meta] of Object.entries(metaNext))if(meta&&typeof meta==='object')metaNext[metaKey]={...meta,serviceKeys:[],adminManagedSection:true,keepEmptySection:true,emptySectionExplicitConsent:true,emptiedByCatalogPurgeAt:nowISO()};
+    }
     for(const [metaKey,meta] of Object.entries(metaNext)){
+      // A full service-catalog purge intentionally preserves category definitions,
+      // descriptions, images and platform settings so a later import can reuse them.
+      if(purgeAllServicesOnly)continue;
       if(!meta||typeof meta!=='object')continue;
       const label=String(meta.name||metaKey),labelKey=normalizeCatalogLabel(label);
       const previousKeys=Array.isArray(meta.serviceKeys)?meta.serviceKeys.map(String):[];
@@ -10553,31 +10583,59 @@ async function routeAPI(req,res,urlObj){
     const orderServices=order.services&&typeof order.services==='object'&&!Array.isArray(order.services)?{...order.services}:{};
     for(const [bucket,ids] of Object.entries(orderServices)){
       if(prunedMetaKeys.some(k=>normalizeCatalogLabel(k)===normalizeCatalogLabel(bucket))||prunedCategoryNames.some(n=>normalizeCatalogLabel(n)===normalizeCatalogLabel(bucket))){delete orderServices[bucket];continue;}
-      if(Array.isArray(ids))orderServices[bucket]=ids.map(String).filter(key=>!selected.has(key));
+      if(Array.isArray(ids))orderServices[bucket]=purgeAllServicesOnly?[]:ids.map(String).filter(key=>!selected.has(key));
+    }
+    const orderPlatforms=catalogObject(order.platforms);
+    if(purgeAllServicesOnly){
+      for(const [scope,raw] of Object.entries(orderPlatforms)){
+        const scoped=catalogObject(raw),scopedServices=catalogObject(scoped.services);
+        scoped.services=Object.fromEntries(Object.keys(scopedServices).map(bucket=>[bucket,[]]));
+        orderPlatforms[scope]=scoped;
+      }
+    }else{
+      for(const [scope,raw] of Object.entries(orderPlatforms)){
+        const scoped=catalogObject(raw),scopedServices=catalogObject(scoped.services);
+        for(const [bucket,ids] of Object.entries(scopedServices))if(Array.isArray(ids))scopedServices[bucket]=ids.map(String).filter(key=>!selected.has(key));
+        scoped.services=scopedServices;orderPlatforms[scope]=scoped;
+      }
     }
     const prunedNames=new Set(prunedCategoryNames.map(normalizeCatalogLabel));
     const categories=(Array.isArray(order.categories)?order.categories:[]).filter(name=>!prunedNames.has(normalizeCatalogLabel(name)));
-    settingsNext.catalogOrder=canonicalCatalogOrder({...order,categories,services:orderServices},metaNext);settingsNext.catalogUpdatedAt=nowISO();settingsNext.lastServiceDeleteAt=nowISO();
+    const globalServiceOrder=purgeAllServicesOnly?[]:(Array.isArray(order.allServices)?order.allServices.map(String).filter(key=>!selected.has(key)):order.allServices);
+    settingsNext.catalogOrder=canonicalCatalogOrder({...order,categories,services:orderServices,platforms:orderPlatforms,allServices:globalServiceOrder},metaNext);settingsNext.catalogUpdatedAt=nowISO();settingsNext.lastServiceDeleteAt=nowISO();
     for(let i=0;i<prunedCategoryNames.length;i++){
       const name=prunedCategoryNames[i],normalized=normalizeCatalogLabel(name);
       const removedKeys=keys.filter(key=>!freeServicesBefore[key]&&!manualServicesBefore[key]&&catalogRowGroups(servicesBefore[key]).some(group=>normalizeCatalogLabel(group)===normalized));
       addCatalogSectionTombstone(settingsNext,name,[prunedMetaKeys[i]],removedKeys,[]);
     }
     const remotePatch={};
-    for(const key of keys)remotePatch['services/'+key]=null;
+    if(purgeAllServicesOnly)remotePatch.services=null;
+    else for(const key of keys)remotePatch['services/'+key]=null;
     for(const key of prunedMetaKeys)remotePatch['categoryMeta/'+key]=null;
     for(const [metaKey,meta] of Object.entries(metaNext))if(!catalogValuesEqual(metaBefore[metaKey]??null,meta))remotePatch['categoryMeta/'+metaKey]=meta;
     remotePatch['settings/catalogOrder']=settingsNext.catalogOrder;remotePatch['settings/catalogDeletedSections']=settingsNext.catalogDeletedSections||{};remotePatch['settings/svcsVersion']=String(Date.now());
     try{
-      await persistSQLiteCatalogPatch(remotePatch,{verify:true,atomic:true,timeoutMs:60000});
-      const localServicesNext={...localServicesBefore};for(const key of keys)delete localServicesNext[key];
+      // Avoid thousands of individual read-backs. One atomic local patch and one root-level
+      // read-back verify a large deletion, then json() waits for Firebase outbox confirmation.
+      await persistSQLiteCatalogPatch(remotePatch,{verify:false,atomic:true,timeoutMs:90000});
+      const [servicesAfter,metaAfter,orderAfter]=await Promise.all([firebaseGetJson('services',30000),firebaseGetJson('categoryMeta',20000),firebaseGetJson('settings/catalogOrder',20000)]);
+      const savedServices=catalogObject(servicesAfter),savedMeta=catalogObject(metaAfter),savedOrder=catalogObject(orderAfter);
+      if(purgeAllServicesOnly){
+        if(Object.keys(savedServices).length)throw new Error('بقيت خدمات داخل جذر services بعد طلب الحذف الشامل.');
+      }else if(keys.some(key=>Object.prototype.hasOwnProperty.call(savedServices,key)))throw new Error('بقيت خدمة واحدة أو أكثر في قاعدة البيانات بعد الحذف.');
+      for(const [metaKey,meta] of Object.entries(savedMeta))if(Array.isArray(meta?.serviceKeys)&&meta.serviceKeys.some(key=>selected.has(String(key))))throw new Error('بقي ارتباط لخدمة محذوفة داخل القسم '+metaKey+'.');
+      const hasSelectedOrderReference=value=>Array.isArray(value)?value.some(item=>selected.has(String(item))||hasSelectedOrderReference(item)):value&&typeof value==='object'?Object.values(value).some(hasSelectedOrderReference):false;
+      if(hasSelectedOrderReference(savedOrder))throw new Error('بقيت مراجع للخدمات المحذوفة داخل ترتيب الكتالوج.');
+      const localServicesNext=purgeAllServicesOnly?{}:{...localServicesBefore};if(!purgeAllServicesOnly)for(const key of keys)delete localServicesNext[key];
       writeJSON('services.json',localServicesNext);writeJSON('category_meta.json',metaNext);
       settingsNext.firebaseSvcsVersion=String(Date.now());writeJSON('catalog_settings.json',settingsNext);markCatalogSeeded();
     }catch(e){
-      return json(res,503,{ok:false,persisted:false,error:'لم يتم تأكيد حذف الخدمات في SQLite؛ راجع القائمة قبل إعادة المحاولة. '+String(e.message||e).slice(0,160)});
+      return json(res,503,{ok:false,persisted:false,backupCreated:!!telegramBackup,error:'لم يتم تأكيد حذف الخدمات في قاعدة البيانات؛ لم نعلن نجاح العملية. راجع حالة المزامنة قبل إعادة المحاولة. '+String(e.message||e).slice(0,160)});
     }
-    purgeCatalogServiceSnapshots();
-    return json(res,200,{ok:true,action,platform,providerId,deleted:keys.length,deletedKeys:keys,deletedOrphanSections:prunedMetaKeys.length,deletedOrphanSectionNames:prunedCategoryNames,backupCreated:false,storage:LOCAL_DATABASE_PRIMARY?'sqlite':'firebase',storageMode:LOCAL_DATABASE_PRIMARY?'local-primary':'firebase',verified:true});
+    purgeCatalogServiceSnapshots();invalidateCatalogSnapshotCache();
+    rebuildLocalPlatformIndexes();
+    res._firebaseCommitTimeoutMs=purgeAllServicesOnly?90000:60000;
+    return json(res,200,{ok:true,action,platform,providerId,deleted:keys.length,deletedKeys:purgeAllServicesOnly?undefined:keys,deletedOrphanSections:prunedMetaKeys.length,deletedOrphanSectionNames:prunedCategoryNames,backupCreated:!!telegramBackup,backupFilename:telegramBackup?.filename||null,storage:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-fallback',storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',verified:true});
   }
 
   if(p==='/api/admin/catalog/sections'&&req.method==='POST'){

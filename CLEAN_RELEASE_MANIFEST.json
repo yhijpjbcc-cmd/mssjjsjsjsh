@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.11-FIREBASE-RTDB-SQLITE-HOTCACHE-20261208-02",
+  "buildId": "SADA-4.0-R27.12-CATALOG-BULK-DELETE-PAGING-20261208-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -24,6 +24,8 @@
     "translation-providers.js"
   ],
   "documentation": [
+    "R27.12_CATALOG_DELETE_FIX_AR.md",
+    "R27.12_TEST_RESULTS_AR.md",
     "R27.11_FIREBASE_MIGRATION_AR.md",
     "R27.11_FIREBASE_TEST_RESULTS_AR.md",
     "R27.9_CHANGELOG_AR.md",
@@ -57,9 +59,10 @@
     "tests/r279-speed-provider-persistence-regression.js",
     "tests/railway-volume-fallback-regression.js",
     "tests/sqlite-local-only-regression.js",
-    "tests/streaming-restore-regression.js"
+    "tests/streaming-restore-regression.js",
+    "tests/r2712-large-service-delete-regression.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "fileCount": 54,
-  "changeSummary": "R27.11 uses Firebase Realtime Database as durable cloud storage for all structured Sada Iraq data roots. SQLite remains the local synchronous hot cache. A transactionally journaled outbox confirms every app mutation to Firebase before success responses. Telegram remains the ZIP backup/restore path. Catalog root updates use child-level delta PATCH. Client catalog-version polling runs every 8 seconds while the order page is active. No Firebase credentials are included."
+  "fileCount": 57,
+  "changeSummary": "R27.12 fixes the 1,000-service deletion limit, adds safe Telegram-backed purge of imported SMM services only, preserves users/wallets/orders/providers/manual and free services and category definitions, verifies catalog order cleanup, paginates the admin list to 60 rows, caches the pre-encoded maintenance list, retries safe GET requests after transient 502/503/504 responses, and clarifies Firebase-vs-Volume dashboard diagnostics. Firebase/SQLite/Telegram architecture from R27.11 is retained."
 }

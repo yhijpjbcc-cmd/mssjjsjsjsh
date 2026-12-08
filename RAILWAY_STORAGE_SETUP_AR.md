@@ -1,4 +1,4 @@
-# إعداد صدى العراق R27.11 — Firebase + SQLite Hot Cache + Telegram
+# إعداد صدى العراق R27.12 — Firebase + SQLite Hot Cache + Telegram
 
 ## شكل التخزين في هذا الإصدار
 
