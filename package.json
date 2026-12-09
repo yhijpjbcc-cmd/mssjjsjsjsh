@@ -2,7 +2,7 @@
   "name": "sada-iraq",
   "version": "4.0",
   "private": true,
-  "description": "صدى العراق 4.0 — R27.19 الكتالوج المركزي والمزامنة التلقائية والتسعير الآمن على Firebase/SQLite.",
+  "description": "صدى العراق 4.0 — R27.20 إصدار مستقر مبني على نشر R27.18 مع تحسينات الكتالوج والتسعير والقائمة واسترداد الخدمات.",
   "scripts": {
     "start": "node server.js",
     "test": "npm run build && node tests/r279-modern-boot-guard-regression.js && node tests/streaming-restore-regression.js && node tests/database-backup-restore-regression.js && node tests/sqlite-local-only-regression.js && node tests/railway-volume-fallback-regression.js && node tests/local-primary-http-regression.js && node tests/r2712-large-service-delete-regression.js && node tests/r2713-session-catalog-regression.js && node tests/r2715-order-progress-media-regression.js && node tests/r2716-catalog-wipe-arabic-language-regression.js && node tests/r279-database-load-optimization-regression.js && node tests/r279-mobile-compression-regression.js && node tests/r279-catalog-singleflight-regression.js && node tests/r279-admin-orders-cache-regression.js && node tests/r277-lazy-platform-index-regression.js && node tests/r275-large-catalog-admin-render.js && node tests/r2137-fab-and-catalog-cache-regression.js && node tests/r279-speed-provider-persistence-regression.js && node tests/r279-navigation-performance-regression.js && node tests/r279-restore-catalog-hotpath-regression.js && node tests/firebase-rtdb-mirror-regression.js && node tests/r2718-central-catalog-regression.js && node tests/r2718-pricing-protection-regression.js && node tests/r2718-provider-persistence-regression.js && node tests/r2718-currency-sidebar-regression.js && node tests/r2719-mass-category-picker-regression.js && node tests/r2719-sidebar-cleanup-regression.js && node full-stack-e2e.js",
@@ -18,7 +18,7 @@
   "engines": {
     "node": "22.23.0"
   },
-  "buildId": "SADA-4.0-R27.19-CENTRAL-CATALOG-INSTANT-SYNC-AUTO-PRICING-20261209-01",
+  "buildId": "SADA-4.0-R27.20-STABLE-RAILWAY-CATALOG-PROVIDER-20261209-01",
   "dependencies": {
     "google-auth-library": "11.3.4"
   },

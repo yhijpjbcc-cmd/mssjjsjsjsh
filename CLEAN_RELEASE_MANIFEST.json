@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.19-CENTRAL-CATALOG-INSTANT-SYNC-AUTO-PRICING-20261209-01",
+  "buildId": "SADA-4.0-R27.20-STABLE-RAILWAY-CATALOG-PROVIDER-20261209-01",
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -24,17 +24,38 @@
     "service-catalog-identity.js",
     "telegram-bot-polling.js",
     "translation-providers.js",
+    "DEPLOYMENT_GUIDE_AR.txt",
     "CLEAN_RELEASE_MANIFEST.json"
   ],
   "documentation": [
-    "README_AR.txt",
-    "RAILWAY_STORAGE_SETUP_AR.md",
-    "database/README_AR.md",
-    "database/schema.json",
+    "R27.11_FIREBASE_MIGRATION_AR.md",
+    "R27.11_FIREBASE_TEST_RESULTS_AR.md",
+    "R27.12_CATALOG_DELETE_FIX_AR.md",
+    "R27.12_TEST_RESULTS_AR.md",
+    "R27.14_FIREBASE_OUTBOX_FIX_AR.md",
+    "R27.14_FULL_STACK_TEST_RESULTS_AR.md",
+    "R27.15_FIXES_AR.md",
+    "R27.15_TEST_RESULTS_AR.md",
+    "R27.16_CATALOG_PURGE_ARABIC_CURRENCY_FIX_AR.md",
+    "R27.16_TEST_RESULTS_AR.md",
+    "R27.17_TEST_RESULTS_AR.md",
+    "R27.18_CHANGELOG_AR.md",
+    "R27.18_TEST_RESULTS_AR.md",
     "R27.19_CHANGELOG_AR.md",
-    "R27.19_TEST_RESULTS_AR.md"
+    "R27.19_TEST_RESULTS_AR.md",
+    "R27.20_CHANGELOG_AR.md",
+    "R27.20_TEST_RESULTS_AR.md",
+    "R27.9_CHANGELOG_AR.md",
+    "R27.9_PERFORMANCE_AUDIT_AR.md",
+    "R27.9_RELEASE_REPORT_AR.md",
+    "R27.9_TEST_RESULTS_AR.md",
+    "RAILWAY_STORAGE_SETUP_AR.md",
+    "README_AR.txt",
+    "database/README_AR.md",
+    "database/schema.json"
   ],
   "retainedTests": [
+    "full-stack-e2e.js",
     "tests/database-backup-restore-regression.js",
     "tests/firebase-rtdb-mirror-regression.js",
     "tests/load-400-concurrent.js",
@@ -64,20 +85,20 @@
     "tests/r279-speed-provider-persistence-regression.js",
     "tests/railway-volume-fallback-regression.js",
     "tests/sqlite-local-only-regression.js",
-    "tests/streaming-restore-regression.js",
-    "full-stack-e2e.js"
+    "tests/streaming-restore-regression.js"
   ],
-  "excluded": "الملفات السرية (.env/admin-auth.json ومفاتيح الاعتماد)، قواعد البيانات الحية وملفات بيانات التشغيل وnode_modules والملفات المؤقتة غير مضمنة في حزمة النشر. تبقى اختبارات التطوير والتوثيق الكامل في أرشيف المصدر منفصل.",
-  "changeSummary": "R27.19: عرض مركزي مسبق التجهيز للكتالوج من الخادم دون تخزين دائم للكتالوج في متصفح المستخدم؛ مزامنة أسعار المزودين الصحيحة تلقائياً وفق هامش الربح المحدد دون موافقة بشرية على التغييرات الطبيعية؛ منع اعتماد الأسعار الفارغة/المفقودة/الصفرية غير الموثوقة؛ إعادة التسعير والتحقق من هامش الربح وقت الطلب؛ إبقاء الطلبات التاريخية عند اختفاء الخدمة بعد تأكيدات كتالوج كاملة متكررة؛ فشل مغلق عند حفظ المزود دون تخزين دائم، مع تشفير بيانات الاعتماد والتحقق من الكتابة؛ تنسيق المبالغ حسب العملة المختارة؛ إصلاح القائمة الجانبية وإظهار الدعم وTelegram وإغلاقها عند التنقل؛ تسريع تحديد الأقسام والخدمات في أدوات الاسترداد/الاستيراد حتى 200+ اختيار باستخدام تحديث جزئي ومؤجل وSet؛ الإبقاء على الثلج؛ فصل حزمة Railway التشغيلية الصغيرة عن أرشيف المصدر والاختبارات الكامل دون حذف ملفات المصدر.",
+  "excluded": "ملفات .env وadmin-auth.json ومفاتيح الاعتماد وقواعد البيانات الحية وnode_modules وملفات البيانات المؤقتة غير مضمنة. ملفات الاختبارات والتوثيق متاحة في أرشيف المصدر الكامل فقط، وليست مطلوبة ضمن حزمة Railway التشغيلية.",
+  "changeSummary": "R27.20 is based on the working R27.18 Railway deployment configuration with reviewed R27.19 automatic pricing, 200+ category picker performance, sidebar/support, currency/refund fixes, central catalog, and durable provider storage. Separate small Railway runtime bundle from full source/tests without deleting source files.",
   "releasePolicy": {
     "appVersion": "4.0",
-    "release": "R27.19",
-    "providerPriceChanges": "Automatic for valid positive verified costs, applying configured markup; no human approval for ordinary changes.",
-    "invalidSupplierRates": "Never overwrite a previously verified rate from missing, empty, malformed, zero, or incomplete responses.",
+    "release": "R27.20",
+    "providerPriceChanges": "Automatic for valid positive verified costs with current 50% markup; no manual approval for normal changes.",
+    "invalidSupplierRates": "Never overwrite a previously trusted rate from missing, empty, malformed, zero, or incomplete responses.",
     "providerRemoval": "Disable new orders only after repeated complete supplier-catalog misses; retain historical orders.",
     "providerDurability": "Require Firebase primary or mounted Railway Volume in production; verify persisted provider state before success.",
     "customerCatalog": "Central server-side snapshot/cache; no persistent per-browser catalog storage.",
-    "snow": "Preserved on user-facing pages."
+    "sidebar": "Retain support and Telegram, close after navigation, admin last; mobile layout bounds scroll.",
+    "releasePackages": "Separate runtime-only Railway ZIP from full source archive."
   },
   "version": "4.0"
 }

@@ -1,4 +1,4 @@
-# إعداد صدى العراق R27.19 — Firebase + Railway Volume + SQLite Hot Cache
+# إعداد صدى العراق R27.20 — Firebase + Railway Volume + SQLite Hot Cache
 
 ## شكل التخزين في هذا الإصدار
 
