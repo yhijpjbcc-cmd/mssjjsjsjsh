@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.20-STABLE-RAILWAY-CATALOG-PROVIDER-20261209-01",
+  "buildId": "SADA-4.0-R27.21-BOOT-SPLASH-RECOVERY-20261209-01",
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -52,7 +52,9 @@
     "RAILWAY_STORAGE_SETUP_AR.md",
     "README_AR.txt",
     "database/README_AR.md",
-    "database/schema.json"
+    "database/schema.json",
+    "R27.21_CHANGELOG_AR.md",
+    "R27.21_TEST_RESULTS_AR.md"
   ],
   "retainedTests": [
     "full-stack-e2e.js",
@@ -85,13 +87,14 @@
     "tests/r279-speed-provider-persistence-regression.js",
     "tests/railway-volume-fallback-regression.js",
     "tests/sqlite-local-only-regression.js",
-    "tests/streaming-restore-regression.js"
+    "tests/streaming-restore-regression.js",
+    "tests/r2721-boot-cleanup-timeout-regression.js"
   ],
   "excluded": "ملفات .env وadmin-auth.json ومفاتيح الاعتماد وقواعد البيانات الحية وnode_modules وملفات البيانات المؤقتة غير مضمنة. ملفات الاختبارات والتوثيق متاحة في أرشيف المصدر الكامل فقط، وليست مطلوبة ضمن حزمة Railway التشغيلية.",
-  "changeSummary": "R27.20 is based on the working R27.18 Railway deployment configuration with reviewed R27.19 automatic pricing, 200+ category picker performance, sidebar/support, currency/refund fixes, central catalog, and durable provider storage. Separate small Railway runtime bundle from full source/tests without deleting source files.",
+  "changeSummary": "R27.21 preserves the R27.20 functionality and adds a bounded timeout to best-effort browser CacheStorage/ServiceWorker cleanup so mobile startup cannot remain indefinitely on the splash after the application runtime is ready.",
   "releasePolicy": {
     "appVersion": "4.0",
-    "release": "R27.20",
+    "release": "R27.21",
     "providerPriceChanges": "Automatic for valid positive verified costs with current 50% markup; no manual approval for normal changes.",
     "invalidSupplierRates": "Never overwrite a previously trusted rate from missing, empty, malformed, zero, or incomplete responses.",
     "providerRemoval": "Disable new orders only after repeated complete supplier-catalog misses; retain historical orders.",
@@ -100,5 +103,6 @@
     "sidebar": "Retain support and Telegram, close after navigation, admin last; mobile layout bounds scroll.",
     "releasePackages": "Separate runtime-only Railway ZIP from full source archive."
   },
-  "version": "4.0"
+  "version": "4.0",
+  "release": "R27.21"
 }
