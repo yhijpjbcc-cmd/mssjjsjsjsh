@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01",
+  "buildId": "SADA-4.0-R27.25-FIREBASE-BATCHED-IMPORT-ORDERS-SIDEBAR-20261209-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -25,6 +25,7 @@
     "CLEAN_RELEASE_MANIFEST.json"
   ],
   "documentation": [
+    "R27.25_CHANGELOG_AR.md",
     "R27.12_CATALOG_DELETE_FIX_AR.md",
     "R27.12_TEST_RESULTS_AR.md",
     "R27.11_FIREBASE_MIGRATION_AR.md",
@@ -81,7 +82,7 @@
     "tests/r2718-currency-sidebar-regression.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "fileCount": 74,
-  "changeSummary": "R27.18 centralizes the customer catalog on the server with a shared pre-warmed snapshot and removes persistent browser IndexedDB/localStorage catalog storage. Adds smart provider catalog/price synchronization safeguards: unusual provider-cost jumps are quarantined, public orders are blocked until admin review and live provider recheck, approved mapped new provider services may auto-import with the configured 50% markup, and missing services are hidden only after repeated complete supplier catalog confirmation while historical orders remain. Provider settings and encrypted API credentials are persisted in canonical providers/runtime and mirrored to Firebase; production provider mutations fail closed without Firebase or a mounted Railway Volume. Fixes encrypted provider active-state hydration and single-flight startup hydration so provider records and active selection survive SQLite cache deletion/redeploy. Normalizes selected USD/IQD display formatting without changing accounting values, fixes mobile sidebar spacing/scroll/close-on-navigation while retaining Telegram links and putting Admin last among navigation actions, and preserves the global snow feature. Includes regression tests for central catalog, pricing, provider durability, currency/sidebar/snow, and a full-stack fake-Firebase redeploy test proving provider credential and active selection persistence.",
+  "fileCount": 75,
+  "changeSummary": "R27.18 centralizes the customer catalog on the server with a shared pre-warmed snapshot and removes persistent browser IndexedDB/localStorage catalog storage. Adds smart provider catalog/price synchronization safeguards: unusual provider-cost jumps are quarantined, public orders are blocked until admin review and live provider recheck, approved mapped new provider services may auto-import with the configured 50% markup, and missing services are hidden only after repeated complete supplier catalog confirmation while historical orders remain. Provider settings and encrypted API credentials are persisted in canonical providers/runtime and mirrored to Firebase; production provider mutations fail closed without Firebase or a mounted Railway Volume. Fixes encrypted provider active-state hydration and single-flight startup hydration so provider records and active selection survive SQLite cache deletion/redeploy. Normalizes selected USD/IQD display formatting without changing accounting values, fixes mobile sidebar spacing/scroll/close-on-navigation while retaining Telegram links and putting Admin last among navigation actions, and preserves the global snow feature. Includes regression tests for central catalog, pricing, provider durability, currency/sidebar/snow, and a full-stack fake-Firebase redeploy test proving provider credential and active selection persistence. R27.25 adds bounded 100-service Firebase outbox PATCH batches for large provider catalog imports with a route-specific bounded acknowledgement window; retains the durable outbox and verifies service/category rows before success. It removes the customer-facing orders full-ledger scan from the hot GET route, adds a short account/role-scoped HTTP response cache invalidated on order mutations, and records timings for slow or failing orders reads. The mobile sidebar now places My Orders visibly near the top, hides the decorative banner on narrow screens, and keeps Admin as the final navigation entry after dynamic items. Regression coverage includes account-scoped orders reads, 205-service multi-PATCH provider import, immediate catalog/category/description visibility, provider persistence after restart, and final admin navigation order.",
   "version": "4.0"
 }

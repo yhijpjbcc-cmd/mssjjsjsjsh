@@ -1,7 +1,7 @@
 {
   "appName": "صدى العراق",
   "version": "4.0",
-  "buildId": "SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01",
+  "buildId": "SADA-4.0-R27.25-FIREBASE-BATCHED-IMPORT-ORDERS-SIDEBAR-20261209-01",
   "currency": "USD",
   "exchangeRate": 1250,
   "fixedRecharge": "AsiaCell: 5,000 IQD = 3 USD; wallet accounting unit remains 1 USD = 1,250 IQD",

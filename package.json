@@ -18,7 +18,7 @@
   "engines": {
     "node": "22.23.0"
   },
-  "buildId": "SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01",
+  "buildId": "SADA-4.0-R27.25-FIREBASE-BATCHED-IMPORT-ORDERS-SIDEBAR-20261209-01",
   "dependencies": {
     "google-auth-library": "11.3.4"
   },
