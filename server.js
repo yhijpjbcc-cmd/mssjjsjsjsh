@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.26-REFRESH-AND-SCOPED-DELETE-20261209-01';
+const BUILD_ID = 'SADA-4.0-R27.27-FAST-REFRESH-BOOT-GUARD-20261209-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -684,7 +684,6 @@ function localOrderRowsForUser(username) {
   return rows ? [...rows.values()] : [];
 }
 const ORDER_USER_SNAPSHOT_READ_CACHE = new Map();
-const USER_ORDERS_HTTP_RESPONSE_CACHE = new Map();
 function readCachedOrderSnapshot(username) {
   const owner = String(username || '').trim(), key = owner.toLowerCase();
   const cached = ORDER_USER_SNAPSHOT_READ_CACHE.get(key);
@@ -696,7 +695,7 @@ function readCachedOrderSnapshot(username) {
 function invalidateOrderSnapshotReadCache(rows) {
   for (const row of Array.isArray(rows) ? rows : []) {
     const owner = getOrderOwner(row).trim().toLowerCase();
-    if (owner) { ORDER_USER_SNAPSHOT_READ_CACHE.delete(owner); USER_ORDERS_HTTP_RESPONSE_CACHE.delete(owner+'|user'); USER_ORDERS_HTTP_RESPONSE_CACHE.delete(owner+'|admin'); }
+    if (owner) ORDER_USER_SNAPSHOT_READ_CACHE.delete(owner);
   }
 }
 function readJSON(file, fallback) {
@@ -714,7 +713,6 @@ function writeJSON(file, value) {
     // the durable legacy ledger so each request does not re-read/parse all users' orders.
     ORDER_LEDGER_OWNER_INDEX = buildOrderLedgerOwnerIndex(value);
     ORDER_LEDGER_INDEX_SIGNATURE = orderLedgerFileSignature();
-    if(typeof USER_ORDERS_HTTP_RESPONSE_CACHE!=='undefined')USER_ORDERS_HTTP_RESPONSE_CACHE.clear();
   }
   if(SITE_SERVICE_ID_FILES.has(String(file)))SITE_SERVICE_IDS_DIRTY=true;
 }
@@ -11957,13 +11955,6 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/admin/services/import-multi'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    // Provider catalogue batches can carry hundreds of service records in one
-    // Firebase multi-location PATCH.  The previous 12s response-wide flush
-    // deadline aborted otherwise-valid writes and surfaced `This operation was
-    // aborted` after the local SQLite transaction had already committed.
-    // Keep the write acknowledgement strict (Firebase must confirm it), but give
-    // this non-financial catalogue operation a bounded, route-specific deadline.
-    res._firebaseCommitTimeoutMs=90000;
     let b;try{b=await bodyJSON(req,32*1024*1024);}catch(e){return json(res,e.statusCode||400,{ok:false,error:e.message||'بيانات الاستيراد غير صالحة.'});}
     try{
       const result=await importProviderCatalogBulk(b,String(session(req)?.username||ADMIN_USER));
@@ -11974,9 +11965,6 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/admin/services/import'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
-    // The legacy/manual import endpoint uses the same durable Firebase outbox.
-    // Never shorten its remote commit acknowledgement to the global 12s default.
-    res._firebaseCommitTimeoutMs=90000;
     // Provider catalogue additions are manual-only: the admin selects and reviews
     // each row in the importer, then confirms the upload. The server accepts a
     // bounded batch, never imports anything automatically, and remains idempotent
@@ -13328,15 +13316,14 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/user/orders' && req.method==='GET'){
     const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
-    const username=String(s.username||''),httpCacheKey=username.trim().toLowerCase()+'|'+String(s.role||'user');
-    const cachedHttp=USER_ORDERS_HTTP_RESPONSE_CACHE.get(httpCacheKey);
-    if(cachedHttp&&Date.now()-cachedHttp.at<1000)return json(res,200,cachedHttp.value);
+    const username=String(s.username||'');
     let warning='',syncPending=false;
-    // Listing a user's orders must remain a hot-cache read. Legacy public-number repair
-    // used to trigger a full Firebase orders scan on every page open when even one
-    // historical row lacked a public number; assign numbers during order creation or
-    // an explicit maintenance job instead of blocking the customer-facing GET route.
     let snapshot=cachedOrdersForUser(username);
+    try{
+      const needsScan=snapshot.orders.some(row=>!validPublicOrderNo(row?.publicOrderNo||row?.publicOrderNumber));
+      await ensurePublicOrderCounter({forceScan:needsScan});
+      if(needsScan)snapshot=cachedOrdersForUser(username);
+    }catch(sequenceError){warning='تعذر تحديث أرقام الطلبات حالياً؛ نحتفظ بالسجلات كما هي ونحاول مجدداً. '+String(sequenceError.message||sequenceError).slice(0,100);}
     const syncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase())||{lastAt:0,lastError:''};
     const shouldSync=!LOCAL_DATABASE_PRIMARY&&(!syncState.lastAt||Date.now()-syncState.lastAt>=USER_ORDER_REMOTE_SYNC_TTL_MS);
     let syncPromise=null;
@@ -13351,10 +13338,7 @@ async function routeAPI(req,res,urlObj){
     // Provider status checks run separately and update the archive for the next refresh.
     scheduleUserProviderStatusRefresh(username,orders);
     const visibleOrders=s.role==='admin'?orders:orders.map(publicUserOrderRow).filter(Boolean);
-    const responseValue={ok:true,orders:visibleOrders,refreshedProviderStatuses:0,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',cacheUpdatedAt:String(snapshot.updatedAt||''),syncPending:!!syncPending,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':DATA_IS_PERSISTENT?'persistent-volume':'release-local',persistentStorageConfigured:isStructuredDataPersistent(),warning:warning||undefined};
-    if(USER_ORDERS_HTTP_RESPONSE_CACHE.size>1000)USER_ORDERS_HTTP_RESPONSE_CACHE.clear();
-    USER_ORDERS_HTTP_RESPONSE_CACHE.set(httpCacheKey,{at:Date.now(),value:responseValue});
-    return json(res,200,responseValue);
+    return json(res,200,{ok:true,orders:visibleOrders,refreshedProviderStatuses:0,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',cacheUpdatedAt:String(snapshot.updatedAt||''),syncPending:!!syncPending,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':DATA_IS_PERSISTENT?'persistent-volume':'release-local',persistentStorageConfigured:isStructuredDataPersistent(),warning:warning||undefined});
   }
   if(p==='/api/user/summary' && req.method==='GET'){
     const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
@@ -14304,12 +14288,17 @@ function serveStatic(req,res,urlObj){
     staticRecord(file,st,ext,(readErr,record)=>{
       if(readErr)return json(res,404,{error:'Not found'});
       res.setHeader('Content-Type',MIME[ext]||'application/octet-stream');res.setHeader('Last-Modified',record.lastModified);res.setHeader('Vary','Accept-Encoding');
-      // The application shell and executable assets must be revalidated on every use,
-      // but the browser may retain the last copy and receive a tiny 304 response when unchanged.
-      // CDN/proxy caches are still bypassed so a newly deployed shell is fetched from this server.
-      const forceFresh=['.html','.js','.css','.json','.webmanifest'].includes(ext);
-      res.setHeader('Cache-Control',forceFresh?'no-cache, must-revalidate, max-age=0':'public, max-age=300, must-revalidate');
+      // HTML is safely revalidated on every navigation: an unchanged page returns 304,
+      // while a newly deployed release changes the ETag and delivers the new HTML immediately.
+      // Executable assets remain force-fresh; immutable media remains cacheable.
+      const revalidateHtml=ext==='.html';
+      const forceFresh=['.js','.css','.json','.webmanifest'].includes(ext);
+      const cacheControl=forceFresh
+        ? 'no-store, no-cache, must-revalidate, max-age=0'
+        : (revalidateHtml?'no-cache, max-age=0, must-revalidate':'public, max-age=300, must-revalidate');
+      res.setHeader('Cache-Control',cacheControl);
       if(forceFresh){res.setHeader('CDN-Cache-Control','no-store');res.setHeader('Surrogate-Control','no-store');res.setHeader('Pragma','no-cache');res.setHeader('Expires','0');}
+      else if(revalidateHtml){res.setHeader('CDN-Cache-Control','no-cache');res.setHeader('Surrogate-Control','no-cache');}
       let body=record.raw,encoding='';const ae=String(req.headers['accept-encoding']||'');
       if(record.br&&/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.br;encoding='br';}
       else if(record.gzip&&/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.gzip;encoding='gzip';}
@@ -14318,8 +14307,8 @@ function serveStatic(req,res,urlObj){
       if(!record.etags[etagKey])record.etags[etagKey]='"'+crypto.createHash('sha1').update(body).digest('hex')+'"';
       const selectedEtag=record.etags[etagKey];res.setHeader('ETag',selectedEtag);
       const inm=String(req.headers['if-none-match']||'');const ims=String(req.headers['if-modified-since']||'');
-      if(inm&&(inm.split(',').map(x=>x.trim()).includes(selectedEtag)||inm.trim()==='*')){res.statusCode=304;return res.end();}
-      if(!inm&&ims&&Number.isFinite(Date.parse(ims))&&Math.floor(st.mtimeMs/1000)<=Math.floor(Date.parse(ims)/1000)){res.statusCode=304;return res.end();}
+      if(!forceFresh&&inm&&(inm.split(',').map(x=>x.trim()).includes(selectedEtag)||inm.trim()==='*')){res.statusCode=304;return res.end();}
+      if(!forceFresh&&!inm&&ims&&Number.isFinite(Date.parse(ims))&&Math.floor(st.mtimeMs/1000)<=Math.floor(Date.parse(ims)/1000)){res.statusCode=304;return res.end();}
       if(encoding)res.setHeader('Content-Encoding',encoding);
       res.statusCode=200;res.setHeader('Content-Length',String(body.length));
       if(req.method==='HEAD')return res.end();
@@ -14849,23 +14838,8 @@ async function importProviderCatalogBulk(payload,actor='admin'){
         const invalidKeyPath=firstInvalidSQLiteObjectKey(patchValue,patchPath);
         if(invalidKeyPath)throw Object.assign(new Error('مفتاح JSON غير صالح لـ SQLite عند '+invalidKeyPath+'؛ تم إيقاف الحفظ قبل إرسال أي تعديل.'),{statusCode:422});
       }
-      // Split large provider imports into bounded multi-location PATCH rows.
-      // Each row is atomically applied to SQLite together with its Firebase outbox entry.
-      // This avoids a single megabyte-scale PATCH timing out on slower Railway/Firebase links.
-      const servicePatchEntries=Object.entries(remotePatch).filter(([key])=>key.startsWith('services/'));
-      const otherPatchEntries=Object.entries(remotePatch).filter(([key])=>!key.startsWith('services/'));
-      const PATCH_CHUNK_SIZE=100;
-      const patchBatches=[];
-      for(let i=0;i<servicePatchEntries.length;i+=PATCH_CHUNK_SIZE){
-        patchBatches.push(Object.fromEntries(servicePatchEntries.slice(i,i+PATCH_CHUNK_SIZE)));
-      }
-      if(otherPatchEntries.length)patchBatches.push(Object.fromEntries(otherPatchEntries));
-      if(!patchBatches.length)throw new Error('لم تُنشأ أي دفعة صالحة للمزامنة.');
-      for(const [batchIndex,batch] of patchBatches.entries()){
-        await firebasePatchJsonSilent('',batch,90000);
-        firebasePatchAccepted=true;
-        console.info('[CATALOG_IMPORT_BATCH_QUEUED]',JSON.stringify({batch:batchIndex+1,batches:patchBatches.length,paths:Object.keys(batch).length,services:Object.keys(batch).filter(key=>key.startsWith('services/')).length}));
-      }
+      // One multi-location PATCH and one catalog read-back for the complete selected set.
+      await firebasePatchJsonSilent('',remotePatch,90000);firebasePatchAccepted=true;
       const [remoteServicesAfter,remoteMetaAfter,remoteOrderAfter,remoteVersionAfter]=await Promise.all([
         firebaseGetJson('services',60000),firebaseGetJson('categoryMeta',45000),firebaseGetJson('settings/catalogOrder',25000),firebaseGetJson('settings/svcsVersion',15000)
       ]);
@@ -14878,7 +14852,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
       CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;CATALOG_FIREBASE_READY=true;
       invalidateCatalogSnapshotCache();
       try{purgeCatalogServiceSnapshots()}catch(_){}
-      return {added,updated,restoredArchived,skipped,total:serviceKeys.length,sections:categoryMembership.size,serviceKeys,verified:true,sqliteVerified:true,storage:'sqlite',verificationMode:'chunked-multi-location-patch-and-sqlite-readback',checkedAt:nowISO()};
+      return {added,updated,restoredArchived,skipped,total:serviceKeys.length,sections:categoryMembership.size,serviceKeys,verified:true,sqliteVerified:true,storage:'sqlite',verificationMode:'single-bulk-patch-and-catalog-readback',checkedAt:nowISO()};
     }catch(e){
       try{
         if(firebasePatchAccepted)await reloadLocalCatalogFromSQLite();
@@ -14908,13 +14882,12 @@ const server=http.createServer(async (req,res)=>{
     res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
     if(res._forwardedProto==='https') res.setHeader('Strict-Transport-Security','max-age=15552000; includeSubDomains');
     const u=new URL(req.url,`http://${req.headers.host||'localhost'}`);
-    if(/^\/api\/(?:catalog(?:\/|$)|admin\/catalog(?:\/|$))/.test(u.pathname)||u.pathname==='/api/user/orders'){
+    if(/^\/api\/(?:catalog(?:\/|$)|admin\/catalog(?:\/|$))/.test(u.pathname)){
       res.once('finish',()=>{
         const durationMs=Number(process.hrtime.bigint()-requestStartedAt)/1e6;
         if(res.statusCode>=500||durationMs>=1200){
           const mem=process.memoryUsage();
-          const marker=u.pathname==='/api/user/orders'?'[USER_ORDERS_HTTP_DIAGNOSTIC]':'[CATALOG_HTTP_DIAGNOSTIC]';
-          console.warn(marker,JSON.stringify({method:req.method,path:u.pathname,status:res.statusCode,durationMs:Number(durationMs.toFixed(1)),rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1)),buildId:BUILD_ID}));
+          console.warn('[CATALOG_HTTP_DIAGNOSTIC]',JSON.stringify({method:req.method,path:u.pathname,status:res.statusCode,durationMs:Number(durationMs.toFixed(1)),rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1)),buildId:BUILD_ID}));
         }
       });
     }
@@ -14959,11 +14932,7 @@ async function initializeFirebaseMirrorForRuntime(){
     db:LOCAL_DB,
     databaseUrl:FIREBASE_DATABASE_URL,
     ...firebaseCredentialInput(),
-    // A large provider catalogue write is a single Firebase REST PATCH.  A 20s
-    // default repeatedly aborted this request on slower connections even though
-    // the same write was already durably queued in SQLite.  Keep a finite bound,
-    // configurable by Railway, and allow up to 60s for the remote acknowledgement.
-    requestTimeoutMs:Math.max(5000,Math.min(60000,Number(process.env.SADA_FIREBASE_REQUEST_TIMEOUT_MS)||60000)),
+    requestTimeoutMs:Math.max(5000,Math.min(60000,Number(process.env.SADA_FIREBASE_REQUEST_TIMEOUT_MS)||20000)),
     scheduledFlushMs:Math.max(100,Math.min(5000,Number(process.env.SADA_FIREBASE_FLUSH_INTERVAL_MS)||180)),
     maxFlushBatch:Math.max(1,Math.min(250,Number(process.env.SADA_FIREBASE_MAX_FLUSH_BATCH)||40))
   });
@@ -15003,10 +14972,7 @@ process.once('SIGINT',()=>gracefulServerShutdown('SIGINT'));
 if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   // Netlify Functions invoke this HTTP server through serverless-http; never open a long-lived port.
   server.sadaReady=initializeFirebaseMirrorForRuntime().then(()=>Promise.allSettled([ensureProviderRuntimeHydrated(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]));
-}else initializeFirebaseMirrorForRuntime().then(async()=>{
-  await ensureProviderRuntimeHydrated();
-  console.log('[PROVIDER_RUNTIME_READY] Provider settings and encrypted credentials hydrated before HTTP listen.');
-  return server.listen(PORT,'0.0.0.0',()=>{
+}else initializeFirebaseMirrorForRuntime().then(()=>server.listen(PORT,'0.0.0.0',()=>{
   console.log(`${APP_NAME} v${APP_VERSION} build ${BUILD_ID} running on port ${PORT}`);
   if(databaseBackupBotConfig().token)startDatabaseBotPolling();
   startDatabaseAutomationScheduler();
@@ -15090,7 +15056,7 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   }
   if(!process.env.SADA_ENCRYPTION_KEY && !telegramEncryptionReady()) console.warn('SECURITY WARNING: could not create a stable encryption key; set a strong fixed SESSION_SECRET or attach persistent Railway storage.');
   // Bind HTTP before any remote SQLite hydration so saved sessions respond immediately.
-  Promise.allSettled([hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
+  Promise.allSettled([ensureProviderRuntimeHydrated(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]).then(()=>{
     // The bundled Base44 dump was removed from this release. Only the explicitly configured SQLite is used.
     if(process.env.NODE_ENV!=='test'){
       setTimeout(()=>{runRecentOrderCacheSync().catch(()=>{});runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},2500).unref();
@@ -15098,8 +15064,7 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
       setInterval(()=>{runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},60*1000).unref();
     }
   });
-  });
-}).catch(error=>{
+})).catch(error=>{
   console.error('[FIREBASE_REQUIRED_STARTUP_FAILED]',String(error?.stack||error?.message||error).slice(0,1800));
   process.exit(1);
 });

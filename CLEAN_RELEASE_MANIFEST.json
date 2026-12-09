@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.26-REFRESH-AND-SCOPED-DELETE-20261209-01",
+  "buildId": "SADA-4.0-R27.27-FAST-REFRESH-BOOT-GUARD-20261209-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -25,8 +25,6 @@
     "CLEAN_RELEASE_MANIFEST.json"
   ],
   "documentation": [
-    "R27.26_CHANGELOG_AR.md",
-    "R27.25_CHANGELOG_AR.md",
     "R27.12_CATALOG_DELETE_FIX_AR.md",
     "R27.12_TEST_RESULTS_AR.md",
     "R27.11_FIREBASE_MIGRATION_AR.md",
@@ -52,8 +50,6 @@
     "R27.18_TEST_RESULTS_AR.md"
   ],
   "retainedTests": [
-    "tests/r2726-selected-delete-scope-regression.js",
-    "tests/r2726-refresh-selected-delete-regression.js",
     "tests/database-backup-restore-regression.js",
     "tests/firebase-rtdb-mirror-regression.js",
     "tests/load-400-concurrent.js",
@@ -82,10 +78,11 @@
     "tests/r2718-central-catalog-regression.js",
     "tests/r2718-pricing-protection-regression.js",
     "tests/r2718-provider-persistence-regression.js",
-    "tests/r2718-currency-sidebar-regression.js"
+    "tests/r2718-currency-sidebar-regression.js",
+    "tests/r2727-boot-cleanup-timeout-runtime.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
   "fileCount": 75,
-  "changeSummary": "R27.26 focuses on safe fast refresh and scoped administration deletes. The preboot cache/service-worker cleanup no longer blocks splash dismissal indefinitely: the application shell is revealed after a 1.5-second cap while cleanup continues in the background. After runtime readiness, the client performs a non-blocking no-store /api/release check and performs at most one fresh URL navigation if the deployed build does not match the document. HTML/JS/CSS/JSON use browser no-cache + must-revalidate with content ETags: unchanged files return a lightweight 304, while changed files return 200; CDN/proxy caching is disabled for these application files. /api/release remains no-store. The admin delete manager requires an explicit platform plus category for section-wide service deletion and submits the scope to the server-validated delete-services endpoint; selected keys are validated against the active platform/provider/category scope. The full-catalog purge remains a separate, confirmed operation. Regression tests preserve users, balances, orders and ledgers while verifying no collateral cross-platform/provider deletions. The available historical R27.18/R27.25 files contain the globe/region flags block with the Iraq flag but do not expose a separate Iraq map navigation item; no unverified map link is invented.",
+  "changeSummary": "R27.27 refresh/boot reliability: bound the legacy CacheStorage/Service Worker cleanup wait to 1.8 seconds so a stalled browser cleanup cannot strand the startup splash; serve the application HTML with no-cache conditional revalidation and a content ETag so unchanged refreshes return 304 without retransmitting the full HTML, while changed deployments return 200 with the new release. Railway build/start commands, Node engine, health check, pre-deploy backup, application data model, and the 25-file deployment layout remain unchanged. R27.18 centralizes the customer catalog on the server with a shared pre-warmed snapshot and removes persistent browser IndexedDB/localStorage catalog storage. Adds smart provider catalog/price synchronization safeguards: unusual provider-cost jumps are quarantined, public orders are blocked until admin review and live provider recheck, approved mapped new provider services may auto-import with the configured 50% markup, and missing services are hidden only after repeated complete supplier catalog confirmation while historical orders remain. Provider settings and encrypted API credentials are persisted in canonical providers/runtime and mirrored to Firebase; production provider mutations fail closed without Firebase or a mounted Railway Volume. Fixes encrypted provider active-state hydration and single-flight startup hydration so provider records and active selection survive SQLite cache deletion/redeploy. Normalizes selected USD/IQD display formatting without changing accounting values, fixes mobile sidebar spacing/scroll/close-on-navigation while retaining Telegram links and putting Admin last among navigation actions, and preserves the global snow feature. Includes regression tests for central catalog, pricing, provider durability, currency/sidebar/snow, and a full-stack fake-Firebase redeploy test proving provider credential and active selection persistence.",
   "version": "4.0"
 }
