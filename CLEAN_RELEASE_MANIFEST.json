@@ -1,5 +1,5 @@
 {
-  "buildId": "SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01",
+  "buildId": "SADA-4.0-R27.22-ORDERS-DELTA-CACHE-FAST-PICKER-20261209-01",
   "runtime": [
     ".node-version",
     "Procfile",
@@ -25,6 +25,7 @@
     "CLEAN_RELEASE_MANIFEST.json"
   ],
   "documentation": [
+    "R27.22_CHANGELOG_AR.md",
     "R27.12_CATALOG_DELETE_FIX_AR.md",
     "R27.12_TEST_RESULTS_AR.md",
     "R27.11_FIREBASE_MIGRATION_AR.md",
@@ -78,10 +79,11 @@
     "tests/r2718-central-catalog-regression.js",
     "tests/r2718-pricing-protection-regression.js",
     "tests/r2718-provider-persistence-regression.js",
-    "tests/r2718-currency-sidebar-regression.js"
+    "tests/r2718-currency-sidebar-regression.js",
+    "tests/r2722-orders-delta-and-picker-regression.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "fileCount": 74,
-  "changeSummary": "R27.18 centralizes the customer catalog on the server with a shared pre-warmed snapshot and removes persistent browser IndexedDB/localStorage catalog storage. Adds smart provider catalog/price synchronization safeguards: unusual provider-cost jumps are quarantined, public orders are blocked until admin review and live provider recheck, approved mapped new provider services may auto-import with the configured 50% markup, and missing services are hidden only after repeated complete supplier catalog confirmation while historical orders remain. Provider settings and encrypted API credentials are persisted in canonical providers/runtime and mirrored to Firebase; production provider mutations fail closed without Firebase or a mounted Railway Volume. Fixes encrypted provider active-state hydration and single-flight startup hydration so provider records and active selection survive SQLite cache deletion/redeploy. Normalizes selected USD/IQD display formatting without changing accounting values, fixes mobile sidebar spacing/scroll/close-on-navigation while retaining Telegram links and putting Admin last among navigation actions, and preserves the global snow feature. Includes regression tests for central catalog, pricing, provider durability, currency/sidebar/snow, and a full-stack fake-Firebase redeploy test proving provider credential and active selection persistence.",
+  "fileCount": 76,
+  "changeSummary": "R27.18 centralizes the customer catalog on the server with a shared pre-warmed snapshot and removes persistent browser IndexedDB/localStorage catalog storage. Adds smart provider catalog/price synchronization safeguards: unusual provider-cost jumps are quarantined, public orders are blocked until admin review and live provider recheck, approved mapped new provider services may auto-import with the configured 50% markup, and missing services are hidden only after repeated complete supplier catalog confirmation while historical orders remain. Provider settings and encrypted API credentials are persisted in canonical providers/runtime and mirrored to Firebase; production provider mutations fail closed without Firebase or a mounted Railway Volume. Fixes encrypted provider active-state hydration and single-flight startup hydration so provider records and active selection survive SQLite cache deletion/redeploy. Normalizes selected USD/IQD display formatting without changing accounting values, fixes mobile sidebar spacing/scroll/close-on-navigation while retaining Telegram links and putting Admin last among navigation actions, and preserves the global snow feature. Includes regression tests for central catalog, pricing, provider durability, currency/sidebar/snow, and a full-stack fake-Firebase redeploy test proving provider credential and active selection persistence. R27.22 adds per-account browser snapshots for customer orders with a session-bound delta endpoint that returns only new or changed public order rows, while retaining a full first-visit fetch; search and filters run locally, initial order rendering is capped at 30 cards with progressive expansion, service lookup is indexed by ID/name, and mobile service pickers render 30 rows per batch (48 on larger screens). The new authenticated delta endpoint is covered by full-stack fake-Firebase tests.",
   "version": "4.0"
 }

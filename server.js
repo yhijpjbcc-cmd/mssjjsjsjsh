@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01';
+const BUILD_ID = 'SADA-4.0-R27.22-ORDERS-DELTA-CACHE-FAST-PICKER-20261209-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -857,7 +857,12 @@ function publicUserOrderRow(order){
   const publicNo=/^[1-9]\d{0,8}$/.test(rawPublicNo)?String(Number(rawPublicNo)):'';
   out.publicOrderNo=publicNo;out.publicOrderNumber=publicNo;
   for(const key of ['providerId','provider_id','providerName','providerServiceId','provider_service_id','smmpartyId','sourceProviderId','providerRateUsd','provider_rate_usd','smmRateUsd','smmRate','baseProviderRateUsd','basePrice','markupPct','actualMarkupPct','profitMarginPct','providerCostUsd','providerCostIQD','provider_cost_usd','provider_cost_iqd','grossProfitUsd','grossProfitIQD','providerRaw','providerResponse','providerHttpStatus','providerDiagnostic','providerErrorCode'])delete out[key];
-  delete out.providerTrackingToken;delete out.provider_tracking_token;delete out._firebaseKey;delete out.firebaseKey;return out;
+  delete out.providerTrackingToken;delete out.provider_tracking_token;delete out._firebaseKey;delete out.firebaseKey;
+  // A public, deterministic revision lets a browser request only new/changed orders.
+  // It is calculated after private provider fields have been removed.
+  delete out.syncVersion;
+  out.syncVersion=crypto.createHash('sha256').update(JSON.stringify(out)).digest('hex').slice(0,32);
+  return out;
 }
 
 function normalizeCatalogLabel(value){
@@ -3811,6 +3816,33 @@ function scheduleUserProviderStatusRefresh(username,orders){
     for(let i=0;i<candidates.length;i+=2)await Promise.allSettled(candidates.slice(i,i+2).map(runOne));
   })().catch(error=>console.warn('[USER_ORDER_STATUS_REFRESH]',String(error?.message||error).slice(0,140))).finally(()=>USER_ORDER_STATUS_REFRESH.delete(key));
   USER_ORDER_STATUS_REFRESH.set(key,task);
+}
+async function buildUserOrdersSnapshotForSession(s,options={}){
+  const username=String(s?.username||'').trim();
+  if(!username)return {orders:[],refreshedProviderStatuses:0,source:'empty',cacheUpdatedAt:'',syncPending:false,storageMode:DATA_STORAGE_MODE,persistentStorageConfigured:isStructuredDataPersistent()};
+  let warning='',syncPending=false;
+  let snapshot=cachedOrdersForUser(username);
+  try{
+    const needsScan=snapshot.orders.some(row=>!validPublicOrderNo(row?.publicOrderNo||row?.publicOrderNumber));
+    // Reading orders must not read the global Firebase order tree or counter on every page open.
+    // A repair scan is only needed when one of this user's cached rows is missing a public number.
+    if(needsScan){await ensurePublicOrderCounter({forceScan:true});snapshot=cachedOrdersForUser(username);}
+  }catch(sequenceError){warning='تعذر تحديث أرقام الطلبات حالياً؛ نحتفظ بالسجلات كما هي ونحاول مجدداً. '+String(sequenceError.message||sequenceError).slice(0,100);}
+  const syncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase())||{lastAt:0,lastError:''};
+  const shouldSync=!LOCAL_DATABASE_PRIMARY&&(!syncState.lastAt||Date.now()-syncState.lastAt>=USER_ORDER_REMOTE_SYNC_TTL_MS);
+  let syncPromise=null;
+  if(shouldSync){syncPromise=syncUserOrdersFromSQLite(username).catch(error=>{warning='تعذر تحديث نسخة الطلبات من المصدر البعيد حالياً؛ عُرضت آخر نسخة محفوظة. '+String(error?.message||error).slice(0,90);return {ok:false,error:String(error?.message||error)};});syncPending=true;}
+  // Only a first full page load waits briefly for an empty cloud cache. Delta polls never wait.
+  if(options.waitForInitialSync===true&&!LOCAL_DATABASE_PRIMARY&&!snapshot.orders.length&&syncPromise){await Promise.race([syncPromise,new Promise(resolve=>setTimeout(resolve,1800))]);snapshot=cachedOrdersForUser(username);}
+  else if(options.waitForDeltaSync===true&&!LOCAL_DATABASE_PRIMARY&&syncPromise){await Promise.race([syncPromise,new Promise(resolve=>setTimeout(resolve,650))]);snapshot=cachedOrdersForUser(username);}
+  const latestSyncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase());
+  if(!LOCAL_DATABASE_PRIMARY&&latestSyncState?.lastError&&!warning)warning='تعذر تحديث المصدر البعيد في آخر محاولة؛ نحتفظ بالسجل المحفوظ ونعيد المحاولة تلقائياً.';
+  const byId=new Map();
+  for(const order of snapshot.orders){const id=getOrderIdentity(order);if(!id||getOrderOwner(order).toLowerCase()!==username.toLowerCase())continue;byId.set(id,{...order,id,user:username,_k:String(order._firebaseKey||order.firebaseKey||order._k||'')});}
+  const orders=[...byId.values()].sort((a,b)=>(Date.parse(b.updatedAt||b.createdAt||0)||0)-(Date.parse(a.updatedAt||a.createdAt||0)||0)).slice(0,500);
+  scheduleUserProviderStatusRefresh(username,orders);
+  const visibleOrders=s.role==='admin'?orders.map(row=>{const out={...row};delete out.syncVersion;out.syncVersion=crypto.createHash('sha256').update(JSON.stringify(out)).digest('hex').slice(0,32);return out;}):orders.map(publicUserOrderRow).filter(Boolean);
+  return {orders:visibleOrders,refreshedProviderStatuses:0,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',cacheUpdatedAt:String(snapshot.updatedAt||''),syncPending:!!syncPending,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':DATA_IS_PERSISTENT?'persistent-volume':'release-local',persistentStorageConfigured:isStructuredDataPersistent(),warning:warning||undefined};
 }
 async function runRecentOrderCacheSync(){
   if(LOCAL_DATABASE_PRIMARY||RECENT_ORDER_CACHE_SYNC_RUNNING||SHUTDOWN_STARTED||!FIREBASE_DATABASE_URL)return;
@@ -13316,29 +13348,23 @@ async function routeAPI(req,res,urlObj){
   }
   if(p==='/api/user/orders' && req.method==='GET'){
     const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
-    const username=String(s.username||'');
-    let warning='',syncPending=false;
-    let snapshot=cachedOrdersForUser(username);
-    try{
-      const needsScan=snapshot.orders.some(row=>!validPublicOrderNo(row?.publicOrderNo||row?.publicOrderNumber));
-      await ensurePublicOrderCounter({forceScan:needsScan});
-      if(needsScan)snapshot=cachedOrdersForUser(username);
-    }catch(sequenceError){warning='تعذر تحديث أرقام الطلبات حالياً؛ نحتفظ بالسجلات كما هي ونحاول مجدداً. '+String(sequenceError.message||sequenceError).slice(0,100);}
-    const syncState=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase())||{lastAt:0,lastError:''};
-    const shouldSync=!LOCAL_DATABASE_PRIMARY&&(!syncState.lastAt||Date.now()-syncState.lastAt>=USER_ORDER_REMOTE_SYNC_TTL_MS);
-    let syncPromise=null;
-    if(shouldSync){syncPromise=syncUserOrdersFromSQLite(username).catch(error=>{warning='تعذر تحديث نسخة الطلبات من المصدر البعيد حالياً؛ عُرضت آخر نسخة محفوظة. '+String(error?.message||error).slice(0,90);return {ok:false,error:String(error?.message||error)};});syncPending=true;}
-    // Read the locally hydrated Firebase cache; do not re-query the cloud on every customer page open.
-    if(!LOCAL_DATABASE_PRIMARY&&!snapshot.orders.length&&syncPromise){await Promise.race([syncPromise,new Promise(resolve=>setTimeout(resolve,1800))]);snapshot=cachedOrdersForUser(username);}
-    const state=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase());
-    if(!LOCAL_DATABASE_PRIMARY&&state?.lastError&&!warning)warning='تعذر تحديث المصدر البعيد في آخر محاولة؛ نحتفظ بالسجل المحفوظ ونعيد المحاولة تلقائياً.';
-    const byId=new Map();
-    for(const order of snapshot.orders){const id=getOrderIdentity(order);if(!id||getOrderOwner(order).toLowerCase()!==username.toLowerCase())continue;byId.set(id,{...order,id,user:username,_k:String(order._firebaseKey||order.firebaseKey||order._k||'')});}
-    const orders=[...byId.values()].sort((a,b)=>(Date.parse(b.updatedAt||b.createdAt||0)||0)-(Date.parse(a.updatedAt||a.createdAt||0)||0)).slice(0,500);
-    // Provider status checks run separately and update the archive for the next refresh.
-    scheduleUserProviderStatusRefresh(username,orders);
-    const visibleOrders=s.role==='admin'?orders:orders.map(publicUserOrderRow).filter(Boolean);
-    return json(res,200,{ok:true,orders:visibleOrders,refreshedProviderStatuses:0,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',cacheUpdatedAt:String(snapshot.updatedAt||''),syncPending:!!syncPending,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':DATA_IS_PERSISTENT?'persistent-volume':'release-local',persistentStorageConfigured:isStructuredDataPersistent(),warning:warning||undefined});
+    const data=await buildUserOrdersSnapshotForSession(s,{waitForInitialSync:true});
+    return json(res,200,{ok:true,...data});
+  }
+  if(p==='/api/user/orders/changes' && req.method==='POST'){
+    const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
+    const body=await bodyJSON(req,128*1024),knownRows=body?.knownOrders;
+    if(!Array.isArray(knownRows))return json(res,422,{ok:false,error:'قائمة الطلبات المعروفة غير صالحة'});
+    if(knownRows.length>500)return json(res,422,{ok:false,error:'يمكن مزامنة 500 طلب كحد أقصى في المرة الواحدة'});
+    const known=new Map();
+    for(const item of knownRows){
+      if(!item||typeof item!=='object'||Array.isArray(item))continue;
+      const id=String(item.id||'').trim(),version=String(item.syncVersion||'').trim();
+      if(id&&id.length<=180&&version.length<=64)known.set(id,version);
+    }
+    const data=await buildUserOrdersSnapshotForSession(s,{waitForInitialSync:false,waitForDeltaSync:true});
+    const changed=data.orders.filter(row=>{const id=String(row.id||row._k||'');return !known.has(id)||known.get(id)!==String(row.syncVersion||'');});
+    return json(res,200,{ok:true,...data,orders:changed,fullCount:data.orders.length,changedCount:changed.length,delta:true});
   }
   if(p==='/api/user/summary' && req.method==='GET'){
     const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
