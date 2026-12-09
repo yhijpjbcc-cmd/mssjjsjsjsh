@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.24-DEEP-AUDIT-ORDERS-SESSION-CATALOG-20261209-01';
+const BUILD_ID = 'SADA-4.0-R27.18-CENTRAL-CATALOG-SMART-SYNC-PROFIT-GUARD-20261209-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -3677,29 +3677,13 @@ async function providerRequest(prov,params,timeoutMs=30000){
     throw lastError||new Error('تعذر الاتصال بالمزود');
   }
 
-  // Never retry an operation that can create or mutate supplier-side state.
   if(['add','refill','cancel'].includes(action))return call(endpoints[0],1);
-  const canUseAlternateReadEndpoint=(error)=>{
-    const status=Number(error?.httpStatus||0);
-    if(error?.providerRejected===true)return false;
-    return [404,405,408,425,429].includes(status)||status>=500||error?.retryable===true||error?.name==='AbortError';
-  };
   if(action==='status'){
-    try{return await call(endpoints[0],1);}catch(e){
-      if(endpoints.length>1&&canUseAlternateReadEndpoint(e))return call(endpoints[1],1);
-      throw e;
-    }
+    try{return await call(endpoints[0],1);}catch(e){if(endpoints.length>1&&[404,405].includes(Number(e?.httpStatus||0)))return call(endpoints[1],1);throw e;}
   }
-  // Read-only catalog/balance calls may safely try the slash-normalized endpoint.
-  // Keep the total request bounded; do not repeat supplier POST operations that change data.
-  const readOnlyAttempts=['balance','services','catalog'].includes(action)?2:1;
   let lastError=null;
-  for(let index=0;index<endpoints.length;index++){
-    try{return await call(endpoints[index],readOnlyAttempts);}catch(e){
-      lastError=e;
-      if(index<endpoints.length-1&&canUseAlternateReadEndpoint(e))continue;
-      break;
-    }
+  for(const endpoint of endpoints){
+    try{return await call(endpoint,3);}catch(e){lastError=e;if(![404,405].includes(Number(e?.httpStatus||0)))break;}
   }
   throw lastError||new Error('تعذر الاتصال بالمزود');
 }
@@ -4353,7 +4337,7 @@ async function apiSmm(req,res,urlObj){
     const upstreamPayload=action==='catalog'?{...payload,action:'services'}:payload;
     let d;
     if(action==='catalog'||action==='services'){
-      d=await providerRequest(prov,{...upstreamPayload,lang:providerLocale,language:providerLocale,locale:providerLocale},action==='catalog'||action==='services'?15000:30000);
+      d=await providerRequest(prov,{...upstreamPayload,lang:providerLocale,language:providerLocale,locale:providerLocale},30000);
     }else d=await providerRequest(prov,upstreamPayload);
     if(action==='balance'){
       const balance=normalizeProviderBalance(d);
@@ -6178,8 +6162,11 @@ async function guardServicePrice(svc){
     if(!rates.has(sid))return transientProviderCheckFailure(svc,'not_found_in_live_supplier_catalog');
     const live=rates.get(sid);
     if(live===null||live===undefined||!Number.isFinite(Number(live)))return transientProviderCheckFailure(svc,'live_provider_price_unverified');
-    if(Number(live)<=0)return transientProviderCheckFailure(svc,'invalid_zero_or_negative_provider_rate');
+    if(Number(live)===0){const storedCost=catalogRate(svc);if(storedCost!==null&&storedCost>0)return transientProviderCheckFailure(svc,'suspicious_zero_provider_rate');}
     const oldCost=catalogRate(svc);
+    let review=priceReviewForService(pid,sid,Number(live));
+    if(!review&&priceChangeExceedsReviewThreshold(oldCost,Number(live)))review=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:svc.fbKey,serviceName:svc.name,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellingUsd:svc.sellingUsd,markupPct:rowMarkupPct,source:'order-time-live-guard'});
+    if(review){const unavailable=priceReviewUnavailablePatch(review);try{await priceGuardPersist(pid,sid,svc.fbKey,unavailable)}catch(persistError){PRICE_GUARD_STATUS.lastError=String(persistError.message||persistError).slice(0,180)}return transientProviderCheckFailure({...svc,...unavailable},unavailable.providerAvailabilityReason);}
     const mayRestoreAvailability=canRestoreProviderAvailability(svc);
     const availability=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerCheckedAt:nowISO(),providerAvailabilityReason:''}:{};
     if(!priceGuardNeeds(svc,Number(live),rowMarkupPct)){
@@ -6230,10 +6217,13 @@ async function runPriceWatch(){
             }
             if(clearProviderMissingChecks(row))changedKeys.add(key);
             const live=rates.get(sid),oldCost=catalogRate(row);
-            if(live===null||live===undefined||!Number.isFinite(Number(live))||Number(live)<=0){
+            if(live===null||live===undefined||!Number.isFinite(Number(live))||(Number(live)===0&&oldCost!==null&&oldCost>0)){
               localUnverified++;continue;
             }
             const rowMarkupPct=Number(cfg.pct);
+            let activeReview=priceReviewForService(pid,sid,Number(live));
+            if(!activeReview&&priceChangeExceedsReviewThreshold(oldCost,Number(live)))activeReview=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:key,serviceName:row.name,oldCostUsd:oldCost,newCostUsd:Number(live),oldSellingUsd:row.sellingUsd,markupPct:rowMarkupPct,source:'scheduled-price-watcher'});
+            if(activeReview){const unavailable=priceReviewUnavailablePatch(activeReview);if(row.providerAvailable!==false||row.providerAvailabilityReason!==unavailable.providerAvailabilityReason){Object.assign(row,unavailable);availability++;changedKeys.add(key);}localUnverified++;continue;}
             const mayRestoreAvailability=canRestoreProviderAvailability(row);
             const availablePatch=mayRestoreAvailability?{providerAvailable:true,availabilityStatus:'available',providerAvailabilityReason:'',providerCheckedAt:nowISO()}:{ };
             const availabilityWasChanged=Object.keys(availablePatch).length>0&&(row.providerAvailable!==true||String(row.availabilityStatus||'')!=='available'||String(row.providerAvailabilityReason||'')!=='');
@@ -6563,14 +6553,23 @@ async function runProviderPriceSync(options={}){
           if(rowMetadataChanges){result.metadataUpdated++;pMetadata++;}
           const base=providerServiceRate(latest);
           const oldBase=catalogRate(svc);
-          if(base===null||!Number.isFinite(Number(base))||Number(base)<=0){
-            // Keep the cached price intact when a paid provider service has a missing or non-positive supplier rate.
+          if(base===null||(base===0&&oldBase!==null&&oldBase>0)){
+            // Keep the cached price intact when the supplier omits a rate or unexpectedly sends zero.
             result.unverified++;result.skipped++;
-            if(base!==null&&Number(base)<=0)result.providerErrors.push(pid+' الخدمة '+sid+': تجاهلنا سعراً صفرياً/سالباً غير صالح؛ لم نغيّر السعر');
+            if(base===0&&oldBase!==null&&oldBase>0)result.providerErrors.push(pid+' الخدمة '+sid+': تجاهلنا سعراً صفرياً غير متوقع؛ لم نغيّر السعر');
             if(rowMetadataChanges)pUpdated++;
             continue;
           }
           const rowMarkupPct=Number(pct);
+          let activeReview=priceReviewForService(pid,sid,Number(base));
+          if(!activeReview&&priceChangeExceedsReviewThreshold(oldBase,Number(base)))activeReview=recordPriceReview({providerId:pid,providerServiceId:sid,serviceKey:key,serviceName:svc.name,oldCostUsd:oldBase,newCostUsd:Number(base),oldSellingUsd:svc.sellingUsd,markupPct:rowMarkupPct,source:'scheduled-provider-catalog-sync'});
+          if(activeReview){
+            const unavailable=priceReviewUnavailablePatch(activeReview);
+            appendChangedServicePatch(allPatches,key,svc,unavailable);
+            result.unverified++;result.skipped++;result.priceReviewsRequired=(Number(result.priceReviewsRequired)||0)+1;
+            result.providerErrors.push(pid+' الخدمة '+sid+': تغير السعر بنسبة غير اعتيادية؛ أُخفيت مؤقتاً وتحتاج مراجعة الإدارة.');
+            pUpdated++;continue;
+          }
           const expectedSell=Number((Number(base)*(1+rowMarkupPct/100)).toFixed(8));
           const storedSell=Number(svc.sellingUsd);
           const priceNeeds=priceGuardNeeds(svc,Number(base),rowMarkupPct)||!Number.isFinite(storedSell)||Math.abs(storedSell-expectedSell)>Math.max(1e-9,Math.abs(expectedSell)*1e-6);
@@ -12943,11 +12942,11 @@ async function routeAPI(req,res,urlObj){
     return json(res,200,{appName:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':(LOCAL_DATABASE_PRIMARY?'sqlite-local-primary':'local-only'),database:LOCAL_DB?.status?.()||null,firebase:null,firebaseVapidKey:'',maintenance:(()=>{const m=readJSON('settings.json',{}).maintenance||{};return {enabled:m.enabled===true,title:String(m.title||'التطبيق متوقف مؤقتاً'),message:String(m.message||''),reason:String(m.reason||''),imageUrl:String(m.imageUrl||'')}})(),currency:'USD',exchangeRate:FIXED_RATE,accountingExchangeRate:FIXED_RATE,asiacellRechargeRate:ASIACELL_RECHARGE_RATE,displayExchangeRate:ASIACELL_RECHARGE_RATE,fixedRecharge:'AsiaCell: 5,000 IQD = 3 USD; wallet accounting unit remains 1 USD = 1,250 IQD',rateTable:[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000].map(i=>({iqd:i,usd:asiacellUsdFromIqd(i)})),supportWhatsappUrl:waUrl,supportWhatsappNumber:normalizeWhatsAppNumber(waUrl),telegramChannelUrl});
   }
   if(p==='/api/auth/google-config'&&req.method==='GET'){return json(res,200,{ok:true,enabled:!!String(process.env.GOOGLE_CLIENT_ID||'').trim(),clientId:String(process.env.GOOGLE_CLIENT_ID||'').trim()});}
-  if(p==='/api/auth/captcha'&&req.method==='GET'){return json(res,410,{ok:false,captchaDisabled:true,error:'لم يعد اختبار الجمع مطلوباً. أعد إرسال نموذج تسجيل الدخول مباشرة.'});}
+  if(p==='/api/auth/captcha'&&req.method==='GET'){const wait=rateLimit(req,'captcha');if(wait)return json(res,429,{ok:false,error:'طلبات تحقق كثيرة؛ أعد المحاولة بعد قليل.'},{'Retry-After':String(wait)});return json(res,200,{ok:true,...issueMathCaptcha(req)});}
   if(p==='/api/auth/google'&&req.method==='POST'){
     if(!requestHasSameOrigin(req))return json(res,403,{ok:false,error:'رفض تسجيل الدخول بسبب اختلاف مصدر الطلب؛ أعد فتح الموقع الرسمي.'});
     const wait=rateLimit(req,'auth');if(wait)return json(res,429,{ok:false,error:'محاولات كثيرة، أعد المحاولة بعد '+wait+' ثانية'},{'Retry-After':String(wait)});
-    const b=await bodyJSON(req);
+    const b=await bodyJSON(req);const cap=consumeMathCaptcha(req,b);if(cap)return json(res,422,{ok:false,error:cap,captchaFailed:true});
     if(!String(b.credential||''))return json(res,422,{ok:false,error:'رمز Google مفقود.'});
     try{const out=await googleAuthLogin(String(b.credential));let authUser=out.user||{};let remoteAuthUser=null;try{remoteAuthUser=await findRemoteUserByUsername(out.username)}catch(e){return json(res,503,{ok:false,error:'تعذر التحقق من حالة الحساب في قاعدة البيانات؛ لم يتم تسجيل الدخول.'})}if(isSadaAdminBannedAccount(authUser)||isSadaAdminBannedAccount(remoteAuthUser?.user)||SADA_ADMIN_BANNED_USERNAMES.has(String(out.username||'').trim().toLowerCase()))return json(res,403,{ok:false,code:'account_banned',error:'تم حظر حسابك من تسجيل الدخول. يرجى التواصل مع الإدارة.'});const role='user';const lastLoginAt=recordSuccessfulUserLogin(out.username);const sessionToken=setSession(res,{role,username:out.username});const safe={...cleanGoogleUser(out.user),lastLoginAt};return json(res,200,{ok:true,role,username:out.username,user:safe,sessionToken,authProvider:'google',firebaseSaved:out.firebaseSaved});}
     catch(e){const code=Number(e.statusCode)||(/invalid|token|audience|expired|signature/i.test(String(e.message||''))?401:502);return json(res,code,{ok:false,error:code===502?'تعذر الاتصال بخدمة التحقق من Google؛ حاول مرة أخرى.':String(e.message||'فشل التحقق من Google')});}
@@ -12956,9 +12955,8 @@ async function routeAPI(req,res,urlObj){
     return json(res,410,{ok:false,verificationRequired:false,error:'تم إلغاء التحقق من البريد عند التسجيل؛ أعد إرسال نموذج التسجيل لإنشاء الحساب مباشرة.'});
   }
   if(p==='/api/auth' && req.method==='POST'){
-    if(req.headers.origin&&!requestHasSameOrigin(req))return json(res,403,{ok:false,error:'رفض الطلب بسبب اختلاف مصدر الصفحة؛ أعد فتح الموقع الرسمي.'});
     const wait=rateLimit(req,'auth'); if(wait) return json(res,429,{ok:false,error:'محاولات كثيرة، أعد المحاولة بعد '+wait+' ثانية'},{'Retry-After':String(wait)});
-    const b=await bodyJSON(req);
+    const b=await bodyJSON(req);const captchaError=consumeMathCaptcha(req,b);if(captchaError)return json(res,422,{ok:false,error:captchaError,captchaFailed:true});
     const u=String(b.username||'').trim(),pw=String(b.password||'');
     if(String(b.action||'')==='register'){
       const name=String(b.name||'').trim().replace(/\s+/g,' ');
@@ -13330,26 +13328,17 @@ async function routeAPI(req,res,urlObj){
     const shouldSync=!LOCAL_DATABASE_PRIMARY&&(!syncState.lastAt||Date.now()-syncState.lastAt>=USER_ORDER_REMOTE_SYNC_TTL_MS);
     let syncPromise=null;
     if(shouldSync){syncPromise=syncUserOrdersFromSQLite(username).catch(error=>{warning='تعذر تحديث نسخة الطلبات من المصدر البعيد حالياً؛ عُرضت آخر نسخة محفوظة. '+String(error?.message||error).slice(0,90);return {ok:false,error:String(error?.message||error)};});syncPending=true;}
-    // The first call returns a full authoritative snapshot. Later calls may request a delta;
-    // the local browser cache is only a fast display copy and never authorizes financial actions.
+    // Read the locally hydrated Firebase cache; do not re-query the cloud on every customer page open.
     if(!LOCAL_DATABASE_PRIMARY&&!snapshot.orders.length&&syncPromise){await Promise.race([syncPromise,new Promise(resolve=>setTimeout(resolve,1800))]);snapshot=cachedOrdersForUser(username);}
     const state=USER_ORDER_REMOTE_SYNC.get(username.toLowerCase());
     if(!LOCAL_DATABASE_PRIMARY&&state?.lastError&&!warning)warning='تعذر تحديث المصدر البعيد في آخر محاولة؛ نحتفظ بالسجل المحفوظ ونعيد المحاولة تلقائياً.';
     const byId=new Map();
     for(const order of snapshot.orders){const id=getOrderIdentity(order);if(!id||getOrderOwner(order).toLowerCase()!==username.toLowerCase())continue;byId.set(id,{...order,id,user:username,_k:String(order._firebaseKey||order.firebaseKey||order._k||'')});}
-    const allOrders=[...byId.values()].sort((a,b)=>(Date.parse(b.updatedAt||b.lastCheckedAt||b.createdAt||0)||0)-(Date.parse(a.updatedAt||a.lastCheckedAt||a.createdAt||0)||0)).slice(0,500);
-    // Provider status checks run separately and update the archive for the next delta.
-    scheduleUserProviderStatusRefresh(username,allOrders);
-    const visibleAll=s.role==='admin'?allOrders:allOrders.map(publicUserOrderRow).filter(Boolean);
-    const rawSince=Number(urlObj.searchParams.get('since')||0);
-    const wantsDelta=Number.isFinite(rawSince)&&rawSince>0&&urlObj.searchParams.get('full')!=='1';
-    // Use an overlap window so slightly delayed provider updates cannot be skipped between cursors.
-    const deltaFloor=wantsDelta?Math.max(0,rawSince-5*60*1000):0;
-    const visibleOrders=wantsDelta?visibleAll.filter(row=>{
-      const stamp=Date.parse(row.updatedAt||row.lastCheckedAt||row.createdAt||0)||0;
-      return stamp>=deltaFloor;
-    }):visibleAll;
-    return json(res,200,{ok:true,mode:wantsDelta?'delta':'full',orders:visibleOrders,refreshedProviderStatuses:0,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',cacheUpdatedAt:String(snapshot.updatedAt||''),nextCursor:Date.now(),syncPending:!!syncPending,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':DATA_IS_PERSISTENT?'persistent-volume':'release-local',persistentStorageConfigured:isStructuredDataPersistent(),warning:warning||undefined});
+    const orders=[...byId.values()].sort((a,b)=>(Date.parse(b.updatedAt||b.createdAt||0)||0)-(Date.parse(a.updatedAt||a.createdAt||0)||0)).slice(0,500);
+    // Provider status checks run separately and update the archive for the next refresh.
+    scheduleUserProviderStatusRefresh(username,orders);
+    const visibleOrders=s.role==='admin'?orders:orders.map(publicUserOrderRow).filter(Boolean);
+    return json(res,200,{ok:true,orders:visibleOrders,refreshedProviderStatuses:0,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',cacheUpdatedAt:String(snapshot.updatedAt||''),syncPending:!!syncPending,storageMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':DATA_IS_PERSISTENT?'persistent-volume':'release-local',persistentStorageConfigured:isStructuredDataPersistent(),warning:warning||undefined});
   }
   if(p==='/api/user/summary' && req.method==='GET'){
     const s=session(req);if(!s||!['user','admin'].includes(s.role))return json(res,401,{ok:false,error:'يجب تسجيل الدخول'});
