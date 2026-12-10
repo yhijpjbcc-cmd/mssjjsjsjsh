@@ -125,6 +125,8 @@ function makeZipArchive({ sqliteSnapshotPath, dataDir, buildId, databaseStatus, 
 }
 
 async function runPredeployBackup(){
+  const predeployStartedAt=Date.now();
+  process.stdout.write('[PREDEPLOY_BACKUP_START] بدء النسخة الاحتياطية الإلزامية قبل النشر.\n');
   let configuredBase=String(process.env.SADA_PREDEPLOY_BACKUP_URL||'').trim();
   const publicDomain=String(process.env.RAILWAY_PUBLIC_DOMAIN||'').trim();
   const privateDomain=String(process.env.RAILWAY_PRIVATE_DOMAIN||'').trim();
@@ -154,7 +156,10 @@ async function runPredeployBackup(){
     process.stdout.write('Previous build: '+String(result.previousBuildId||'unknown')+'\n');
     process.stdout.write('Target build: '+String(result.targetBuildId||pkg.buildId||'unknown')+'\n');
     return result;
-  }finally{clearTimeout(timer);}
+  }finally{
+    clearTimeout(timer);
+    process.stdout.write('[PREDEPLOY_BACKUP_DURATION_MS] '+String(Date.now()-predeployStartedAt)+'\n');
+  }
 }
 module.exports = { zipBuffer, collectDataFiles, makeZipArchive, runPredeployBackup };
 if(require.main===module&&process.argv.includes('--predeploy')){

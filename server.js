@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.26-SERVER-CATALOG-WARM-TELEGRAM-PRICE-ORDERS-DELETE-20261210-01';
+const BUILD_ID = 'SADA-4.0-R27.28-READY-GATED-BOOT-20261210-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4604,6 +4604,16 @@ if(LOCAL_DATABASE_PRIMARY && process.env.NODE_ENV==='production' && Number(proce
 let LOCAL_DB=null;
 let FIREBASE_MIRROR=null;
 let FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:false,reason:'not-configured'};
+const APP_RUNTIME_STATE={httpListening:false,databaseReady:false,providerReady:false,appReady:false,attempt:0,lastError:'',lastAttemptAt:null,lastReadyAt:null,retryInMs:0};
+const RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS=new Set(['/api/runtime-status','/api/config','/api/health','/api/release','/api/auth/captcha','/api/auth/captcha/batch','/api/auth/google-config']);
+let RUNTIME_INITIALIZATION_IN_FLIGHT=false;
+let RUNTIME_RETRY_TIMER=null;
+let POST_LISTEN_TASKS_STARTED=false;
+function isRuntimeReady(){return APP_RUNTIME_STATE.appReady===true;}
+function publicRuntimeStatus(){
+  const phase=APP_RUNTIME_STATE.appReady?'ready':(!APP_RUNTIME_STATE.databaseReady?'database':'providers');
+  return {ok:true,ready:isRuntimeReady(),status:isRuntimeReady()?'ready':(APP_RUNTIME_STATE.lastError?'degraded':'starting'),phase,attempt:APP_RUNTIME_STATE.attempt,retryInMs:Number(APP_RUNTIME_STATE.retryInMs||0),message:isRuntimeReady()?'الموقع جاهز.':(!APP_RUNTIME_STATE.databaseReady?'جارٍ الاتصال بقاعدة البيانات وتجهيز بيانات الموقع.':'قاعدة البيانات جاهزة، جارٍ تجهيز خدمات الموقع.'),lastReadyAt:APP_RUNTIME_STATE.lastReadyAt||null};
+}
 function isStructuredDataPersistent(){return !!FIREBASE_MIRROR||DATA_IS_PERSISTENT;}
 try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
 catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعدة SQLite المحلية: '+String(error.message||error));console.warn('[LOCAL_DATABASE_INIT_DEFERRED]',String(error.message||error).slice(0,180));}
@@ -8211,7 +8221,7 @@ function restorePublicSiteOrderStatsCache(){
 }
 function startPublicSiteOrderStatsRefresh(){
   if(PUBLIC_SITE_ORDER_STATS_PROMISE)return PUBLIC_SITE_ORDER_STATS_PROMISE;
-  const task=(async()=>{
+  const task=new Promise((resolve,reject)=>setImmediate(()=>{(async()=>{
     const localOrders=readJSON('orders.json',[]);
     let remoteOrders=null,firebaseOk=LOCAL_DATABASE_PRIMARY,firebaseError='';
     if(!LOCAL_DATABASE_PRIMARY){try{remoteOrders=await firebaseGetJson('orders',10000);firebaseOk=true;}
@@ -8231,33 +8241,71 @@ function startPublicSiteOrderStatsRefresh(){
     // Keep the exact provenance with the cached total; partial snapshots are never labelled complete.
     try{writeJSON(PUBLIC_SITE_ORDER_STATS_FILE,{schema:1,savedAt:PUBLIC_SITE_ORDER_STATS_CACHE.at,value:result});}catch(error){console.warn('[PUBLIC_ORDER_STATS_CACHE_WRITE]',String(error?.message||error).slice(0,120));}
     return result;
-  })();
+  })().then(resolve,reject);}));
   PUBLIC_SITE_ORDER_STATS_PROMISE=task;
   task.finally(()=>{if(PUBLIC_SITE_ORDER_STATS_PROMISE===task)PUBLIC_SITE_ORDER_STATS_PROMISE=null;}).catch(()=>{});
   return task;
 }
-const PUBLIC_SITE_CATALOG_STATS_CACHE={at:0,value:null};
+const PUBLIC_SITE_CATALOG_STATS_CACHE={at:0,value:null,promise:null};
 const PUBLIC_SITE_CATALOG_STATS_CACHE_MS=30000;
 const PUBLIC_SITE_CATALOG_FIELDS=Object.freeze(['active','enabled','isActive','hidden','isHidden','deleted','unapprovedAutoImport','status','platform','app','serviceApp','service_app','platformName','platform_name','category','groups','categories','name','serviceName','service_name','providerId','provider_id','providerName','provider_name','provider']);
 const PUBLIC_SITE_PLATFORM_PATTERNS=Object.freeze([
   ['instagram',/instagram|insta|إنستغرام|انستغرام|انستجرام|انستا/i],['tiktok',/tiktok|تيك\s*توك|تيكتوك/i],['telegram',/telegram|تيليغرام|تليغرام|تيليجرام|تليجرام|تلغرام/i],['youtube',/youtube|يوتيوب/i],['facebook',/facebook|فيسبوك|فيس\s*بوك/i],['snapchat',/snapchat|سناب\s*شات|سناب/i],['whatsapp',/whatsapp|واتساب|واتس\s*اب/i],['linkedin',/linkedin|لينكد\s*إن|لينكدإن|لينكد\s*ان/i],['x',/twitter|تويتر|إكس|اكس/i],['twitch',/twitch|تويتش/i],['discord',/discord|ديسكورد/i],['spotify',/spotify|سبوتيفاي/i],['soundcloud',/soundcloud|ساوند\s*كلاود/i]
 ]);
 function publicSiteActiveServiceRow(row){return !!(row&&typeof row==='object'&&!Array.isArray(row)&&row.active!==false&&row.enabled!==false&&row.isActive!==false&&row.hidden!==true&&row.isHidden!==true&&row.deleted!==true&&row.unapprovedAutoImport!==true&&String(row.status||'').toLowerCase()!=='disabled');}
-function getPublicSiteCatalogStats(force=false){
-  const now=Date.now(),cached=PUBLIC_SITE_CATALOG_STATS_CACHE.value;
-  if(!force&&cached&&now-PUBLIC_SITE_CATALOG_STATS_CACHE.at<PUBLIC_SITE_CATALOG_STATS_CACHE_MS)return {...cached,cached:true};
+const PUBLIC_SITE_CATALOG_STATS_FILE='public_site_catalog_stats_cache.json';
+function restorePublicSiteCatalogStatsCache(){
+  if(PUBLIC_SITE_CATALOG_STATS_CACHE.value)return PUBLIC_SITE_CATALOG_STATS_CACHE.value;
+  const saved=readJSON(PUBLIC_SITE_CATALOG_STATS_FILE,null);
+  if(saved?.schema===1&&saved.value?.ok===true&&saved.value?.complete===true&&Number.isFinite(Number(saved.savedAt))){
+    const at=Number(saved.savedAt),age=Date.now()-at;
+    if(age>=0&&age<24*60*60*1000){PUBLIC_SITE_CATALOG_STATS_CACHE.at=at;PUBLIC_SITE_CATALOG_STATS_CACHE.value=saved.value;return saved.value;}
+  }
+  return null;
+}
+function calculatePublicSiteCatalogStats(){
+  const now=Date.now();
   let rows=[];
   if(LOCAL_DB&&typeof LOCAL_DB.readCollectionRecords==='function')rows=LOCAL_DB.readCollectionRecords('services',PUBLIC_SITE_CATALOG_FIELDS)||[];
   else rows=readSqliteCollectionRecords('services',PUBLIC_SITE_CATALOG_FIELDS,'services.json',[]);
-  const active=rows.filter(publicSiteActiveServiceRow),platforms={};let recognized=0;const seenPlatforms=new Set();
+  const active=rows.filter(publicSiteActiveServiceRow),platforms={},counters=new Map(),seenPlatforms=new Set();
+  for(const [id] of PUBLIC_SITE_PLATFORM_PATTERNS)counters.set(id,{services:0,providers:new Set(),fallbackGroups:new Set()});
   const rowText=row=>[row.platform,row.app,row.serviceApp,row.service_app,row.platformName,row.platform_name,row.category,...(Array.isArray(row.groups)?row.groups:[]),...(Array.isArray(row.categories)?row.categories:[]),row.name,row.serviceName,row.service_name].filter(Boolean).join(' ');
-  for(const [id,pattern] of PUBLIC_SITE_PLATFORM_PATTERNS){const matched=active.filter(row=>pattern.test(rowText(row)));const providers=new Set(matched.map(row=>String(row.providerId||row.provider_id||row.providerName||row.provider_name||row.provider||'').trim()).filter(Boolean));const fallbackGroups=new Set(matched.flatMap(row=>[...(Array.isArray(row.groups)?row.groups:[]),...(Array.isArray(row.categories)?row.categories:[]),row.category].filter(Boolean).map(String)));platforms[id]={services:matched.length,groups:providers.size||fallbackGroups.size};if(matched.length)recognized++;}
-  for(const row of active)for(const value of [row.platform,row.app,row.serviceApp,row.platformName].filter(Boolean))seenPlatforms.add(String(value).toLocaleLowerCase('ar'));
+  for(const row of active){
+    const searchable=rowText(row);
+    for(const [id,pattern] of PUBLIC_SITE_PLATFORM_PATTERNS){
+      if(!pattern.test(searchable))continue;
+      const counter=counters.get(id);counter.services++;
+      const provider=String(row.providerId||row.provider_id||row.providerName||row.provider_name||row.provider||'').trim();
+      if(provider)counter.providers.add(provider);
+      for(const group of [...(Array.isArray(row.groups)?row.groups:[]),...(Array.isArray(row.categories)?row.categories:[]),row.category].filter(Boolean))counter.fallbackGroups.add(String(group));
+    }
+    for(const value of [row.platform,row.app,row.serviceApp,row.platformName].filter(Boolean))seenPlatforms.add(String(value).toLocaleLowerCase('ar'));
+  }
+  let recognized=0;
+  for(const [id] of PUBLIC_SITE_PLATFORM_PATTERNS){const counter=counters.get(id);platforms[id]={services:counter.services,groups:counter.providers.size||counter.fallbackGroups.size};if(counter.services)recognized++;}
   const value={ok:true,totalServices:active.length,totalPlatforms:Math.max(recognized,seenPlatforms.size),platforms,source:'sqlite-server-cache',complete:true,updatedAt:nowISO()};
-  PUBLIC_SITE_CATALOG_STATS_CACHE.at=now;PUBLIC_SITE_CATALOG_STATS_CACHE.value=value;return value;
+  PUBLIC_SITE_CATALOG_STATS_CACHE.at=now;PUBLIC_SITE_CATALOG_STATS_CACHE.value=value;
+  try{writeJSON(PUBLIC_SITE_CATALOG_STATS_FILE,{schema:1,savedAt:now,value});}catch(error){console.warn('[PUBLIC_CATALOG_STATS_CACHE_WRITE]',String(error?.message||error).slice(0,120));}
+  return value;
+}
+function startPublicSiteCatalogStatsRefresh(){
+  if(PUBLIC_SITE_CATALOG_STATS_CACHE.promise)return PUBLIC_SITE_CATALOG_STATS_CACHE.promise;
+  const task=new Promise((resolve,reject)=>setImmediate(()=>{try{resolve(calculatePublicSiteCatalogStats());}catch(error){reject(error);}}));
+  PUBLIC_SITE_CATALOG_STATS_CACHE.promise=task;
+  task.finally(()=>{if(PUBLIC_SITE_CATALOG_STATS_CACHE.promise===task)PUBLIC_SITE_CATALOG_STATS_CACHE.promise=null;}).catch(()=>{});
+  return task;
+}
+function getPublicSiteCatalogStats(force=false){
+  const now=Date.now(),cached=PUBLIC_SITE_CATALOG_STATS_CACHE.value||restorePublicSiteCatalogStatsCache();
+  if(!force&&cached&&now-PUBLIC_SITE_CATALOG_STATS_CACHE.at<PUBLIC_SITE_CATALOG_STATS_CACHE_MS)return {...cached,cached:true};
+  if(force)return startPublicSiteCatalogStatsRefresh();
+  startPublicSiteCatalogStatsRefresh().catch(error=>console.warn('[PUBLIC_CATALOG_STATS_REFRESH]',String(error?.message||error).slice(0,140)));
+  if(cached)return {...cached,cached:true,stale:true,refreshing:true};
+  return {ok:true,totalServices:null,totalPlatforms:null,platforms:{},source:'sqlite-server-cache-warming',complete:false,refreshing:true,updatedAt:nowISO()};
 }
 async function warmPublicSiteSummaryCaches(){
-  const outcomes=await Promise.allSettled([Promise.resolve().then(()=>getPublicSiteCatalogStats(true)),startPublicSiteOrderStatsRefresh()]);
+  const outcomes=await Promise.allSettled([startPublicSiteCatalogStatsRefresh(),startPublicSiteOrderStatsRefresh()]);
   for(let i=0;i<outcomes.length;i++)if(outcomes[i].status==='rejected')console.warn('[PUBLIC_SITE_SUMMARY_WARMUP]',i,String(outcomes[i].reason?.message||outcomes[i].reason).slice(0,140));
 }
 async function getPublicSiteOrderStats(options={}){
@@ -8271,14 +8319,10 @@ async function getPublicSiteOrderStats(options={}){
     startPublicSiteOrderStatsRefresh().catch(error=>console.warn('[PUBLIC_ORDER_STATS_REFRESH]',String(error?.message||error).slice(0,140)));
     return {...cached,cached:true,stale:true,refreshing:true};
   }
-  // First-ever request has no persisted total. Respond immediately with the current primary-store count,
-  // then refresh asynchronously without blocking the homepage.
-  const localOrders=readJSON('orders.json',[]);
-  const resetAt=STATS_RESET_CACHE.resetAt||readJSON('stats_state.json',{resetAt:null}).resetAt||null;
-  const rows=uniqueActualOrders(null,localOrders).filter(row=>statsRowAfterReset(row,resetAt));
-  const latest=maxPublicOrderNumberFromRows(rows);
+  // Never scan the complete orders tree inside the visitor's login request.
+  // Start the first exact count in the background and return an honest pending state.
   startPublicSiteOrderStatsRefresh().catch(error=>console.warn('[PUBLIC_ORDER_STATS_REFRESH]',String(error?.message||error).slice(0,140)));
-  return {ok:true,count:rows.length,totalOrders:rows.length,latestPublicOrderNo:latest>=1?latest:null,source:LOCAL_DATABASE_PRIMARY?'sqlite':'local-partial',complete:LOCAL_DATABASE_PRIMARY,refreshing:true,warning:LOCAL_DATABASE_PRIMARY?'':'يتم تحديث إجمالي الطلبات في الخلفية؛ هذا العدد محلي وقد لا يشمل كل الطلبات.',updatedAt:nowISO()};
+  return {ok:true,count:null,totalOrders:null,latestPublicOrderNo:null,source:'sqlite-server-cache-warming',complete:false,refreshing:true,updatedAt:nowISO()};
 }
 // Administrator-configured Most Popular section. Counts are derived from confirmed SQLite
 // order records and stable Sada service IDs; no client-supplied counters or provider IDs are trusted.
@@ -15029,6 +15073,7 @@ async function importProviderCatalogBulk(payload,actor='admin'){
   finally{PROVIDER_CATALOG_BULK_IMPORT_BUSY=false;}
 }
 
+const STARTUP_DIAGNOSTICS={processStartedAt:Date.now(),firebaseBootstrapMs:null,providerHydrationMs:null,httpListenMs:null};
 const server=http.createServer(async (req,res)=>{
   res._requestMethod=String(req.method||'GET').toUpperCase();
   const requestStartedAt=process.hrtime.bigint();
@@ -15056,8 +15101,24 @@ const server=http.createServer(async (req,res)=>{
       });
     }
     if(u.pathname==='/healthz'&&req.method==='GET'){
+      res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
       const mem=process.memoryUsage();
-      return json(res,200,{ok:true,status:'ready',version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:ORDER_CACHE.status().ready,persistentStorageConfigured:isStructuredDataPersistent(),storageMode:FIREBASE_MIRROR?(DATA_IS_PERSISTENT?'firebase-cloud+sqlite-hot-cache+volume':'firebase-cloud+release-local-sqlite-cache'):DATA_STORAGE_MODE,storageWarning:FIREBASE_MIRROR?'البيانات المنظمة محفوظة في Firebase وتُحمّل إلى SQLite محلياً عند التشغيل. ملفات الصور والوسائط المرفوعة تبقى ملفات منفصلة؛ احتفظ بنسخة تيليجرام أو اربط مساحة ملفات دائمة.':(DATA_IS_PERSISTENT?'':'Firebase غير مربوط؛ لا تعتمد على SQLite المؤقتة كمخزن دائم.'),databaseMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',firebaseMirror:FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS,localDatabase:LOCAL_DB?.status?.()||null,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},checkedAt:nowISO()});
+      return json(res,200,{ok:true,status:isRuntimeReady()?'ready':'starting',httpListening:APP_RUNTIME_STATE.httpListening,appReady:isRuntimeReady(),runtime:publicRuntimeStatus(),version:APP_VERSION,buildId:BUILD_ID,uptimeSeconds:Math.floor(process.uptime()),orderArchiveReady:ORDER_CACHE.status().ready,persistentStorageConfigured:isStructuredDataPersistent(),storageMode:FIREBASE_MIRROR?(DATA_IS_PERSISTENT?'firebase-cloud+sqlite-hot-cache+volume':'firebase-cloud+release-local-sqlite-cache'):DATA_STORAGE_MODE,storageWarning:FIREBASE_MIRROR?'البيانات المنظمة محفوظة في Firebase وتُحمّل إلى SQLite محلياً عند التشغيل. ملفات الصور والوسائط المرفوعة تبقى ملفات منفصلة؛ احتفظ بنسخة تيليجرام أو اربط مساحة ملفات دائمة.':(DATA_IS_PERSISTENT?'':'Firebase غير مربوط؛ لا تعتمد على SQLite المؤقتة كمخزن دائم.'),databaseMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',firebaseMirror:FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS,localDatabase:LOCAL_DB?.status?.()||null,memory:{rssMB:Number((mem.rss/1048576).toFixed(1)),heapUsedMB:Number((mem.heapUsed/1048576).toFixed(1))},startup:{...STARTUP_DIAGNOSTICS,totalUptimeMs:Date.now()-STARTUP_DIAGNOSTICS.processStartedAt},checkedAt:nowISO()});
+    }
+    if(u.pathname==='/readyz'&&req.method==='GET'){
+      res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
+      const ready=isRuntimeReady();
+      return json(res,ready?200:503,{...publicRuntimeStatus(),ok:ready,ready,status:ready?'ready':'starting',buildId:BUILD_ID,checkedAt:nowISO()});
+    }
+    if(u.pathname==='/api/runtime-status'&&req.method==='GET'){
+      res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
+      return json(res,200,{...publicRuntimeStatus(),buildId:BUILD_ID,checkedAt:nowISO()});
+    }
+    if(u.pathname.startsWith('/api/')&&!isRuntimeReady()&&!RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS.has(u.pathname)){
+      res.setHeader('Retry-After','3');
+      const phase=APP_RUNTIME_STATE.databaseReady?'providers':'database';
+      const code=APP_RUNTIME_STATE.lastError?'runtime_initialization_failed':'runtime_initializing';
+      return json(res,503,{ok:false,ready:false,code,phase,error:phase==='database'?'قاعدة البيانات المركزية لم تكتمل تهيئتها بعد. لا يمكن تسجيل الدخول أو تنفيذ العمليات قبل تأكيد الاتصال؛ أعد المحاولة تلقائياً بعد قليل.':'قاعدة البيانات جاهزة، لكن تهيئة الخدمات لم تكتمل بعد. أعد المحاولة بعد قليل.',retryAfterMs:Math.max(1000,Number(APP_RUNTIME_STATE.retryInMs)||3000)});
     }
     res._acceptEncoding=String(req.headers['accept-encoding']||'');
     // Never compress authentication/session or Telegram secret-management responses.
@@ -15079,6 +15140,7 @@ const server=http.createServer(async (req,res)=>{
   }
 });
 async function initializeFirebaseMirrorForRuntime(){
+  const firebaseStartedAt=Date.now();
   const hasCredentialEnv=!!(process.env.FIREBASE_SERVICE_ACCOUNT_JSON||process.env.GOOGLE_SERVICE_ACCOUNT_JSON||process.env.FIREBASE_SERVICE_ACCOUNT_BASE64||process.env.FIREBASE_SERVICE_ACCOUNT_FILE||process.env.GOOGLE_APPLICATION_CREDENTIALS);
   if(!FIREBASE_DATABASE_URL){
     FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:false,reason:hasCredentialEnv?'database-url-missing':'not-configured',mode:'sqlite-local-primary'};
@@ -15106,18 +15168,20 @@ async function initializeFirebaseMirrorForRuntime(){
   });
   FIREBASE_MIRROR=mirror;
   try{
-    console.info('[FIREBASE_MIRROR_BOOTSTRAP_START]',JSON.stringify({databaseHost:info.host,projectId:credential.value.project_id,localNodes:Number(LOCAL_DB.status().nodeCount||0)}));
     const rootPaths=Object.values(LOCAL_JSON_ROOT_MAP).map(row=>row.path);
-    const bootstrap=await mirror.bootstrap({rootPaths,concurrency:4,timeoutMs:30000});
+    console.info('[FIREBASE_MIRROR_BOOTSTRAP_START]',JSON.stringify({databaseHost:info.host,projectId:credential.value.project_id,localNodes:Number(LOCAL_DB.status().nodeCount||0),configuredRoots:rootPaths.length,concurrency:4,requestTimeoutMs:30000}));
+    const bootstrap=await mirror.bootstrap({rootPaths,concurrency:4,timeoutMs:30000,onProgress:detail=>console.info('[FIREBASE_MIRROR_ROOT_PROGRESS]',JSON.stringify(detail))});
     mirror.attach(LOCAL_DB);
     try{LOCAL_JSON_ROOT_CACHE.clear()}catch(_){}
     try{invalidateCatalogSnapshotCache()}catch(_){}
     LOCAL_DATABASE_RECOVERY_MODE=!(LOCAL_DB?.status?.().nodeCount>0);
     FIREBASE_MIRROR_STARTUP_STATUS={configured:true,ready:true,reason:'connected-and-hydrated',mode:'firebase-primary-with-sqlite-hot-cache',bootstrap,mirror:mirror.status()};
-    console.info('[FIREBASE_MIRROR_READY]',JSON.stringify({databaseHost:info.host,projectId:credential.value.project_id,rootCount:bootstrap.rootCount,firstMigration:bootstrap.firstMigration,mergedRoots:bootstrap.mergedRoots,remoteOnlyRoots:bootstrap.remoteOnlyRoots,localOnlyRoots:bootstrap.localOnlyRoots,downloadedRoots:bootstrap.downloadedRoots,remoteWrites:bootstrap.remoteWrites,pendingWrites:mirror.status().pendingWrites}));
+    STARTUP_DIAGNOSTICS.firebaseBootstrapMs=Date.now()-firebaseStartedAt;
+    console.info('[FIREBASE_MIRROR_READY]',JSON.stringify({databaseHost:info.host,projectId:credential.value.project_id,rootCount:bootstrap.rootCount,firstMigration:bootstrap.firstMigration,mergedRoots:bootstrap.mergedRoots,remoteOnlyRoots:bootstrap.remoteOnlyRoots,localOnlyRoots:bootstrap.localOnlyRoots,downloadedRoots:bootstrap.downloadedRoots,remoteWrites:bootstrap.remoteWrites,pendingWrites:mirror.status().pendingWrites,elapsedMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs}));
     return {enabled:true,mode:'firebase-primary-with-sqlite-hot-cache',bootstrap};
   }catch(error){
-    FIREBASE_MIRROR_STARTUP_STATUS={configured:true,ready:false,reason:'bootstrap-failed',error:String(error?.message||error).slice(0,220),mode:'firebase-primary-with-sqlite-hot-cache'};
+    STARTUP_DIAGNOSTICS.firebaseBootstrapMs=Date.now()-firebaseStartedAt;
+    FIREBASE_MIRROR_STARTUP_STATUS={configured:true,ready:false,reason:'bootstrap-failed',error:String(error?.message||error).slice(0,220),elapsedMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs,mode:'firebase-primary-with-sqlite-hot-cache'};
     try{await mirror.shutdown()}catch(_){}
     FIREBASE_MIRROR=null;
     throw new Error('فشل بدء Firebase أو ترحيل البيانات؛ أوقفنا تشغيل الموقع حتى لا يعمل على قاعدة محلية غير متزامنة. '+String(error?.message||error).slice(0,220));
@@ -15137,28 +15201,9 @@ function gracefulServerShutdown(signal){
 }
 process.once('SIGTERM',()=>gracefulServerShutdown('SIGTERM'));
 process.once('SIGINT',()=>gracefulServerShutdown('SIGINT'));
-if(process.env.SADA_NETLIFY_FUNCTION==='true'){
-  // Netlify Functions invoke this HTTP server through serverless-http; never open a long-lived port.
-  server.sadaReady=initializeFirebaseMirrorForRuntime().then(()=>Promise.allSettled([ensureProviderRuntimeHydrated(),hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]));
-}else initializeFirebaseMirrorForRuntime().then(async()=>{
-  await ensureProviderRuntimeHydrated();
-  console.log('[PROVIDER_RUNTIME_READY] Provider settings and encrypted credentials hydrated before HTTP listen.');
-  // The customer catalog is prepared from the server-side SQLite hot store before
-  // accepting visitors. Browsers never download or retain the database itself.
-  const catalogBootStarted=Date.now();
-  const catalogBootResult=await ensureLocalServiceCatalogSeeded();
-  await ensureAdminFreeServicesSQLite({refresh:false});
-  let warmedPlatformIndexes=0;
-  for(const scope of LOCAL_PLATFORM_INDEX_SCOPES){
-    const index=catalogSectionIndexForPlatform(scope);
-    if(index?.ok)warmedPlatformIndexes++;
-    await new Promise(resolve=>setImmediate(resolve));
-  }
-  console.log('[SERVER_CATALOG_READY_BEFORE_LISTEN]',JSON.stringify({services:Number(catalogBootResult?.count||0),sections:Number(catalogBootResult?.categories||0),platformIndexes:warmedPlatformIndexes,elapsedMs:Date.now()-catalogBootStarted}));
-  await warmPublicSiteSummaryCaches();
-  console.log('[PUBLIC_SITE_SUMMARY_READY] Login/register statistics cache prepared from server-side database before HTTP listen.');
-  return server.listen(PORT,'0.0.0.0',()=>{
-  console.log(`${APP_NAME} v${APP_VERSION} build ${BUILD_ID} running on port ${PORT}`);
+function startPostListenTasks(){
+  // Statistics are server-side snapshots, not a prerequisite for serving the login page.
+  setTimeout(()=>{const started=Date.now();warmPublicSiteSummaryCaches().then(()=>console.log('[PUBLIC_SITE_SUMMARY_READY]',JSON.stringify({elapsedMs:Date.now()-started}))).catch(error=>console.warn('[PUBLIC_SITE_SUMMARY_WARMUP_FAILED]',String(error?.message||error).slice(0,180)));},2500);
   if(databaseBackupBotConfig().token)startDatabaseBotPolling();
   startDatabaseAutomationScheduler();
   // Warm the customer-facing catalog after the HTTP listener is ready, but size the
@@ -15249,10 +15294,66 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
       setInterval(()=>{runOrderAuditMonitor().catch(()=>{});runTelegramNewOrdersMonitor().catch(()=>{});runTelegramPriceIncreaseMonitor().catch(()=>{});runRefundReconciliationMonitor().catch(()=>{});runProviderRejectionRefundMonitor().catch(()=>{});runAsiacellReceiptMirrorReconciliation().catch(()=>{});},60*1000).unref();
     }
   });
+}
+async function initializeAppRuntimeAfterListen(){
+  if(RUNTIME_INITIALIZATION_IN_FLIGHT||isRuntimeReady()||SHUTDOWN_STARTED)return;
+  RUNTIME_INITIALIZATION_IN_FLIGHT=true;
+  APP_RUNTIME_STATE.attempt++;
+  APP_RUNTIME_STATE.lastAttemptAt=nowISO();
+  APP_RUNTIME_STATE.retryInMs=0;
+  try{
+    if(!APP_RUNTIME_STATE.databaseReady){
+      await initializeFirebaseMirrorForRuntime();
+      const cloudConfigured=!!FIREBASE_DATABASE_URL;
+      const cloudReady=!!FIREBASE_MIRROR&&FIREBASE_MIRROR.status().initialized===true;
+      const durableLocalFallback=!cloudConfigured&&DATA_IS_PERSISTENT&&process.env.NODE_ENV!=='production' ? true : (!cloudConfigured&&DATA_IS_PERSISTENT&&SADA_FIREBASE_SYNC_REQUIRED===false);
+      if(cloudConfigured&&!cloudReady)throw new Error('لم يؤكد اتصال Firebase ومزامنة قاعدة البيانات بعد.');
+      if(!cloudConfigured&&!durableLocalFallback)throw new Error('يلزم ربط Firebase أو تخزين دائم موثوق قبل فتح وظائف الموقع.');
+      APP_RUNTIME_STATE.databaseReady=true;
+      console.info('[APP_DATABASE_READY]',JSON.stringify({mode:cloudReady?'firebase-primary-with-sqlite-hot-cache':'persistent-sqlite',nodeCount:Number(LOCAL_DB?.status?.().nodeCount||0),firebaseBootstrapMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs}));
+    }
+    const providerStartedAt=Date.now();
+    await ensureProviderRuntimeHydrated();
+    STARTUP_DIAGNOSTICS.providerHydrationMs=Date.now()-providerStartedAt;
+    APP_RUNTIME_STATE.providerReady=true;
+    APP_RUNTIME_STATE.appReady=true;
+    APP_RUNTIME_STATE.lastError='';
+    APP_RUNTIME_STATE.retryInMs=0;
+    APP_RUNTIME_STATE.lastReadyAt=nowISO();
+    console.info('[APP_RUNTIME_READY]',JSON.stringify({buildId:BUILD_ID,httpListenMs:STARTUP_DIAGNOSTICS.httpListenMs,firebaseBootstrapMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs,providerHydrationMs:STARTUP_DIAGNOSTICS.providerHydrationMs,totalStartupMs:Date.now()-STARTUP_DIAGNOSTICS.processStartedAt}));
+    if(!POST_LISTEN_TASKS_STARTED){POST_LISTEN_TASKS_STARTED=true;startPostListenTasks();}
+  }catch(error){
+    APP_RUNTIME_STATE.appReady=false;
+    APP_RUNTIME_STATE.providerReady=false;
+    APP_RUNTIME_STATE.lastError=String(error?.message||error).slice(0,260);
+    const retryMs=Math.min(120000,5000*Math.pow(2,Math.min(4,Math.max(0,APP_RUNTIME_STATE.attempt-1))));
+    APP_RUNTIME_STATE.retryInMs=retryMs;
+    console.error('[APP_RUNTIME_INIT_FAILED]',JSON.stringify({attempt:APP_RUNTIME_STATE.attempt,error:APP_RUNTIME_STATE.lastError,retryInMs:retryMs,buildId:BUILD_ID}));
+    if(process.env.NODE_ENV!=='test'&&!SHUTDOWN_STARTED&&!RUNTIME_RETRY_TIMER){
+      RUNTIME_RETRY_TIMER=setTimeout(()=>{RUNTIME_RETRY_TIMER=null;initializeAppRuntimeAfterListen().catch(retryError=>console.error('[APP_RUNTIME_RETRY_UNHANDLED]',String(retryError?.message||retryError).slice(0,180)));},retryMs);
+      RUNTIME_RETRY_TIMER.unref?.();
+    }
+  }finally{RUNTIME_INITIALIZATION_IN_FLIGHT=false;}
+}
+if(process.env.SADA_NETLIFY_FUNCTION==='true'){
+  // Netlify Functions retain their adapter lifecycle; they do not bind a long-lived port.
+  server.sadaReady=initializeFirebaseMirrorForRuntime().then(async()=>{
+    const durable=!!FIREBASE_MIRROR||DATA_IS_PERSISTENT;
+    if(!durable)throw new Error('يلزم تخزين دائم قبل تفعيل وظائف الموقع.');
+    APP_RUNTIME_STATE.databaseReady=true;
+    await ensureProviderRuntimeHydrated();
+    APP_RUNTIME_STATE.providerReady=true;APP_RUNTIME_STATE.appReady=true;APP_RUNTIME_STATE.lastReadyAt=nowISO();
+    return Promise.allSettled([hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]);
   });
-}).catch(error=>{
-  console.error('[FIREBASE_REQUIRED_STARTUP_FAILED]',String(error?.stack||error?.message||error).slice(0,1800));
-  process.exit(1);
-});
+}else{
+  // Bind the HTTP port immediately. Railway only promotes this release after /readyz
+  // confirms that Firebase and provider runtime hydration have both completed.
+  server.listen(PORT,'0.0.0.0',()=>{
+    STARTUP_DIAGNOSTICS.httpListenMs=Date.now()-STARTUP_DIAGNOSTICS.processStartedAt;
+    APP_RUNTIME_STATE.httpListening=true;
+    console.log('[HTTP_LISTENING_BEFORE_DATABASE]',JSON.stringify({port:PORT,httpListenMs:STARTUP_DIAGNOSTICS.httpListenMs,buildId:BUILD_ID}));
+    initializeAppRuntimeAfterListen().catch(error=>console.error('[APP_RUNTIME_INIT_UNHANDLED]',String(error?.stack||error?.message||error).slice(0,900)));
+  });
+}
 
 module.exports = server;
