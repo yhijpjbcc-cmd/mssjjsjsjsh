@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.28-READY-GATED-BOOT-20261210-01';
+const BUILD_ID = 'SADA-4.0-R27.29-TELEGRAM-BACKUP-OPTIONAL-FIREBASE-GUARD-20261210-02';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4617,8 +4617,28 @@ function publicRuntimeStatus(){
 function isStructuredDataPersistent(){return !!FIREBASE_MIRROR||DATA_IS_PERSISTENT;}
 try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
 catch(error){if(LOCAL_DATABASE_PRIMARY)throw new Error('تعذر فتح قاعدة SQLite المحلية: '+String(error.message||error));console.warn('[LOCAL_DATABASE_INIT_DEFERRED]',String(error.message||error).slice(0,180));}
-let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
-if(LOCAL_DATABASE_RECOVERY_MODE)console.warn('[SQLITE_RECOVERY_MODE] Local database is empty. Restore a verified Sada Iraq ZIP/SQLite backup from the Database admin section. لا توجد مفاتيح نسخ أو ZIP مشفّرة.');
+// A newly-created SQLite hot cache is expected to be empty before Firebase bootstrap.
+// Do not label that normal startup phase as recovery mode; evaluate emptiness only after
+// the configured durable source has been hydrated.
+let LOCAL_DATABASE_RECOVERY_MODE=!!(LOCAL_DATABASE_PRIMARY&&!FIREBASE_DATABASE_URL&&(!LOCAL_DB||!Number(LOCAL_DB.status().nodeCount)));
+if(LOCAL_DATABASE_RECOVERY_MODE&&process.env.NODE_ENV!=='test')console.warn('[SQLITE_RECOVERY_MODE] Firebase is not configured and the persistent local database has no records. Startup will remain blocked until a verified backup is restored or an empty database is explicitly approved.');
+function applicationDatabaseRootCounts(){
+  const roots=['users','orders','services','categoryMeta','providerServices','adminFreeServices','manualServices','payments','balanceLedger','discountLedger','refunds','notifications','apiServices','chats','googleAccounts','customShop','transfers','freePointsLedger'];
+  const counts={};
+  for(const root of roots){try{counts[root]=Number(LOCAL_DB?.countChildren?.(root)||0)}catch(_){counts[root]=0}}
+  return counts;
+}
+function hasApplicationDatabaseData(){return Object.values(applicationDatabaseRootCounts()).some(count=>count>0)}
+function ensureDatabaseNotUnexpectedlyEmpty(source){
+  const counts=applicationDatabaseRootCounts();
+  const hasData=Object.values(counts).some(count=>count>0);
+  LOCAL_DATABASE_RECOVERY_MODE=!hasData;
+  if(hasData)return {ok:true,counts};
+  const allowEmpty=String(process.env.SADA_ALLOW_EMPTY_DATABASE_BOOTSTRAP||'').toLowerCase()==='true';
+  console.error('[DATABASE_EMPTY_GUARD]',JSON.stringify({source,counts,overrideEnabled:allowEmpty}));
+  if(process.env.NODE_ENV==='production'&&!allowEmpty)throw new Error('تم الاتصال بمصدر التخزين، لكن جذور بيانات صدى العراق الأساسية فارغة (المستخدمون/الطلبات/الخدمات). أوقفنا جاهزية الموقع لحماية بياناتك. تحقق من FIREBASE_DATABASE_URL ومشروع حساب الخدمة، أو أعد قاعدة البيانات المعتمدة. لا تفعّل SADA_ALLOW_EMPTY_DATABASE_BOOTSTRAP إلا عند إنشاء موقع جديد عمداً.');
+  return {ok:false,counts,allowed:allowEmpty};
+}
 const FIREBASE_ENABLED=!!FIREBASE_DATABASE_URL;
 // Keep older server modules that still call readJSON/writeJSON compatible with SQLite.
 // In local-primary mode, catalog JSON names are migration adapters only; no mirrors are written.
@@ -9199,6 +9219,8 @@ function createDatabaseBotPoller(){
       const a=Buffer.from(supplied,'hex'),b=Buffer.from(expected,'hex');
       if(!expected||!Number.isFinite(expiry)||expiry<=Date.now()||a.length!==b.length||!crypto.timingSafeEqual(a,b))return {ok:false,error:'رمز الربط غير صالح أو انتهت صلاحيته. أنشئ رمزاً جديداً من لوحة الإدارة.'};
       saved.chatId=String(chatId);saved.chatFirstName=String(firstName||'').slice(0,80);saved.chatUsername=String(username||'').slice(0,80);saved.chatLinkedAt=nowISO();saved.confirmationSent=false;delete saved.pairing;settings.databaseBackupBot=saved;writeJSON('settings.json',settings);
+      // Start the backup schedule only after the owner has securely paired the private chat.
+      try{startDatabaseAutomationScheduler()}catch(error){console.warn('[DATABASE_BACKUP_SCHEDULER_START_DEFERRED]',String(error.message||error).slice(0,120))}
       return {ok:true};
     },
     markConfirmation:({chatId,messageId})=>{const settings=readJSON('settings.json',{}),saved=settings.databaseBackupBot&&typeof settings.databaseBackupBot==='object'?{...settings.databaseBackupBot}:{};if(String(saved.chatId||'')!==String(chatId||''))return;saved.confirmationSent=true;saved.confirmationMessageId=messageId||null;saved.confirmationAt=nowISO();settings.databaseBackupBot=saved;writeJSON('settings.json',settings);},
@@ -9354,11 +9376,22 @@ let DATABASE_AUTOMATION_TIMER=null;
 let DATABASE_AUTOMATION_FIRST_TIMER=null;
 let DATABASE_AUTOMATION_STARTED_AT=null;
 let DATABASE_AUTOMATION_NEXT_AT=null;
+let DATABASE_AUTOMATION_SKIP_LOGGED=false;
 const DATABASE_AUTOMATION_INTERVAL_MS=10*60*1000;
+function stopDatabaseAutomationScheduler(reason='telegram-backup-not-configured'){
+  const wasActive=!!(DATABASE_AUTOMATION_TIMER||DATABASE_AUTOMATION_FIRST_TIMER);
+  if(DATABASE_AUTOMATION_FIRST_TIMER){clearTimeout(DATABASE_AUTOMATION_FIRST_TIMER);DATABASE_AUTOMATION_FIRST_TIMER=null;}
+  if(DATABASE_AUTOMATION_TIMER){clearInterval(DATABASE_AUTOMATION_TIMER);DATABASE_AUTOMATION_TIMER=null;}
+  DATABASE_AUTOMATION_STARTED_AT=null;DATABASE_AUTOMATION_NEXT_AT=null;
+  if(wasActive)console.info('[DATABASE_BACKUP_SCHEDULER_STOPPED]',JSON.stringify({reason,siteRuntimeUnaffected:true}));
+  return wasActive;
+}
 async function runDatabaseAutomationCycle(){
   if(DATABASE_AUTOMATION_RUNNING||DATABASE_RESTORE_RUNNING||DATABASE_DEPLOY_BACKUP_RUNNING||SHUTDOWN_STARTED)return {ok:false,busy:true};
   if(!LOCAL_DATABASE_PRIMARY||!LOCAL_DB)return {ok:false,skipped:true,reason:'local-primary-not-enabled'};
   if(!LOCAL_DB.status().nodeCount)return {ok:false,skipped:true,reason:'database-not-imported'};
+  const backupBot=databaseBackupBotConfig();
+  if(!backupBot.token||!backupBot.chatId)return {ok:false,skipped:true,reason:'telegram-backup-not-configured',tokenConfigured:!!backupBot.token,chatLinked:!!backupBot.chatId};
   DATABASE_AUTOMATION_RUNNING=true;
   try{
     try{return await createDatabaseBackupAndSend({reason:'scheduled'});}
@@ -9367,7 +9400,14 @@ async function runDatabaseAutomationCycle(){
 }
 function startDatabaseAutomationScheduler(){
   if(!LOCAL_DATABASE_PRIMARY||process.env.SADA_NETLIFY_FUNCTION==='true'||process.env.NODE_ENV==='test')return false;
+  const backupBot=databaseBackupBotConfig();
+  if(!backupBot.token||!backupBot.chatId){
+    stopDatabaseAutomationScheduler('telegram-backup-not-configured');
+    if(!DATABASE_AUTOMATION_SKIP_LOGGED){console.info('[DATABASE_BACKUP_SCHEDULER_SKIPPED]',JSON.stringify({reason:'telegram-backup-not-configured',tokenConfigured:!!backupBot.token,chatLinked:!!backupBot.chatId,siteRuntimeUnaffected:true}));DATABASE_AUTOMATION_SKIP_LOGGED=true;}
+    return false;
+  }
   if(DATABASE_AUTOMATION_TIMER)return true;
+  DATABASE_AUTOMATION_SKIP_LOGGED=false;
   const interval=DATABASE_AUTOMATION_INTERVAL_MS;
   DATABASE_AUTOMATION_STARTED_AT=nowISO();DATABASE_AUTOMATION_NEXT_AT=new Date(Date.now()+45000).toISOString();
   DATABASE_AUTOMATION_FIRST_TIMER=setTimeout(async()=>{
@@ -9612,7 +9652,7 @@ async function routeAPI(req,res,urlObj){
     saved.updatedAt=nowISO();settings.databaseBackupBot=saved;
     try{writeJSON('settings.json',settings);if(tokenChanged)DATABASE_BOT_POLLER?.reset?.();const reread=databaseBackupBotConfig();if(!reread.tokenConfigured)return json(res,503,{ok:false,persistent:false,error:'تمت كتابة الإعدادات لكن تعذّر التحقق من حفظ توكن البوت.'});}
     catch(e){return json(res,503,{ok:false,persistent:false,error:'تعذر حفظ إعدادات البوت على التخزين الدائم: '+String(e.message||e).slice(0,140)});}
-    const result=databaseBackupBotConfig();startDatabaseBotPolling();
+    const result=databaseBackupBotConfig();startDatabaseBotPolling();startDatabaseAutomationScheduler();
     return json(res,200,{ok:true,persistent:isStructuredDataPersistent(),temporaryStorage:!isStructuredDataPersistent(),tokenConfigured:result.tokenConfigured,tokenMask:maskTelegramBotToken(result.token),chatConfigured:result.chatConfigured,chatLinked:result.chatConfigured,botUsername:result.botUsername,backupFormat:'plain-zip',message:'تم التحقق من التوكن وحفظه بأمان بمفتاح داخلي يُنشئه الخادم تلقائياً. ملفات النسخ ZIP عادية غير مشفّرة ولا تحتاج أي مفتاح منك؛ أكمل ربط المحادثة الخاصة.',warning:!isStructuredDataPersistent()?'الحفظ الحالي محلي مؤقت لأن Firebase غير مربوط.':''});
   }
   if(p==='/api/admin/database/bot-pair-start'&&req.method==='POST'){
@@ -9647,6 +9687,7 @@ async function routeAPI(req,res,urlObj){
       confirmationSent=!!confirmation.ok;confirmationError=confirmationSent?'':String(confirmation.description||confirmation.error||'تعذر إرسال رسالة التأكيد').slice(0,140);
       if(confirmationSent){saved.confirmationSent=true;saved.confirmationMessageId=confirmation.messageId||null;saved.confirmationAt=nowISO();settings.databaseBackupBot=saved;writeJSON('settings.json',settings);}
     }
+    startDatabaseAutomationScheduler();
     return json(res,200,{ok:true,chatConfigured:true,chatLinked:true,confirmationSent,confirmationError,displayName:String(saved.chatFirstName||''),message:confirmationSent?'تم ربط محادثتك الخاصة بنجاح، ووصلت رسالة التأكيد.':'المحادثة مربوطة، لكن تعذّر إرسال رسالة التأكيد: '+confirmationError});
   }
   if(p==='/api/admin/database/archives'&&req.method==='GET'){
@@ -15174,10 +15215,11 @@ async function initializeFirebaseMirrorForRuntime(){
     mirror.attach(LOCAL_DB);
     try{LOCAL_JSON_ROOT_CACHE.clear()}catch(_){}
     try{invalidateCatalogSnapshotCache()}catch(_){}
-    LOCAL_DATABASE_RECOVERY_MODE=!(LOCAL_DB?.status?.().nodeCount>0);
-    FIREBASE_MIRROR_STARTUP_STATUS={configured:true,ready:true,reason:'connected-and-hydrated',mode:'firebase-primary-with-sqlite-hot-cache',bootstrap,mirror:mirror.status()};
+    const dataCheck=ensureDatabaseNotUnexpectedlyEmpty('firebase-bootstrap');
+    FIREBASE_MIRROR_STARTUP_STATUS={configured:true,ready:true,reason:dataCheck.ok?'connected-and-hydrated':'connected-but-empty-explicitly-allowed',mode:'firebase-primary-with-sqlite-hot-cache',bootstrap,dataRootCounts:dataCheck.counts};
     STARTUP_DIAGNOSTICS.firebaseBootstrapMs=Date.now()-firebaseStartedAt;
-    console.info('[FIREBASE_MIRROR_READY]',JSON.stringify({databaseHost:info.host,projectId:credential.value.project_id,rootCount:bootstrap.rootCount,firstMigration:bootstrap.firstMigration,mergedRoots:bootstrap.mergedRoots,remoteOnlyRoots:bootstrap.remoteOnlyRoots,localOnlyRoots:bootstrap.localOnlyRoots,downloadedRoots:bootstrap.downloadedRoots,remoteWrites:bootstrap.remoteWrites,pendingWrites:mirror.status().pendingWrites,elapsedMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs}));
+    console.info('[FIREBASE_MIRROR_READY]',JSON.stringify({databaseHost:info.host,projectId:credential.value.project_id,rootCount:bootstrap.rootCount,firstMigration:bootstrap.firstMigration,mergedRoots:bootstrap.mergedRoots,remoteOnlyRoots:bootstrap.remoteOnlyRoots,localOnlyRoots:bootstrap.localOnlyRoots,downloadedRoots:bootstrap.downloadedRoots,remoteWrites:bootstrap.remoteWrites,pendingWrites:mirror.status().pendingWrites,dataRootCounts:dataCheck.counts,elapsedMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs}));
+    if(!dataCheck.ok)console.warn('[SQLITE_RECOVERY_MODE_AFTER_FIREBASE] Firebase is reachable but application data roots are empty; the explicit empty-database override is active.');
     return {enabled:true,mode:'firebase-primary-with-sqlite-hot-cache',bootstrap};
   }catch(error){
     STARTUP_DIAGNOSTICS.firebaseBootstrapMs=Date.now()-firebaseStartedAt;
@@ -15309,6 +15351,7 @@ async function initializeAppRuntimeAfterListen(){
       const durableLocalFallback=!cloudConfigured&&DATA_IS_PERSISTENT&&process.env.NODE_ENV!=='production' ? true : (!cloudConfigured&&DATA_IS_PERSISTENT&&SADA_FIREBASE_SYNC_REQUIRED===false);
       if(cloudConfigured&&!cloudReady)throw new Error('لم يؤكد اتصال Firebase ومزامنة قاعدة البيانات بعد.');
       if(!cloudConfigured&&!durableLocalFallback)throw new Error('يلزم ربط Firebase أو تخزين دائم موثوق قبل فتح وظائف الموقع.');
+      if(!cloudConfigured&&durableLocalFallback)ensureDatabaseNotUnexpectedlyEmpty('persistent-sqlite');
       APP_RUNTIME_STATE.databaseReady=true;
       console.info('[APP_DATABASE_READY]',JSON.stringify({mode:cloudReady?'firebase-primary-with-sqlite-hot-cache':'persistent-sqlite',nodeCount:Number(LOCAL_DB?.status?.().nodeCount||0),firebaseBootstrapMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs}));
     }
@@ -15320,7 +15363,9 @@ async function initializeAppRuntimeAfterListen(){
     APP_RUNTIME_STATE.lastError='';
     APP_RUNTIME_STATE.retryInMs=0;
     APP_RUNTIME_STATE.lastReadyAt=nowISO();
-    console.info('[APP_RUNTIME_READY]',JSON.stringify({buildId:BUILD_ID,httpListenMs:STARTUP_DIAGNOSTICS.httpListenMs,firebaseBootstrapMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs,providerHydrationMs:STARTUP_DIAGNOSTICS.providerHydrationMs,totalStartupMs:Date.now()-STARTUP_DIAGNOSTICS.processStartedAt}));
+    const maintenanceState=readJSON('settings.json',{}).maintenance||{};
+    console.info('[APP_RUNTIME_READY]',JSON.stringify({buildId:BUILD_ID,httpListenMs:STARTUP_DIAGNOSTICS.httpListenMs,firebaseBootstrapMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs,providerHydrationMs:STARTUP_DIAGNOSTICS.providerHydrationMs,totalStartupMs:Date.now()-STARTUP_DIAGNOSTICS.processStartedAt,maintenanceEnabled:maintenanceState.enabled===true,backupTelegramConfigured:!!(databaseBackupBotConfig().token&&databaseBackupBotConfig().chatId)}));
+    if(maintenanceState.enabled===true)console.warn('[APP_MAINTENANCE_MODE_ACTIVE] The existing saved maintenance flag is enabled; customer pages will intentionally show the maintenance page until an administrator disables it.');
     if(!POST_LISTEN_TASKS_STARTED){POST_LISTEN_TASKS_STARTED=true;startPostListenTasks();}
   }catch(error){
     APP_RUNTIME_STATE.appReady=false;

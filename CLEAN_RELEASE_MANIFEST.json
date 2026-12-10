@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.28-READY-GATED-BOOT-20261210-01",
+  "buildId": "SADA-4.0-R27.29-TELEGRAM-BACKUP-OPTIONAL-FIREBASE-GUARD-20261210-02",
   "version": "4.0",
-  "fileCount": 32,
+  "fileCount": 34,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -30,7 +30,7 @@
   ],
   "documentation": [
     "R27.26_CHANGELOG_AR.md",
-    "R27.28_STABILITY_AUDIT_AR.md",
+    "R27.29_STABILITY_AUDIT_AR.md",
     "RAILWAY_STORAGE_SETUP_AR.md"
   ],
   "retainedTests": [
@@ -38,8 +38,10 @@
     "tests/r27-28-firebase-mirror-smoke.js",
     "tests/r27-28-persistent-volume-smoke.js",
     "tests/r27-28-runtime-smoke.js",
-    "tests/r27-28-startup-failure-smoke.js"
+    "tests/r27-28-startup-failure-smoke.js",
+    "tests/r27-29-backup-policy-smoke.js",
+    "tests/r27-29-empty-database-guard-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.28 separates HTTP liveness from application readiness; binds HTTP immediately; blocks data APIs until Firebase/SQLite and provider hydration are verified; retries transient bootstrap failures without exiting; uses Railway /readyz to promote a release only after readiness; shows explicit Arabic browser connection state; validates persistent-volume restart and Firebase mirror behavior. No production database contents or secrets included."
+  "changeSummary": "R27.29 disables Telegram backup scheduling until the dedicated bot and private chat are paired; clears existing backup timers if pairing is removed; evaluates SQLite emptiness only after Firebase hydration; blocks production readiness on unexpected empty application data; and permits a Telegram-independent predeploy only after the previous service health check proves appReady, Firebase initialized/connected, zero pending writes and nonempty local DB, followed by an authenticated direct Firebase read with matching service-account project and existing application roots. No database or secrets included."
 }
