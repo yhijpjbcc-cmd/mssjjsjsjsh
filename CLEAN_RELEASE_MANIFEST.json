@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.32-THEME-SADAI-INDEX-WARMUP-20261210-05",
+  "buildId": "SADA-4.0-R27.33-RESPONSIVE-INPUT-COOPERATIVE-BOOT-20261211-01",
   "version": "4.0",
-  "fileCount": 40,
+  "fileCount": 42,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -32,9 +32,10 @@
     "R27.26_CHANGELOG_AR.md",
     "R27.29_STABILITY_AUDIT_AR.md",
     "R27.30_INSTANT_AUTH_AUDIT_AR.md",
-    "RAILWAY_STORAGE_SETUP_AR.md",
     "R27.31_EARLY_LOGIN_PERFORMANCE_AUDIT_AR.md",
-    "R27.32_THEME_CATALOG_AUDIT_AR.md"
+    "R27.32_THEME_CATALOG_AUDIT_AR.md",
+    "R27.33_RESPONSIVE_INPUT_AUDIT_AR.md",
+    "RAILWAY_STORAGE_SETUP_AR.md"
   ],
   "retainedTests": [
     "tests/r27-28-boot-readiness-regression.js",
@@ -46,8 +47,9 @@
     "tests/r27-29-empty-database-guard-smoke.js",
     "tests/r27-30-instant-auth-boot-smoke.js",
     "tests/r27-31-early-shell-smoke.js",
-    "tests/r27-32-theme-and-offer-catalog-smoke.js"
+    "tests/r27-32-theme-and-offer-catalog-smoke.js",
+    "tests/r27-33-interactive-runtime-scheduler-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.32 moves the final green/teal Sada Iraq authentication theme into the document head so the browser does not paint the older blue login skin before the updated theme. It repairs Sada Offers membership projection across legacy All metadata, server category indexing, front-end platform filters, and canonical duplicate merging while retaining provider execution network membership and preventing unrelated Instagram/Telegram services from leaking into Offers. The server now recognizes Sada Offers metadata markers and warms the catalog, platform section indexes, and public snapshot after listener startup even for large SQLite catalogs; snapshot and warmup timings remain logged. Automated regression coverage includes dynamic service projection/platform tests, metadata and duplicate-preservation checks, theme-before-paint checks, and prior boot/database safety suites. Live Railway/Firebase state, actual production catalog records, and physical-device rendering are not available in this workspace; preserve the existing production database and Railway secrets during deployment."
+  "changeSummary": "R27.33 preserves the proven early-login startup mode and makes the 129-script legacy runtime cooperative: one script is executed per idle slice, and subsequent work yields after auth-page focus, touch, keyboard, input, paste, and composition activity. The mobile login form uses a lower-repaint style profile, non-intercepting field icons, and a bounded 12-second database-ready gate with a clear message instead of a 45-second silent wait. Permanent regression tests protect early login visibility, input responsiveness, auth safety, and release metadata. No database, user records, credentials, or production secrets are bundled. Production Firebase/Railway behavior still requires live verification."
 }

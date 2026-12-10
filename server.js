@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.32-THEME-SADAI-INDEX-WARMUP-20261210-05';
+const BUILD_ID = 'SADA-4.0-R27.33-RESPONSIVE-INPUT-COOPERATIVE-BOOT-20261211-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
