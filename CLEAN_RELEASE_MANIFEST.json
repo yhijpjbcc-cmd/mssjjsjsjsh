@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.29-TELEGRAM-BACKUP-OPTIONAL-FIREBASE-GUARD-20261210-02",
+  "buildId": "SADA-4.0-R27.31-EARLY-LOGIN-SHELL-20261210-04",
   "version": "4.0",
-  "fileCount": 34,
+  "fileCount": 38,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -31,7 +31,9 @@
   "documentation": [
     "R27.26_CHANGELOG_AR.md",
     "R27.29_STABILITY_AUDIT_AR.md",
-    "RAILWAY_STORAGE_SETUP_AR.md"
+    "R27.30_INSTANT_AUTH_AUDIT_AR.md",
+    "RAILWAY_STORAGE_SETUP_AR.md",
+    "R27.31_EARLY_LOGIN_PERFORMANCE_AUDIT_AR.md"
   ],
   "retainedTests": [
     "tests/r27-28-boot-readiness-regression.js",
@@ -40,8 +42,10 @@
     "tests/r27-28-runtime-smoke.js",
     "tests/r27-28-startup-failure-smoke.js",
     "tests/r27-29-backup-policy-smoke.js",
-    "tests/r27-29-empty-database-guard-smoke.js"
+    "tests/r27-29-empty-database-guard-smoke.js",
+    "tests/r27-30-instant-auth-boot-smoke.js",
+    "tests/r27-31-early-shell-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.29 disables Telegram backup scheduling until the dedicated bot and private chat are paired; clears existing backup timers if pairing is removed; evaluates SQLite emptiness only after Firebase hydration; blocks production readiness on unexpected empty application data; and permits a Telegram-independent predeploy only after the previous service health check proves appReady, Firebase initialized/connected, zero pending writes and nonempty local DB, followed by an authenticated direct Firebase read with matching service-account project and existing application roots. No database or secrets included."
+  "changeSummary": "R27.31 moves the first-login-shell reveal directly after the login/register HTML, before site stats and the legacy deferred-script queue; it no longer waits for 96 legacy scripts, Firebase/provider hydration, or all runtime scripts to reveal the login UI. CAPTCHA starts early; submit controls remain disabled until secure auth handlers install and auth requests remain gated by user-database readiness. Removed duplicate render-blocking external stylesheet links, reduced legacy runtime batches to two scripts per turn, and generate only the negotiated Brotli or gzip response encoding. Nine local regression/smoke suites pass; all 140 inline JavaScript blocks passed node --check. No production database, secrets, node_modules, or environment files are included; live Railway/Firebase and handset browser timings remain unverified."
 }

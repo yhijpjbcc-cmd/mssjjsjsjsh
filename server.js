@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.29-TELEGRAM-BACKUP-OPTIONAL-FIREBASE-GUARD-20261210-02';
+const BUILD_ID = 'SADA-4.0-R27.31-EARLY-LOGIN-SHELL-20261210-04';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4606,13 +4606,26 @@ let FIREBASE_MIRROR=null;
 let FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:false,reason:'not-configured'};
 const APP_RUNTIME_STATE={httpListening:false,databaseReady:false,providerReady:false,appReady:false,attempt:0,lastError:'',lastAttemptAt:null,lastReadyAt:null,retryInMs:0};
 const RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS=new Set(['/api/runtime-status','/api/config','/api/health','/api/release','/api/auth/captcha','/api/auth/captcha/batch','/api/auth/google-config']);
+const RUNTIME_DATABASE_READY_AUTH_API_PATHS=new Set(['/api/session','/api/logout','/api/auth','/api/auth.php','/api/auth/login','/api/auth/register','/api/auth/google','/api/auth/forgot-password','/api/auth/reset-password','/api/auth/verify-email','/api/auth/register/resend','/api/auth/register/verify']);
 let RUNTIME_INITIALIZATION_IN_FLIGHT=false;
 let RUNTIME_RETRY_TIMER=null;
 let POST_LISTEN_TASKS_STARTED=false;
 function isRuntimeReady(){return APP_RUNTIME_STATE.appReady===true;}
+function runtimeDiagnosticHint(){
+  const message=String(APP_RUNTIME_STATE.lastError||'');
+  if(!message)return '';
+  if(/project_id|مشروع.*لا يطابق|does not match/i.test(message))return 'رابط Firebase لا يطابق مشروع حساب الخدمة.';
+  if(/401|403|permission|unauthorized|صلاحية/i.test(message))return 'حساب خدمة Firebase لا يملك صلاحية القراءة والكتابة.';
+  if(/timeout|timed out|ETIMEDOUT|AbortError|انتهت مهلة/i.test(message))return 'انتهت مهلة الاتصال بـ Firebase؛ يجري إعادة المحاولة.';
+  if(/missing|not configured|غير موجود|غير صالح|invalid/i.test(message))return 'متغيرات أو بيانات اعتماد Firebase غير مكتملة أو غير صحيحة.';
+  return 'تعذر إكمال تهيئة قاعدة البيانات؛ راجع سجل تشغيل Railway.';
+}
 function publicRuntimeStatus(){
-  const phase=APP_RUNTIME_STATE.appReady?'ready':(!APP_RUNTIME_STATE.databaseReady?'database':'providers');
-  return {ok:true,ready:isRuntimeReady(),status:isRuntimeReady()?'ready':(APP_RUNTIME_STATE.lastError?'degraded':'starting'),phase,attempt:APP_RUNTIME_STATE.attempt,retryInMs:Number(APP_RUNTIME_STATE.retryInMs||0),message:isRuntimeReady()?'الموقع جاهز.':(!APP_RUNTIME_STATE.databaseReady?'جارٍ الاتصال بقاعدة البيانات وتجهيز بيانات الموقع.':'قاعدة البيانات جاهزة، جارٍ تجهيز خدمات الموقع.'),lastReadyAt:APP_RUNTIME_STATE.lastReadyAt||null};
+  const databaseReady=APP_RUNTIME_STATE.databaseReady===true;
+  const providerReady=APP_RUNTIME_STATE.providerReady===true;
+  const ready=isRuntimeReady();
+  const phase=ready?'ready':(!databaseReady?'database':'providers');
+  return {ok:true,ready,loginReady:databaseReady,databaseReady,providerReady,status:ready?'ready':(APP_RUNTIME_STATE.lastError?'degraded':'starting'),phase,attempt:APP_RUNTIME_STATE.attempt,retryInMs:Number(APP_RUNTIME_STATE.retryInMs||0),diagnosticHint:runtimeDiagnosticHint(),message:ready?'الموقع جاهز.':(!databaseReady?'جارٍ الاتصال بقاعدة البيانات وتجهيز بيانات الموقع.':'قاعدة المستخدمين جاهزة، جارٍ تجهيز الخدمات والمزودين.'),lastReadyAt:APP_RUNTIME_STATE.lastReadyAt||null};
 }
 function isStructuredDataPersistent(){return !!FIREBASE_MIRROR||DATA_IS_PERSISTENT;}
 try{LOCAL_DB=createLocalRtdb({filename:LOCAL_DATABASE_FILE});}
@@ -14461,7 +14474,7 @@ async function routeAPI(req,res,urlObj){
     const addon=readText('api-addon.js'),addonVersion=String(addon.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addon.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||'');
     const addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;
     const deferredRuntimeScriptCount=(html.match(/<script\b[^>]*type=["']application\/x-sada-deferred-runtime["']/gi)||[]).length;
-    const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&html.includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP');
+    const earlyShellAt=html.indexOf('SADA_R2731_EARLY_LOGIN_SHELL'),statsAt=html.indexOf('<section class=\"site-stats\"');const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&html.includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP')&&earlyShellAt>0&&statsAt>earlyShellAt&&html.includes('LOGIN_INTERFACE_SCRIPT_WATERMARK=43');
     const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&packageVersion===APP_VERSION&&packageBuild===BUILD_ID&&configVersion===APP_VERSION&&configBuild===BUILD_ID&&addonConsistent&&deferredRuntimeConsistent;
     const digest=html?crypto.createHash('sha256').update(html).digest('hex'):'';
     res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
@@ -14475,7 +14488,7 @@ async function routeAPI(req,res,urlObj){
     try { const html=fs.readFileSync(path.join(ROOT,'index.html'),'utf8'); uiVersion=String(html.match(/<meta\s+name=["']sada-version["']\s+content=["']([^"']+)["']/i)?.[1]||''); uiBuildId=String(html.match(/<meta\s+name=["']sada-build-id["']\s+content=["']([^"']+)["']/i)?.[1]||''); } catch(_) {}
     try { versionFile=fs.readFileSync(path.join(ROOT,'version.txt'),'utf8').trim(); } catch(_) {}
     try { buildFile=fs.readFileSync(path.join(ROOT,'BUILD_ID.txt'),'utf8').trim(); } catch(_) {}
-    let releasePackage={},releaseConfig={},addonText='';try{releasePackage=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8'))}catch(_){}try{releaseConfig=JSON.parse(fs.readFileSync(path.join(ROOT,'config.json'),'utf8'))}catch(_){}try{addonText=fs.readFileSync(path.join(ROOT,'api-addon.js'),'utf8')}catch(_){}const addonVersion=String(addonText.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addonText.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;const deferredRuntimeScriptCount=(String(fs.readFileSync(path.join(ROOT,'index.html'),'utf8')).match(/<script\b[^>]*type=["']application\/x-sada-deferred-runtime["']/gi)||[]).length;const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&fs.readFileSync(path.join(ROOT,'index.html'),'utf8').includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP');const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&String(releasePackage.version||'').split('.').slice(0,2).join('.')===APP_VERSION&&releasePackage.buildId===BUILD_ID&&releaseConfig.version===APP_VERSION&&releaseConfig.buildId===BUILD_ID&&addonConsistent&&deferredRuntimeConsistent;
+    let releasePackage={},releaseConfig={},addonText='';try{releasePackage=JSON.parse(fs.readFileSync(path.join(ROOT,'package.json'),'utf8'))}catch(_){}try{releaseConfig=JSON.parse(fs.readFileSync(path.join(ROOT,'config.json'),'utf8'))}catch(_){}try{addonText=fs.readFileSync(path.join(ROOT,'api-addon.js'),'utf8')}catch(_){}const addonVersion=String(addonText.match(/version\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonBuildId=String(addonText.match(/buildId\s*:\s*['"]([^'"]+)/i)?.[1]||''),addonConsistent=addonVersion===APP_VERSION&&addonBuildId===BUILD_ID;const runtimeHtml=String(fs.readFileSync(path.join(ROOT,'index.html'),'utf8'));const deferredRuntimeScriptCount=(runtimeHtml.match(/<script\b[^>]*type=["']application\/x-sada-deferred-runtime["']/gi)||[]).length;const earlyShellAt=runtimeHtml.indexOf('SADA_R2731_EARLY_LOGIN_SHELL'),statsAt=runtimeHtml.indexOf('<section class=\"site-stats\"');const deferredRuntimeConsistent=deferredRuntimeScriptCount===129&&runtimeHtml.includes('SADA_R2174_DEFERRED_RUNTIME_BOOTSTRAP')&&earlyShellAt>0&&statsAt>earlyShellAt&&runtimeHtml.includes('LOGIN_INTERFACE_SCRIPT_WATERMARK=43');const deploymentConsistent=uiVersion===APP_VERSION&&uiBuildId===BUILD_ID&&versionFile===APP_VERSION&&buildFile===BUILD_ID&&String(releasePackage.version||'').split('.').slice(0,2).join('.')===APP_VERSION&&releasePackage.buildId===BUILD_ID&&releaseConfig.version===APP_VERSION&&releaseConfig.buildId===BUILD_ID&&addonConsistent&&deferredRuntimeConsistent;
     const dbInfo=firebaseDatabaseDiagnosticInfo();
     const health={ok:deploymentConsistent,app:APP_NAME,version:APP_VERSION,buildId:BUILD_ID,uiVersion,uiBuildId,addonVersion,addonBuildId,addonConsistent,deferredRuntimeScriptCount,deferredRuntimeConsistent,versionFile,buildFile,deploymentConsistent,dataStorageMode:DATA_STORAGE_MODE,databaseMode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',firebaseMirror:FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS,databaseRecoveryMode:LOCAL_DATABASE_RECOVERY_MODE,localDatabase:LOCAL_DB?{engine:'sqlite',ready:LOCAL_DB.status().ready,nodeCount:LOCAL_DB.status().nodeCount,revision:LOCAL_DB.status().revision}:null,firebaseUrlConfigured:!!FIREBASE_DATABASE_URL,firebaseDatabaseSource:FIREBASE_DATABASE_URL_SOURCE,firebaseServerAuthConfigured:firebaseServiceAccountConfigured(),firebaseDatabaseDriver:FIREBASE_MIRROR?'realtime-database-rest+sqlite-hot-cache':'not-configured',priceGuard:PRICE_GUARD_ENABLED,securityPatch:'1.6.92',providerCount:Object.keys(providerStore().providers||{}).length,time:new Date().toISOString(),node:process.version};
     // Keep operational configuration details private; only an authenticated admin can inspect them.
@@ -14495,10 +14508,8 @@ function staticRecord(file,st,ext,callback){
     if(err)return callback(err);
     const etag='"'+crypto.createHash('sha1').update(raw).digest('hex')+'"';
     const record={mtimeMs:st.mtimeMs,size:st.size,etag,lastModified:st.mtime.toUTCString(),raw,br:null,gzip:null};
-    if(STATIC_TEXT_EXTS.has(ext)&&raw.length>=512){
-      try{record.br=zlib.brotliCompressSync(raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}})}catch(_){}
-      try{record.gzip=zlib.gzipSync(raw,{level:6})}catch(_){}
-    }
+    // Compression is negotiated per request below. Do not spend CPU creating both
+    // Brotli and gzip buffers for a 3.5 MB HTML shell when the client needs only one.
     STATIC_CACHE.set(key,record);
     // Keep the cache bounded for long-lived instances.
     while(STATIC_CACHE.size>80)STATIC_CACHE.delete(STATIC_CACHE.keys().next().value);
@@ -14533,8 +14544,12 @@ function serveStatic(req,res,urlObj){
       res.setHeader('Cache-Control',forceFresh?'no-store, no-cache, must-revalidate, max-age=0':'public, max-age=300, must-revalidate');
       if(forceFresh){res.setHeader('CDN-Cache-Control','no-store');res.setHeader('Surrogate-Control','no-store');res.setHeader('Pragma','no-cache');res.setHeader('Expires','0');}
       let body=record.raw,encoding='';const ae=String(req.headers['accept-encoding']||'');
-      if(record.br&&/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.br;encoding='br';}
-      else if(record.gzip&&/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae)){body=record.gzip;encoding='gzip';}
+      const acceptsBr=/(?:^|,\s*)br(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae);
+      const acceptsGzip=/(?:^|,\s*)gzip(?:\s*;q=(?!0(?:\.0*)?)[0-9.]+)?(?:,|$)/i.test(ae);
+      if(STATIC_TEXT_EXTS.has(ext)&&record.raw.length>=512&&acceptsBr&&!record.br){try{record.br=zlib.brotliCompressSync(record.raw,{params:{[zlib.constants.BROTLI_PARAM_QUALITY]:4}})}catch(_){}}
+      if(STATIC_TEXT_EXTS.has(ext)&&record.raw.length>=512&&(!acceptsBr||!record.br)&&acceptsGzip&&!record.gzip){try{record.gzip=zlib.gzipSync(record.raw,{level:6})}catch(_){}}
+      if(record.br&&acceptsBr){body=record.br;encoding='br';}
+      else if(record.gzip&&acceptsGzip){body=record.gzip;encoding='gzip';}
       // HTML uses a release-sensitive ETag and revalidates every visit; only executable assets are force-fresh.
       const etagKey=encoding||'raw';record.etags=record.etags||{raw:record.etag};
       if(!record.etags[etagKey])record.etags[etagKey]='"'+crypto.createHash('sha1').update(body).digest('hex')+'"';
@@ -15155,11 +15170,12 @@ const server=http.createServer(async (req,res)=>{
       res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
       return json(res,200,{...publicRuntimeStatus(),buildId:BUILD_ID,checkedAt:nowISO()});
     }
-    if(u.pathname.startsWith('/api/')&&!isRuntimeReady()&&!RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS.has(u.pathname)){
+    const authCanUseDatabase=APP_RUNTIME_STATE.databaseReady===true&&RUNTIME_DATABASE_READY_AUTH_API_PATHS.has(u.pathname);
+    if(u.pathname.startsWith('/api/')&&!isRuntimeReady()&&!RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS.has(u.pathname)&&!authCanUseDatabase){
       res.setHeader('Retry-After','3');
       const phase=APP_RUNTIME_STATE.databaseReady?'providers':'database';
       const code=APP_RUNTIME_STATE.lastError?'runtime_initialization_failed':'runtime_initializing';
-      return json(res,503,{ok:false,ready:false,code,phase,error:phase==='database'?'قاعدة البيانات المركزية لم تكتمل تهيئتها بعد. لا يمكن تسجيل الدخول أو تنفيذ العمليات قبل تأكيد الاتصال؛ أعد المحاولة تلقائياً بعد قليل.':'قاعدة البيانات جاهزة، لكن تهيئة الخدمات لم تكتمل بعد. أعد المحاولة بعد قليل.',retryAfterMs:Math.max(1000,Number(APP_RUNTIME_STATE.retryInMs)||3000)});
+      return json(res,503,{ok:false,ready:false,loginReady:APP_RUNTIME_STATE.databaseReady===true,code,phase,error:phase==='database'?'قاعدة البيانات المركزية لم تكتمل تهيئتها بعد. انتظر تأكيد الاتصال قبل تسجيل الدخول أو تنفيذ العمليات.':'قاعدة المستخدمين جاهزة، لكن تهيئة الخدمات لم تكتمل بعد. أعد المحاولة بعد قليل.',retryAfterMs:Math.max(1000,Number(APP_RUNTIME_STATE.retryInMs)||3000)});
     }
     res._acceptEncoding=String(req.headers['accept-encoding']||'');
     // Never compress authentication/session or Telegram secret-management responses.
