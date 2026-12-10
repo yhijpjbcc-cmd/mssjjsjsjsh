@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.31-EARLY-LOGIN-SHELL-20261210-04';
+const BUILD_ID = 'SADA-4.0-R27.32-THEME-SADAI-INDEX-WARMUP-20261210-05';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -743,6 +743,7 @@ let CATALOG_SEED_IN_FLIGHT = null, CATALOG_SEED_LAST_AT = 0;
 let CATALOG_FIREBASE_READY = false, CATALOG_FIREBASE_READY_IN_FLIGHT = null;
 let CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false, CATALOG_EMPTY_RETRY_AFTER=0, CATALOG_EMPTY_RETRY_ATTEMPT=0;
 let LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:'',result:null,epoch:-1};
+let LOCAL_PRIMARY_CATALOG_SEED_IN_FLIGHT=null;
 const CATALOG_EMPTY_RETRY_BACKOFF_MS=[2000,3500,7000,15000,30000];
 // Serialize related section/service writes so concurrent admin actions cannot replace
 // a newer catalogue snapshot with an older services/categoryMeta/catalogOrder root.
@@ -847,7 +848,7 @@ function publicCatalogServiceRow(row,key=''){
 }
 function publicCategoryMetaRow(meta,key=''){
   if(!meta||typeof meta!=='object'||Array.isArray(meta))return null;
-  const allowed=['name','image','imagePlatform','icon','platform','platforms','platformScope','platformsExplicit','explicitPlatformMembership','globalCatalogSection','isGlobalCatalogSection','description','desc','pinned','pin','order','sortOrder','enabled','createdAt','updatedAt'];
+  const allowed=['name','image','imagePlatform','icon','platform','platforms','platformScope','platformsExplicit','explicitPlatformMembership','globalCatalogSection','isGlobalCatalogSection','isSadaOffers','description','desc','pinned','pin','order','sortOrder','enabled','createdAt','updatedAt'];
   const out={};for(const field of allowed)if(Object.prototype.hasOwnProperty.call(meta,field))out[field]=meta[field];
   out.name=decodeCatalogDisplayLabel(meta.name||key,key);return out;
 }
@@ -963,7 +964,7 @@ function catalogProjectServiceMemberships(servicesValue,metaValue){
     addAlias(key,key);if(!row||typeof row!=='object')continue;
     for(const alias of catalogServiceRowAliases(row,key))addAlias(alias,key);
   }
-  const extraGroups=new Map(),extraPlatforms=new Map();
+  const extraGroups=new Map(),extraPlatforms=new Map(),sadaOfferServices=new Set();
   // Index existing service groups once. The old implementation scanned every service
   // again for every category metadata row (services × categories), which made the first
   // catalog response take >10 seconds on real backups and caused the mobile picker to
@@ -994,11 +995,21 @@ function catalogProjectServiceMemberships(servicesValue,metaValue){
   for(const [metaKey,meta] of Object.entries(metaRoot)){
     if(!meta||typeof meta!=='object'||Array.isArray(meta))continue;
     const name=decodeCatalogDisplayLabel(meta.name||metaKey);if(!name)continue;
+    const rawMetaPlatforms=[...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform,meta.platformScope].filter(Boolean);
+    const rawScopes=rawMetaPlatforms.map(catalogPlatformScope).filter(Boolean);
+    const metaHasExplicitPlatforms=meta.platformsExplicit===true||meta.explicitPlatformMembership===true;
+    const metaIsSadaOffers=meta.isSadaOffers===true||meta.globalCatalogSection===true||meta.isGlobalCatalogSection===true||rawScopes.includes('all')||rawScopes.includes('sadairaq')||(!metaHasExplicitPlatforms&&isGlobalCatalogSection({...meta,name}));
     const scopes=[];
-    for(const raw of [...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform,meta.platformScope]){
-      const id=catalogFrontendPlatformId(raw);if(id&&id!=='all'&&!scopes.includes(id))scopes.push(id);
+    for(const raw of rawMetaPlatforms){
+      const baseId=catalogFrontendPlatformId(raw);
+      const id=baseId==='all'?'SadaIraq':baseId;
+      if(id&&!scopes.includes(id))scopes.push(id);
     }
-    for(const serviceKey of (Array.isArray(meta.serviceKeys)?meta.serviceKeys:[]))addMetaLink(serviceKey,name,scopes);
+    const linkedServiceKeys=Array.isArray(meta.serviceKeys)?meta.serviceKeys:[];
+    for(const serviceKey of linkedServiceKeys){
+      addMetaLink(serviceKey,name,scopes);
+      if(metaIsSadaOffers)for(const key of (aliasIndex.get(String(serviceKey??'').trim())||[]))sadaOfferServices.add(key);
+    }
     // A category's explicit platform scope also applies to services already carrying
     // that category label, even when their legacy app/platform field is stale.
     // Look up only matching rows; do not rescan the entire service catalog per category.
@@ -1007,6 +1018,7 @@ function catalogProjectServiceMemberships(servicesValue,metaValue){
       if(row.platformsExplicit!==true&&row.explicitPlatformMembership!==true){
         for(const scope of scopes)addTo(extraPlatforms,serviceKey,scope);
       }
+      if(metaIsSadaOffers)sadaOfferServices.add(serviceKey);
     }
   }
   const projected={};
@@ -1019,7 +1031,8 @@ function catalogProjectServiceMemberships(servicesValue,metaValue){
       const id=catalogFrontendPlatformId(raw)||String(raw).trim();if(id&&!originalPlatforms.includes(id))originalPlatforms.push(id);
     }
     for(const platform of extraPlatforms.get(key)||[])if(!originalPlatforms.includes(platform))originalPlatforms.push(platform);
-    projected[key]={...row,groups,categories:groups,category:groups[0]||decodeCatalogDisplayLabel(row.category||''),apps:originalPlatforms,platforms:originalPlatforms};
+    const offerMembership=sadaOfferServices.has(key)?{isSadaOffers:true,globalCatalogSection:true,isGlobalCatalogSection:true,platformScope:'sadairaq'}:{};
+    projected[key]={...row,...offerMembership,groups,categories:groups,category:groups[0]||decodeCatalogDisplayLabel(row.category||''),apps:originalPlatforms,platforms:originalPlatforms};
   }
   return projected;
 }
@@ -1037,11 +1050,13 @@ const CATALOG_PLATFORM_ALIASES={
 };
 function isGlobalCatalogSection(row){
   if(!row||typeof row!=='object')return false;
-  const values=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform','network','site']){const value=row[key];if(Array.isArray(value))values.push(...value);else if(value)values.push(value);}
+  const values=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform','network','site','platformScope']){const value=row[key];if(Array.isArray(value))values.push(...value);else if(value)values.push(value);}
   const scopes=values.map(catalogPlatformScope).filter(Boolean);
-  // New explicit membership records are never treated as global merely because
-  // their selected platform is SadaIraq. Only an explicit All membership is global.
-  if(row.platformsExplicit===true||row.explicitPlatformMembership===true)return scopes.includes('all');
+  // Explicit platform memberships remain authoritative, but durable Sada Offers
+  // markers are a separate catalog membership (the provider execution network is kept).
+  if(row.platformsExplicit===true||row.explicitPlatformMembership===true){
+    return scopes.includes('all')||row.isSadaOffers===true||row.globalCatalogSection===true||row.isGlobalCatalogSection===true||['all','sadairaq'].includes(String(row.platformScope||'').toLowerCase());
+  }
   const labels=[...catalogRowGroups(row),row.name,row.category,row.section,row.sectionName,row.providerCategory].filter(Boolean).map(normalizeCatalogLabel);
   const explicitGlobalNames=[...CATALOG_GLOBAL_SECTION_ALIASES,...CATALOG_LEGACY_GLOBAL_SECTION_NAMES].map(normalizeCatalogLabel);
   // SadaIraq/global scope describes the containing catalog; app/platform can still name the target social network.
@@ -1062,8 +1077,10 @@ function catalogRowHasPlatform(row,scope,metaRoot={},metaNameIndex=null){
   // platform memberships; SadaIraq is a real platform, not an alias for All.
   if(row?.platformsExplicit===true||row?.explicitPlatformMembership===true){
     if(scope==='all')return true;
-    const explicit=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform']){const value=row[key];if(Array.isArray(value))explicit.push(...value);else if(value)explicit.push(value);}
-    return explicit.map(catalogPlatformScope).filter(Boolean).includes(scope);
+    const explicit=[];for(const key of ['apps','platforms','app','platform','serviceApp','servicePlatform','platformScope']){const value=row[key];if(Array.isArray(value))explicit.push(...value);else if(value)explicit.push(value);}
+    const memberships=explicit.map(catalogPlatformScope).filter(Boolean);
+    if(scope==='sadairaq'&&(memberships.includes('all')||row.isSadaOffers===true||row.globalCatalogSection===true||row.isGlobalCatalogSection===true||['all','sadairaq'].includes(String(row.platformScope||'').toLowerCase())))return true;
+    return memberships.includes(scope);
   }
   if(isGlobalCatalogSection(row))return scope==='all'||scope==='sadairaq';
   if(scope==='all')return true;
@@ -1175,11 +1192,14 @@ function catalogSectionIndexForPlatform(platformValue){
     if(scope==='all')return true;
     const target=normalizeCatalogLabel(group);
     const meta=metaByNormalizedName.get(target);
-    if(meta&&(meta.platformsExplicit===true||meta.explicitPlatformMembership===true)){
-      const raw=Array.isArray(meta.platforms)?meta.platforms:(meta.platform?[meta.platform]:[]);
+    if(meta){
+      const raw=[...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform,meta.platformScope].filter(Boolean);
       const memberships=raw.map(catalogPlatformScope).filter(Boolean);
-      if(memberships.includes('all'))return scope==='all';
-      return memberships.includes(scope);
+      const explicitMeta=meta.platformsExplicit===true||meta.explicitPlatformMembership===true;
+      const markedSada=meta.isSadaOffers===true||meta.globalCatalogSection===true||meta.isGlobalCatalogSection===true||memberships.includes('all')||memberships.includes('sadairaq')||(!explicitMeta&&isGlobalCatalogSection({...meta,name:meta.name||group}));
+      if(scope==='sadairaq'&&markedSada)return true;
+      if(memberships.length)return memberships.includes(scope);
+      if(explicitMeta)return false;
     }
     return catalogRowHasPlatform(row,scope,metaRoot,metaByNormalizedName);
   };
@@ -1208,9 +1228,10 @@ function catalogSectionIndexForPlatform(platformValue){
   for(const [key,meta] of Object.entries(metaRoot)){
     if(!meta||typeof meta!=='object')continue;
     const name=decodeCatalogDisplayLabel(meta.name,key);if(!name||[...CATALOG_LEGACY_GLOBAL_SECTION_NAMES,...CATALOG_GLOBAL_SECTION_ALIASES].some(alias=>normalizeCatalogLabel(alias)===normalizeCatalogLabel(name)))continue;
-    const platforms=[...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform].filter(Boolean);
-    const metadataIsGlobal=meta.platformsExplicit===true||meta.explicitPlatformMembership===true?platforms.some(value=>catalogPlatformScope(value)==='all'):isGlobalCatalogSection({...meta,name});if(metadataIsGlobal&&scope!=='all')continue;
-    const metadataPlatformMatches=metadataIsGlobal&&scope==='all'||platforms.some(value=>catalogPlatformScope(value)===scope);
+    const platforms=[...(Array.isArray(meta.platforms)?meta.platforms:[]),meta.platform,meta.platformScope].filter(Boolean);
+    const metadataMarkedSada=meta.isSadaOffers===true||meta.globalCatalogSection===true||meta.isGlobalCatalogSection===true;
+    const metadataIsGlobal=metadataMarkedSada||(meta.platformsExplicit===true||meta.explicitPlatformMembership===true?platforms.some(value=>catalogPlatformScope(value)==='all'):isGlobalCatalogSection({...meta,name}));if(metadataIsGlobal&&!['all','sadairaq'].includes(scope))continue;
+    const metadataPlatformMatches=metadataIsGlobal&&['all','sadairaq'].includes(scope)||platforms.some(value=>catalogPlatformScope(value)===scope);
     if(deletedSectionNames.has(normalizeCatalogLabel(name)))continue;
     const linkedKeys=(Array.isArray(meta.serviceKeys)?meta.serviceKeys:[]).map(String);
     // A platform tag alone is not proof that a section still exists. Only actual,
@@ -1749,26 +1770,31 @@ async function ensureLocalServiceCatalogSeeded(forceRefresh=false){
   // configuration variables happen to remain in Railway.
   if(LOCAL_DATABASE_PRIMARY){
     if(!LOCAL_DB)throw new Error('قاعدة SQLite المحلية غير جاهزة.');
-    const initialEpoch=CATALOG_SNAPSHOT_EPOCH;
-    if(!forceRefresh&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.result&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.epoch===initialEpoch)return {...LOCAL_PRIMARY_CATALOG_SEED_CACHE.result};
-    const initialRevision=localCatalogRootsRevision();
-    if(!forceRefresh&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.result&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.revision===initialRevision){LOCAL_PRIMARY_CATALOG_SEED_CACHE.epoch=initialEpoch;return {...LOCAL_PRIMARY_CATALOG_SEED_CACHE.result};}
-    const services=catalogObject(readCatalogRootReadonly('services.json',{}));
-    const categoryMeta=catalogObject(readCatalogRootReadonly('category_meta.json',{}));
-    const providerServices=catalogObject(readCatalogRootReadonly('provider_services.json',{}));
-    const cfg=catalogObject(readCatalogRootReadonly('catalog_settings.json',{}));
-    const deletedSections=catalogObject(cfg.catalogDeletedSections||{});
-    const safe=filterCatalogByDeletionLedger({services,categoryMeta,providerServices,settings:{catalogOrder:cfg.catalogOrder||{}}},deletedSections);
-    if(Object.keys(safe.services).length!==Object.keys(services).length || Object.keys(safe.categoryMeta).length!==Object.keys(categoryMeta).length){
-      writeJSON('services.json',safe.services);writeJSON('category_meta.json',safe.categoryMeta);
-      SITE_SERVICE_IDS_DIRTY=true;
-    }
-    CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;
-    CATALOG_FIREBASE_READY=true;CATALOG_FIREBASE_READY_IN_FLIGHT=null;
-    CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(safe.services).length,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',storage:FIREBASE_MIRROR?'firebase+sqlite-cache':'sqlite-fallback',warnings:[]};
-    const result={count:Object.keys(safe.services).length,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',storage:FIREBASE_MIRROR?'firebase+sqlite-cache':'sqlite-fallback',complete:true,warnings:[],categories:Object.keys(safe.categoryMeta).length};
-    LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:localCatalogRootsRevision(),result,epoch:CATALOG_SNAPSHOT_EPOCH};
-    return result;
+    if(LOCAL_PRIMARY_CATALOG_SEED_IN_FLIGHT)return LOCAL_PRIMARY_CATALOG_SEED_IN_FLIGHT;
+    const localTask=(async()=>{
+      const initialEpoch=CATALOG_SNAPSHOT_EPOCH;
+      if(!forceRefresh&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.result&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.epoch===initialEpoch)return {...LOCAL_PRIMARY_CATALOG_SEED_CACHE.result};
+      const initialRevision=localCatalogRootsRevision();
+      if(!forceRefresh&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.result&&LOCAL_PRIMARY_CATALOG_SEED_CACHE.revision===initialRevision){LOCAL_PRIMARY_CATALOG_SEED_CACHE.epoch=initialEpoch;return {...LOCAL_PRIMARY_CATALOG_SEED_CACHE.result};}
+      const services=catalogObject(readCatalogRootReadonly('services.json',{}));
+      const categoryMeta=catalogObject(readCatalogRootReadonly('category_meta.json',{}));
+      const providerServices=catalogObject(readCatalogRootReadonly('provider_services.json',{}));
+      const cfg=catalogObject(readCatalogRootReadonly('catalog_settings.json',{}));
+      const deletedSections=catalogObject(cfg.catalogDeletedSections||{});
+      const safe=filterCatalogByDeletionLedger({services,categoryMeta,providerServices,settings:{catalogOrder:cfg.catalogOrder||{}}},deletedSections);
+      if(Object.keys(safe.services).length!==Object.keys(services).length || Object.keys(safe.categoryMeta).length!==Object.keys(categoryMeta).length){
+        writeJSON('services.json',safe.services);writeJSON('category_meta.json',safe.categoryMeta);
+        SITE_SERVICE_IDS_DIRTY=true;
+      }
+      CATALOG_FIREBASE_EMPTY_UNINITIALIZED=false;CATALOG_EMPTY_RETRY_AFTER=0;CATALOG_EMPTY_RETRY_ATTEMPT=0;
+      CATALOG_FIREBASE_READY=true;CATALOG_FIREBASE_READY_IN_FLIGHT=null;
+      CATALOG_HYDRATION_DIAGNOSTICS={at:nowISO(),servicesRead:true,servicesCount:Object.keys(safe.services).length,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',storage:FIREBASE_MIRROR?'firebase+sqlite-cache':'sqlite-fallback',warnings:[]};
+      const result={count:Object.keys(safe.services).length,source:FIREBASE_MIRROR?'firebase-via-sqlite-hot-cache':'sqlite-local-fallback',storage:FIREBASE_MIRROR?'firebase+sqlite-cache':'sqlite-fallback',complete:true,warnings:[],categories:Object.keys(safe.categoryMeta).length};
+      if(CATALOG_SNAPSHOT_EPOCH===initialEpoch)LOCAL_PRIMARY_CATALOG_SEED_CACHE={revision:localCatalogRootsRevision(),result,epoch:initialEpoch};
+      return result;
+    })();
+    LOCAL_PRIMARY_CATALOG_SEED_IN_FLIGHT=localTask;
+    try{return await localTask;}finally{if(LOCAL_PRIMARY_CATALOG_SEED_IN_FLIGHT===localTask)LOCAL_PRIMARY_CATALOG_SEED_IN_FLIGHT=null;}
   }
   // A truly empty first read is not proof that the catalog is permanently empty.
   // SQLite may still be becoming reachable immediately after a Railway deploy.
@@ -10768,6 +10794,7 @@ async function routeAPI(req,res,urlObj){
   }
 
   if(p==='/api/catalog/snapshot'&&req.method==='GET'){
+    const catalogSnapshotStartedAt=Date.now();
     const role=isAdmin(req)?'admin':'public';
     const includeUnapproved=role==='admin'&&urlObj.searchParams.get('includeUnapprovedAutoImports')==='1';
     const cacheKey=role+':'+(includeUnapproved?'unapproved':'approved');
@@ -10833,6 +10860,8 @@ async function routeAPI(req,res,urlObj){
         if(!force){CATALOG_SNAPSHOT_IN_FLIGHT.set(cacheKey,pending);ownsPending=true;}
       }
       const payload=await pending;
+      const profileValue=payload?.value||{};
+      console.info('[CATALOG_SNAPSHOT_PROFILE]',JSON.stringify({role,elapsedMs:Date.now()-catalogSnapshotStartedAt,cached:!!cached,force,servicesReturned:Object.keys(profileValue.services||{}).length,databaseServices:Number(profileValue.databaseServicesCount||0),publicVisible:Number(profileValue.publicVisibleCount||0),categoriesReturned:Object.keys(profileValue.categoryMeta||{}).length,catalogHydrated:profileValue.catalogHydrated===true,source:payload?.source||'unknown',storageMode:profileValue.storageMode||'unknown',emptyUninitialized:profileValue.catalogEmptyUninitialized===true}));
       if(!force&&snapshotEpoch===CATALOG_SNAPSHOT_EPOCH&&payload?.value?.catalogEmptyUninitialized!==true)CATALOG_SNAPSHOT_CACHE.set(cacheKey,{at:Date.now(),payload});
       return force||snapshotEpoch!==CATALOG_SNAPSHOT_EPOCH?json(res,200,payload):jsonCached(res,200,payload,'snapshot:'+cacheKey+':fresh');
     }catch(e){
@@ -15264,29 +15293,35 @@ function startPostListenTasks(){
   setTimeout(()=>{const started=Date.now();warmPublicSiteSummaryCaches().then(()=>console.log('[PUBLIC_SITE_SUMMARY_READY]',JSON.stringify({elapsedMs:Date.now()-started}))).catch(error=>console.warn('[PUBLIC_SITE_SUMMARY_WARMUP_FAILED]',String(error?.message||error).slice(0,180)));},2500);
   if(databaseBackupBotConfig().token)startDatabaseBotPolling();
   startDatabaseAutomationScheduler();
-  // Warm the customer-facing catalog after the HTTP listener is ready, but size the
-  // decision by the roots actually used for browsing instead of total SQLite nodes.
-  // Telegram backups can contain a very large denormalized `platforms` index that is not
-  // materialized for the catalog snapshot; counting it used to defer warmup for an otherwise
-  // manageable services/category dataset and made the first customer pay the cold-start cost.
+  // Always warm the customer-facing catalog after the listener is ready. The previous
+  // 250k-node cutoff skipped the warmup altogether, leaving the first customer to build
+  // the complete catalog indexes and compressed snapshot on their own request.
   const sqliteNodeCountAtBoot=LOCAL_DATABASE_PRIMARY?Number(LOCAL_DB?.status?.().nodeCount||0):0;
   const catalogRootsForWarmup=['services','categoryMeta','providerServices','adminFreeServices','manualServices','catalogSettings','settings'];
   const sqliteCatalogNodeCountAtBoot=LOCAL_DATABASE_PRIMARY&&typeof LOCAL_DB?.countNodes==='function'?catalogRootsForWarmup.reduce((sum,root)=>sum+Number(LOCAL_DB.countNodes(root)||0),0):sqliteNodeCountAtBoot;
-  const configuredWarmupLimit=Number(process.env.SADA_EAGER_CATALOG_WARMUP_NODE_LIMIT);
-  const sqliteWarmupNodeLimit=Number.isFinite(configuredWarmupLimit)&&configuredWarmupLimit>=0?configuredWarmupLimit:250000;
-  const deferLargeSqliteCatalogWarmup=LOCAL_DATABASE_PRIMARY&&sqliteCatalogNodeCountAtBoot>sqliteWarmupNodeLimit&&String(process.env.SADA_FORCE_CATALOG_WARMUP||'').toLowerCase()!=='true';
-  if(deferLargeSqliteCatalogWarmup){
-    console.warn('[SQLITE_CATALOG_LAZY_BOOT]',JSON.stringify({nodeCount:sqliteNodeCountAtBoot,catalogNodeCount:sqliteCatalogNodeCountAtBoot,warmupNodeLimit:sqliteWarmupNodeLimit,reason:'catalog_roots_exceed_warmup_budget'}));
-  }else{
-    // Give Railway health checks time to pass, then warm the first-use catalog and
-    // compressed snapshot before customers begin browsing.
-    setTimeout(()=>{ensureLocalServiceCatalogSeeded().then(async result=>{
-      console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'SQLite catalog ready:',JSON.stringify({services:result.count,source:result.source}));
-      try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.log(LOCAL_DATABASE_PRIMARY?'[SQLITE_ADMIN_FREE_SERVICES_READY]':'SQLite admin-funded free services ready:',Object.keys(adminFreeServiceObject(free)).length)}catch(error){console.warn('Admin-funded free services hydration deferred:',String(error.message||error).slice(0,180))}
-      try{const sectionIndex=catalogSectionIndexForPlatform('all');if(sectionIndex?.ok)console.log('[CATALOG_SECTION_INDEX_WARMED]',sectionIndex.sections.length)}catch(error){console.warn('[CATALOG_SECTION_INDEX_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
-      try{const started=Date.now(),warm=await warmPublicCatalogSnapshotCache();if(warm.status===200)console.log('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-started,status:warm.status}));else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm))}catch(error){console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',String(error.message||error).slice(0,150))}
-    }).catch(error=>console.warn(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_WARMUP_FAILED]':'SQLite catalog warm-up deferred:',String(error.message||error).slice(0,180)));},0);
-  }
+  console.info('[CATALOG_STARTUP_WARMUP_SCHEDULED]',JSON.stringify({nodeCount:sqliteNodeCountAtBoot,catalogNodeCount:sqliteCatalogNodeCountAtBoot,mode:'background-yielding',scopes:['sadairaq','all']}));
+  setTimeout(()=>setImmediate(async()=>{
+    const warmStarted=Date.now();
+    try{
+      const result=await ensureLocalServiceCatalogSeeded();
+      console.info(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'[FIREBASE_CATALOG_READY]',JSON.stringify({services:result.count,categories:result.categories||0,source:result.source,elapsedMs:Date.now()-warmStarted}));
+      try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.info('[SQLITE_ADMIN_FREE_SERVICES_READY]',JSON.stringify({count:Object.keys(adminFreeServiceObject(free)).length}));}
+      catch(error){console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(error.message||error).slice(0,180));}
+      const warmed=[];
+      for(const scope of ['sadairaq','all']){
+        try{const index=catalogSectionIndexForPlatform(scope);warmed.push({scope,ok:!!index?.ok,sections:Array.isArray(index?.sections)?index.sections.length:0});}
+        catch(error){warmed.push({scope,ok:false,error:String(error.message||error).slice(0,120)});}
+        await new Promise(resolve=>setImmediate(resolve));
+      }
+      console.info('[CATALOG_SECTION_INDEX_WARMED]',JSON.stringify(warmed));
+      const snapshotStarted=Date.now(),warm=await warmPublicCatalogSnapshotCache();
+      if(warm.status===200)console.info('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-snapshotStarted,status:warm.status}));
+      else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm));
+      console.info('[CATALOG_STARTUP_WARMUP_COMPLETE]',JSON.stringify({elapsedMs:Date.now()-warmStarted,services:result.count,categories:result.categories||0,sections:warmed}));
+    }catch(error){
+      console.error('[CATALOG_STARTUP_WARMUP_FAILED]',JSON.stringify({elapsedMs:Date.now()-warmStarted,error:String(error.message||error).slice(0,220),firebase:firebaseDatabaseDiagnosticInfo()}));
+    }
+  }),0);
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)
   // synchronized from SQLite. Requests continue reading the last committed local snapshot
   // while this refresh is in flight; only a complete successful read replaces the mirror.
