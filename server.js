@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.40-CENTRAL-SERVER-CACHE-20261211-01';
+const BUILD_ID = 'SADA-4.0-R27.41-INTERNAL-ADMIN-PERSISTENT-DATABASE-20261211-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4670,7 +4670,7 @@ const CONFIGURED_FIREBASE_DATABASE_URL=String(process.env.FIREBASE_DATABASE_URL|
 const FIREBASE_DATABASE_URL=CONFIGURED_FIREBASE_DATABASE_URL;
 const FIREBASE_DATABASE_URL_SOURCE=FIREBASE_DATABASE_URL?'railway-environment':'not-configured';
 const SADA_FIREBASE_SYNC_REQUIRED=String(process.env.SADA_FIREBASE_SYNC_REQUIRED||'true').toLowerCase()!=='false';
-const LOCAL_DATABASE_PRIMARY=true; // Internal fast-cache adapter; Firebase is the durable authority when configured.
+const LOCAL_DATABASE_PRIMARY=true; // Internal fast-cache adapter; use Firebase when configured, otherwise a populated Railway Volume SQLite is authoritative.
 const SADA_DATABASE_MODE=FIREBASE_DATABASE_URL?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary';
 LOCAL_PRIMARY_CATALOG_STORAGE=true;
 const DATABASE_DIR=path.join(DATA,'database');
@@ -4725,14 +4725,27 @@ let LOCAL_DB=null;
 let FIREBASE_MIRROR=null;
 let FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:false,reason:'not-configured'};
 const APP_RUNTIME_STATE={httpListening:false,databaseReady:false,providerReady:false,appReady:false,attempt:0,lastError:'',lastAttemptAt:null,lastReadyAt:null,retryInMs:0};
-// Authentication is reachable while the server is booting. The handler lets a verified
-// environment-backed administrator in immediately, while regular accounts wait for the
-// central database mirror instead of being rejected by the global provider-ready gate.
+// Authentication is reachable as soon as the server has opened its central database.
+// The administrator can authenticate from the existing project/SQLite account record;
+// normal users are also checked against that same database, never against a browser copy.
 const RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS=new Set(['/api/runtime-status','/api/config','/api/health','/api/release','/api/auth','/api/auth/captcha','/api/auth/captcha/batch','/api/auth/google-config']);
 const RUNTIME_DATABASE_READY_AUTH_API_PATHS=new Set(['/api/session','/api/logout','/api/auth','/api/auth.php','/api/auth/login','/api/auth/register','/api/auth/google','/api/auth/forgot-password','/api/auth/reset-password','/api/auth/verify-email','/api/auth/register/resend','/api/auth/register/verify']);
-// Only read-only catalog/statistics endpoints may run before provider initialization.
+// Read-only routes backed by SQLite may run before provider initialization.
 // All writes and provider-dependent operations remain behind appReady.
-const RUNTIME_DATABASE_READY_READ_API_PATHS=new Set(['/api/catalog','/api/catalog/snapshot','/api/catalog/version','/api/public/site-summary','/api/public/site-order-count','/api/public/best-sellers','/api/admin/catalog/sections','/api/admin/database/config','/api/admin/database/overview']);
+// Read-only routes backed by the already-open SQLite database may serve as soon as
+// databaseReady is true. Provider calls and every write remain gated by appReady.
+const RUNTIME_DATABASE_READY_READ_API_PATHS=new Set([
+  '/api/catalog','/api/catalog/snapshot','/api/catalog/version','/api/public/site-summary','/api/public/site-order-count','/api/public/best-sellers',
+  '/api/settings','/api/maintenance','/api/welcome-settings','/api/mastercard','/api/custom-shop',
+  '/api/user/orders','/api/user/summary','/api/user/refunds','/api/user/api-key','/api/payments/mine','/api/notifications','/api/free-services/usage','/api/earn/requests','/api/support/chat',
+  '/api/admin/catalog/provider-import-language','/api/admin/catalog/sections','/api/admin/catalog/category-pins','/api/admin/catalog/migration','/api/admin/catalog/diagnostics','/api/admin/catalog/best-sellers',
+  '/api/admin/database/config','/api/admin/database/overview','/api/admin/database/status','/api/admin/database/bot-config','/api/admin/database/archives','/api/admin/database/firebase-status','/api/admin/database/backup',
+  '/api/admin/maintenance','/api/admin/custom-shop','/api/admin/manual-services','/api/admin/free-services',
+  '/api/admin/users-directory','/api/admin/recharge-stats','/api/admin/wallets','/api/admin/payments','/api/admin/support/chats','/api/admin/support/chat',
+  '/api/admin/legacy-import/preview','/api/admin/legacy-import/status','/api/admin/user-order-stats','/api/admin/api-key-diagnostics','/api/admin/api-users','/api/admin/api-users/activity',
+  '/api/admin/order-audit/settings','/api/admin/order-audit','/api/admin/order-audit/balances','/api/admin/pricing','/api/admin/pricing/reviews','/api/admin/profit/real','/api/admin/stats','/api/admin/dashboard',
+  '/api/admin/balance-ledger','/api/admin/user-finance','/api/admin/site-telegram','/api/admin/telegram','/api/admin/telegram/logs','/api/admin/welcome-settings','/api/admin/refunds','/api/admin/order-storage','/api/admin/notifications','/api/admin/order-user-info','/api/admin/orders','/api/admin/earn-requests','/api/admin/site-links','/api/admin/data-summary','/api/admin/catalog/best-sellers'
+]);
 const RUNTIME_DATABASE_READY_WAITERS=new Set();
 let CENTRAL_DATABASE_CACHE_WARMUP_PROMISE=null;
 let CENTRAL_DATABASE_CACHE_WARMUP_COMPLETE=false;
@@ -4795,7 +4808,7 @@ function ensureDatabaseNotUnexpectedlyEmpty(source){
   if(hasData)return {ok:true,counts};
   const allowEmpty=String(process.env.SADA_ALLOW_EMPTY_DATABASE_BOOTSTRAP||'').toLowerCase()==='true';
   console.error('[DATABASE_EMPTY_GUARD]',JSON.stringify({source,counts,overrideEnabled:allowEmpty}));
-  if(process.env.NODE_ENV==='production'&&!allowEmpty)throw new Error('تم الاتصال بمصدر التخزين، لكن جذور بيانات صدى العراق الأساسية فارغة (المستخدمون/الطلبات/الخدمات). أوقفنا جاهزية الموقع لحماية بياناتك. تحقق من FIREBASE_DATABASE_URL ومشروع حساب الخدمة، أو أعد قاعدة البيانات المعتمدة. لا تفعّل SADA_ALLOW_EMPTY_DATABASE_BOOTSTRAP إلا عند إنشاء موقع جديد عمداً.');
+  if(process.env.NODE_ENV==='production'&&!allowEmpty)throw new Error('ملف قاعدة صدى العراق موجود لكنه لا يحتوي سجلات التطبيق الأساسية (المستخدمون/الطلبات/الخدمات). أوقفنا جاهزية الموقع لحماية بياناتك. تحقق من ملف SQLite داخل Railway Volume أو أعد النسخة الاحتياطية الصحيحة. لا تفعّل SADA_ALLOW_EMPTY_DATABASE_BOOTSTRAP إلا عند إنشاء موقع جديد عمداً.');
   return {ok:false,counts,allowed:allowEmpty};
 }
 const FIREBASE_ENABLED=!!FIREBASE_DATABASE_URL;
@@ -9774,7 +9787,7 @@ async function routeAPI(req,res,urlObj){
     let firebaseProbe=null;if(FIREBASE_MIRROR){try{firebaseProbe=await FIREBASE_MIRROR.verify({timeoutMs:7000});}catch(error){warnings.push('Firebase: '+String(error?.message||error).slice(0,130));}}
     const firebaseStatus=FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS;
     const firebaseReady=!!(FIREBASE_MIRROR&&firebaseProbe?.ok&&firebaseStatus.pendingWrites===0);
-    return json(res,200,{ok:true,mode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',storageKind:FIREBASE_MIRROR?'firebase-realtime-database+sqlite-hot-cache':'sqlite-fallback',connected:FIREBASE_MIRROR?!!firebaseProbe?.ok:!!dbStatus.ready,readVerified:FIREBASE_MIRROR?!!firebaseProbe?.ok:!!dbStatus.ready,cloudDatabase:FIREBASE_MIRROR?{ready:firebaseReady,mirror:firebaseStatus,probe:firebaseProbe}:FIREBASE_MIRROR_STARTUP_STATUS,structuredDataPersistent:isStructuredDataPersistent(),localCache:{engine:'sqlite',ready:!!dbStatus.ready,nodeCount:Number(dbStatus.nodeCount||0),rebuildable:!!FIREBASE_MIRROR},probePath:FIREBASE_MIRROR?'__sadaSystem/firebaseMirror/schemaVersion':'database/sadairaq.sqlite',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:summary,persistentVolume:DATA_IS_PERSISTENT,volumeProbe,dataDirectory:DATA,databaseFile,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:!!bot.tokenConfigured,chatConfigured:!!bot.chatConfigured,storedToken:!!bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null},warnings});
+    return json(res,200,{ok:true,mode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',storageKind:FIREBASE_MIRROR?'firebase-realtime-database+sqlite-hot-cache':(DATA_IS_PERSISTENT?'railway-volume-sqlite':'sqlite-temporary'),sourceOfTruth:FIREBASE_MIRROR?'firebase-realtime-database':(DATA_IS_PERSISTENT?'railway-volume-sqlite':'nonpersistent-local-sqlite'),connected:FIREBASE_MIRROR?!!firebaseProbe?.ok:!!(dbStatus.ready&&DATA_IS_PERSISTENT&&hasApplicationDatabaseData()),readVerified:FIREBASE_MIRROR?!!firebaseProbe?.ok:!!(dbStatus.ready&&DATA_IS_PERSISTENT&&hasApplicationDatabaseData()),cloudDatabase:FIREBASE_MIRROR?{ready:firebaseReady,mirror:firebaseStatus,probe:firebaseProbe}:FIREBASE_MIRROR_STARTUP_STATUS,structuredDataPersistent:isStructuredDataPersistent(),localCache:{engine:'sqlite',ready:!!dbStatus.ready,nodeCount:Number(dbStatus.nodeCount||0),rebuildable:!!FIREBASE_MIRROR},probePath:FIREBASE_MIRROR?'__sadaSystem/firebaseMirror/schemaVersion':'database/sadairaq.sqlite',recoveryMode:LOCAL_DATABASE_RECOVERY_MODE,database:dbStatus,databaseSummary:summary,persistentVolume:DATA_IS_PERSISTENT,volumeProbe,dataDirectory:DATA,databaseFile,telegramBackup:{configured:!!(bot.tokenConfigured&&bot.chatConfigured),tokenConfigured:!!bot.tokenConfigured,chatConfigured:!!bot.chatConfigured,storedToken:!!bot.storedToken,botUsername:bot.botUsername,chatLinked:!!bot.chatId,last,automation:{active:!!DATABASE_AUTOMATION_TIMER,intervalMinutes:10,startedAt:DATABASE_AUTOMATION_STARTED_AT,nextRunAt:DATABASE_AUTOMATION_NEXT_AT,running:DATABASE_AUTOMATION_RUNNING}},providerSync:{...(pricing.lastResult||{}),intervalMs:LOCAL_DATABASE_PRIMARY?60_000:(Number(pricing.intervalMinutes)||5)*60_000,cadenceMinutes:LOCAL_DATABASE_PRIMARY?1:(Number(pricing.intervalMinutes)||5),lastAttemptAt:pricing.lastAttemptAt||null,lastSuccessAt:pricing.lastSuccessAt||null},warnings});
   }
   if(p==='/api/admin/database/bot-config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -13445,37 +13458,73 @@ async function routeAPI(req,res,urlObj){
     const isBundledOwner=!!bundledOwnerEmail&&submittedEmail===bundledOwnerEmail;
     if(submittedEmail===String(ADMIN_USER||'').trim().toLowerCase()||isBundledOwner){
       const configuredAdminEmail=submittedEmail===String(ADMIN_USER||'').trim().toLowerCase();
-      const envAdminPasswordValid=configuredAdminEmail&&(
-        (!!ADMIN_PASSWORD&&safeEqual(pw,ADMIN_PASSWORD))||
-        (String(process.env.ADMIN_PASSWORD_HASH||'').startsWith('scrypt$')&&verifyPassword(pw,process.env.ADMIN_PASSWORD_HASH))
+      // The actual administrator profile may already live in the project's users root.
+      // Look it up by indexed email first; this does not require ADMIN_EMAIL/ADMIN_PASSWORD
+      // in Railway and never downloads the complete users collection.
+      let databaseAdminRecord=null,databaseAdminLookupFailed=false;
+      if(APP_RUNTIME_STATE.databaseReady===true){
+        try{
+          const found=await findAccountByEmail(submittedEmail);
+          if(found&&found.source!=='admin'&&found.user&&typeof found.user==='object'){
+            const role=String(found.user.role||'').trim().toLowerCase();
+            const explicitlyAdmin=role==='admin'||found.user.isAdminProfile===true||found.user.isAdmin===true;
+            if(explicitlyAdmin)databaseAdminRecord=found;
+          }
+        }catch(error){databaseAdminLookupFailed=true;console.warn('[AUTH_ADMIN_DATABASE_LOOKUP_FAILED]',String(error?.message||error).slice(0,180));}
+      }
+      // A database-backed admin login waits only for the database, not providers/catalog.
+      const bundledOrEnvCredentialValid=(
+        (isBundledOwner&&readJSON('settings.json',{}).adminPasswordOverride!==true&&String(BUNDLED_ADMIN_AUTH.passwordHash||'').startsWith('scrypt$')&&await verifyPasswordAsync(pw,BUNDLED_ADMIN_AUTH.passwordHash))||
+        (configuredAdminEmail&&adminPasswordValid(pw))
       );
-      // A Railway environment credential can be checked without reading the user/catalog
-      // database. Bundled or SQLite-stored credentials wait until the mirror is hydrated,
-      // so an existing adminPasswordOverride is never bypassed during cold startup.
-      if(!envAdminPasswordValid&&!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000))return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة بيانات الإدارة لم تكتمل مزامنتها بعد. لم نرفض الحساب ولم نغيّر كلمة مروره؛ أعد المحاولة بعد اتصال الخادم.',retryAfterMs:3000});
-      if(!adminPasswordConfigured())return json(res,503,{ok:false,code:'admin_password_not_configured',error:'تسجيل دخول الإدارة غير مهيأ على الخادم. أضف بيانات الإدارة في Railway أو استخدم حزمة الإدارة التي تحتوي حساب المالك.'});
-      const settings=readJSON('settings.json',{});
-      // The owner's bundled account stays usable even if Railway has an older ADMIN_EMAIL/ADMIN_PASSWORD.
-      // A deliberate password reset (adminPasswordOverride) takes precedence and disables the bundled password.
-      const bundledOwnerValid=isBundledOwner&&settings.adminPasswordOverride!==true&&String(BUNDLED_ADMIN_AUTH.passwordHash||'').startsWith('scrypt$')&&verifyPassword(pw,BUNDLED_ADMIN_AUTH.passwordHash);
-      const storedAdminHash=String(settings.adminPasswordHash||'');
-      const configuredAdminValid=configuredAdminEmail&&(
-        (!!ADMIN_PASSWORD&&safeEqual(pw,ADMIN_PASSWORD))||
-        (String(process.env.ADMIN_PASSWORD_HASH||'').startsWith('scrypt$')&&verifyPassword(pw,process.env.ADMIN_PASSWORD_HASH))||
-        (storedAdminHash.startsWith('scrypt$')&&verifyPassword(pw,storedAdminHash))||
-        (settings.adminPasswordOverride!==true&&String(BUNDLED_ADMIN_AUTH.passwordHash||'').startsWith('scrypt$')&&verifyPassword(pw,BUNDLED_ADMIN_AUTH.passwordHash))
-      );
-      if(!bundledOwnerValid&&!configuredAdminValid)return json(res,401,{ok:false,code:'invalid_admin_credentials',error:'بيانات دخول الإدارة غير صحيحة. تحقق من البريد وكلمة المرور أو إعدادات الإدارة.'});
-      const adminIdentity=isBundledOwner?BUNDLED_ADMIN_AUTH.email:ADMIN_USER;
-      const canEnsureAdminProfile=APP_RUNTIME_STATE.databaseReady===true&&(firebaseServiceAccountConfigured()||!!String(process.env.FIREBASE_DATABASE_SECRET||'').trim()||(process.env.NODE_ENV==='test'&&process.env.FIREBASE_ALLOW_UNAUTHENTICATED==='true'));
+      if(!databaseAdminRecord&&!bundledOrEnvCredentialValid&&!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000)){
+        return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة بيانات حساب الإدارة لم تكتمل جاهزيتها بعد. لم نرفض الحساب ولم نغيّر كلمة المرور؛ أعد المحاولة بعد اكتمال قراءة قاعدة المشروع.',retryAfterMs:2500});
+      }
+      // The request may arrive while Railway is still opening the persistent SQLite file.
+      // Re-run the indexed email lookup AFTER the bounded readiness wait; otherwise the
+      // first lookup is skipped and a valid database-backed admin could be rejected.
+      if(!databaseAdminRecord&&APP_RUNTIME_STATE.databaseReady===true&&!databaseAdminLookupFailed){
+        try{
+          const found=await findAccountByEmail(submittedEmail);
+          if(found&&found.source!=='admin'&&found.user&&typeof found.user==='object'){
+            const role=String(found.user.role||'').trim().toLowerCase();
+            const explicitlyAdmin=role==='admin'||found.user.isAdminProfile===true||found.user.isAdmin===true;
+            if(explicitlyAdmin)databaseAdminRecord=found;
+          }
+        }catch(error){databaseAdminLookupFailed=true;console.warn('[AUTH_ADMIN_DATABASE_LOOKUP_RETRY_FAILED]',String(error?.message||error).slice(0,180));}
+      }
+      if(!databaseAdminRecord&&databaseAdminLookupFailed&&!bundledOrEnvCredentialValid){
+        return json(res,503,{ok:false,code:'admin_database_lookup_failed',error:'تعذر قراءة سجل الإدارة من قاعدة بيانات المشروع حالياً. لم يتم تغيير الحساب؛ أعد المحاولة بعد استقرار قاعدة البيانات.'});
+      }
+      let databaseAdminPasswordValid=false;
+      if(databaseAdminRecord){
+        const row=databaseAdminRecord.user||{};
+        const stored=String(row.passwordHash||row.password||row.passHash||row.pass||'');
+        if(isSadaAdminBannedAccount(row)||SADA_ADMIN_BANNED_USERNAMES.has(String(databaseAdminRecord.username||submittedEmail).trim().toLowerCase())){
+          return json(res,403,{ok:false,code:'account_banned',error:'تم تعطيل حساب الإدارة؛ راجع إعدادات الحساب من قاعدة المشروع.'});
+        }
+        if(stored)databaseAdminPasswordValid=await verifyPasswordAsync(pw,stored);
+      }
+      const bundledOwnerValid=isBundledOwner&&readJSON('settings.json',{}).adminPasswordOverride!==true&&String(BUNDLED_ADMIN_AUTH.passwordHash||'').startsWith('scrypt$')&&await verifyPasswordAsync(pw,BUNDLED_ADMIN_AUTH.passwordHash);
+      const configuredAdminValid=configuredAdminEmail&&adminPasswordValid(pw);
+      const anyProjectAdminCredential=!!(databaseAdminRecord&&String(databaseAdminRecord.user?.passwordHash||databaseAdminRecord.user?.password||databaseAdminRecord.user?.passHash||databaseAdminRecord.user?.pass||''))||adminPasswordConfigured();
+      if(!anyProjectAdminCredential&&!databaseAdminLookupFailed){
+        return json(res,503,{ok:false,code:'admin_password_not_configured',error:'لم أجد كلمة مرور مرتبطة بسجل الإدارة في قاعدة المشروع. لم أُنشئ حساباً جديداً ولم أغيّر قاعدة البيانات.'});
+      }
+      if(!databaseAdminPasswordValid&&!bundledOwnerValid&&!configuredAdminValid){
+        return json(res,401,{ok:false,code:'invalid_admin_credentials',error:'بيانات دخول الإدارة غير صحيحة. تحقق من البريد وكلمة المرور المحفوظين في حساب الإدارة داخل قاعدة المشروع.'});
+      }
+      const adminIdentity=databaseAdminPasswordValid?String(databaseAdminRecord.username||databaseAdminRecord.user?.username||databaseAdminRecord.user?.userName||submittedEmail):(isBundledOwner?BUNDLED_ADMIN_AUTH.email:ADMIN_USER);
+      // Do not bootstrap/create a second profile when the database already supplied the admin.
+      const canEnsureAdminProfile=!databaseAdminPasswordValid&&APP_RUNTIME_STATE.databaseReady===true&&(firebaseServiceAccountConfigured()||!!String(process.env.FIREBASE_DATABASE_SECRET||'').trim()||(process.env.NODE_ENV==='test'&&process.env.FIREBASE_ALLOW_UNAUTHENTICATED==='true'));
       if(canEnsureAdminProfile&&!ADMIN_PROFILE_BOOTSTRAP_DONE&&!ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT){
         const bootstrap=ensureAdminSQLiteUserProfile().then(result=>{ADMIN_PROFILE_BOOTSTRAP_DONE=true;return result;}).catch(e=>{console.warn('[ADMIN_PROFILE_BOOTSTRAP_FAILED]',String(e.message||e).slice(0,180));}).finally(()=>{if(ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT===bootstrap)ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT=null;});
         ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT=bootstrap;
       }
-      // An environment-authenticated admin session is independent of provider/catalog hydration.
-      const sessionToken=setSession(res,{role:'admin',username:adminIdentity});return json(res,200,{ok:true,role:'admin',username:adminIdentity,sessionToken,databaseReady:APP_RUNTIME_STATE.databaseReady===true});
+      const sessionToken=setSession(res,{role:'admin',username:adminIdentity});
+      return json(res,200,{ok:true,role:'admin',username:adminIdentity,sessionToken,databaseReady:APP_RUNTIME_STATE.databaseReady===true,adminCredentialSource:databaseAdminPasswordValid?'project-database':(bundledOwnerValid?'bundled-project':'project-settings-or-legacy-environment')});
     }
-    if(!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000))return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة حسابات الموقع لا تزال تتزامن على الخادم. لم يتم تسجيل الدخول أو تغيير أي بيانات؛ أعد المحاولة بعد اكتمال الاتصال.',retryAfterMs:3000});
+    if(!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000))return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة حسابات صدى العراق لم تصبح جاهزة بعد. لم يتم رفض حسابك أو تغيير بياناته؛ أعد المحاولة بعد اكتمال اتصال الخادم بقاعدة المشروع.',retryAfterMs:2500});
     const store=LOCAL_DATABASE_PRIMARY?{users:{}}:readJSON('users.json',{users:{}});let actualUsername=u,user=null,remoteRecord=null,remoteLookupFailed=false;
     // Resolve a valid email against the email field first. Searching the generic username
     // resolver first can match a legacy alias before the true email owner is checked.
@@ -15363,8 +15412,10 @@ const server=http.createServer(async (req,res)=>{
     }
     if(u.pathname==='/readyz'&&req.method==='GET'){
       res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
-      const ready=isRuntimeReady();
-      return json(res,ready?200:503,{...publicRuntimeStatus(),ok:ready,ready,status:ready?'ready':'starting',buildId:BUILD_ID,checkedAt:nowISO()});
+      // Railway should promote the web process when the authoritative database is ready.
+      // Providers may still hydrate in the background; provider-dependent/write APIs remain gated.
+      const ready=APP_RUNTIME_STATE.databaseReady===true;
+      return json(res,ready?200:503,{...publicRuntimeStatus(),ok:ready,ready,coreReady:ready,applicationReady:APP_RUNTIME_STATE.appReady===true,providerReady:APP_RUNTIME_STATE.providerReady===true,status:ready?'ready':'starting',buildId:BUILD_ID,checkedAt:nowISO()});
     }
     if(u.pathname==='/api/runtime-status'&&req.method==='GET'){
       res.setHeader('Cache-Control','no-store, no-cache, must-revalidate, max-age=0');
@@ -15401,10 +15452,20 @@ async function initializeFirebaseMirrorForRuntime(){
   const firebaseStartedAt=Date.now();
   const hasCredentialEnv=!!(process.env.FIREBASE_SERVICE_ACCOUNT_JSON||process.env.GOOGLE_SERVICE_ACCOUNT_JSON||process.env.FIREBASE_SERVICE_ACCOUNT_BASE64||process.env.FIREBASE_SERVICE_ACCOUNT_FILE||process.env.GOOGLE_APPLICATION_CREDENTIALS);
   if(!FIREBASE_DATABASE_URL){
+    if(DATA_IS_PERSISTENT&&LOCAL_DB&&!hasApplicationDatabaseData())ensureDatabaseNotUnexpectedlyEmpty('persistent-sqlite-primary');
+    // A pre-populated SQLite file on a mounted Railway Volume is a supported durable
+    // source in its own right. Do not force Firebase variables when the project database
+    // is already present locally. Refuse an empty/missing DB in production to protect data.
+    if(DATA_IS_PERSISTENT&&LOCAL_DB&&hasApplicationDatabaseData()){
+      const verified=ensureDatabaseNotUnexpectedlyEmpty('persistent-sqlite-primary');
+      FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:true,reason:'persistent-sqlite-authoritative',mode:'railway-volume-sqlite',dataRootCounts:verified.counts};
+      console.info('[PERSISTENT_SQLITE_DATABASE_READY]',JSON.stringify({databaseFile:LOCAL_DATABASE_FILE,nodeCount:Number(LOCAL_DB.status().nodeCount||0),dataRootCounts:verified.counts}));
+      return {enabled:false,mode:'railway-volume-sqlite',dataRootCounts:verified.counts};
+    }
     FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:false,reason:hasCredentialEnv?'database-url-missing':'not-configured',mode:'sqlite-local-primary'};
-    if(process.env.NODE_ENV==='production'&&SADA_FIREBASE_SYNC_REQUIRED)throw new Error('Firebase هو مخزن البيانات الدائم المطلوب لهذا الإصدار. أضف FIREBASE_DATABASE_URL وFIREBASE_SERVICE_ACCOUNT_JSON في Railway Variables قبل تشغيل الموقع.');
+    if(process.env.NODE_ENV==='production'&&SADA_FIREBASE_SYNC_REQUIRED)throw new Error('لم يتم العثور على قاعدة صدى العراق المعبأة داخل Railway Volume، ولم يتم ربط Firebase. أوقفنا التشغيل حتى لا نفتح الموقع على قاعدة فارغة. أعد ملف قاعدة المشروع إلى /data/sada-data/database/sadairaq.sqlite أو استعد نسخة ZIP الموثوقة من لوحة الإدارة.');
     if(hasCredentialEnv)console.warn('[FIREBASE_MIRROR_NOT_STARTED] Service account is configured but FIREBASE_DATABASE_URL is missing. Running SQLite compatibility mode only.');
-    else console.warn('[FIREBASE_MIRROR_NOT_STARTED] Firebase environment variables are not configured; running the existing local cache mode.');
+    else console.warn('[FIREBASE_MIRROR_NOT_STARTED] Firebase is not configured and no populated persistent SQLite database was found.');
     return {enabled:false,mode:'sqlite-local-primary'};
   }
   if(!LOCAL_DB)throw new Error('لا يمكن تفعيل Firebase لأن قاعدة SQLite المحلية السريعة غير جاهزة.');
@@ -15555,7 +15616,7 @@ function startPostListenTasks(){
     catalogVersionTimer.unref?.();
     setTimeout(()=>pollSQLiteCatalogVersion().catch(()=>{}),12_000).unref?.();
   }
-  if(!adminPasswordConfigured()) console.warn('SECURITY WARNING: Admin login is not configured. Set ADMIN_PASSWORD/ADMIN_PASSWORD_HASH or restore a valid bundled admin hash.');
+  if(!adminPasswordConfigured()) console.warn('SECURITY NOTICE: No project-settings/bundled admin password found; administrator sign-in will be checked against the existing admin user profile in the project database.');
   if(!process.env.SESSION_SECRET){
     const stableSources=['firebase-service-credential','firebase-database-secret','admin-password-hash-env','sada-encryption-key','bundled-admin-auth-hash'];
     const stableFile=DATA_IS_PERSISTENT&&['persistent-file','created-file'].includes(SESSION_SECRET_SOURCE);
@@ -15584,7 +15645,7 @@ async function initializeAppRuntimeAfterListen(){
       await initializeFirebaseMirrorForRuntime();
       const cloudConfigured=!!FIREBASE_DATABASE_URL;
       const cloudReady=!!FIREBASE_MIRROR&&FIREBASE_MIRROR.status().initialized===true;
-      const durableLocalFallback=!cloudConfigured&&DATA_IS_PERSISTENT&&process.env.NODE_ENV!=='production' ? true : (!cloudConfigured&&DATA_IS_PERSISTENT&&SADA_FIREBASE_SYNC_REQUIRED===false);
+      const durableLocalFallback=!cloudConfigured&&DATA_IS_PERSISTENT&&(process.env.NODE_ENV!=='production'||(LOCAL_DB&&hasApplicationDatabaseData()));
       if(cloudConfigured&&!cloudReady)throw new Error('لم يؤكد اتصال Firebase ومزامنة قاعدة البيانات بعد.');
       if(!cloudConfigured&&!durableLocalFallback)throw new Error('يلزم ربط Firebase أو تخزين دائم موثوق قبل فتح وظائف الموقع.');
       if(!cloudConfigured&&durableLocalFallback)ensureDatabaseNotUnexpectedlyEmpty('persistent-sqlite');
@@ -15627,8 +15688,8 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
     return Promise.allSettled([hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]);
   });
 }else{
-  // Bind the HTTP port immediately. Railway only promotes this release after /readyz
-  // confirms that Firebase and provider runtime hydration have both completed.
+  // Bind the HTTP port immediately. Railway /readyz now confirms the persistent core
+  // database is readable; provider hydration continues separately and may finish later.
   server.listen(PORT,'0.0.0.0',()=>{
     STARTUP_DIAGNOSTICS.httpListenMs=Date.now()-STARTUP_DIAGNOSTICS.processStartedAt;
     APP_RUNTIME_STATE.httpListening=true;

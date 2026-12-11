@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.40-CENTRAL-SERVER-CACHE-20261211-01",
+  "buildId": "SADA-4.0-R27.41-INTERNAL-ADMIN-PERSISTENT-DATABASE-20261211-01",
   "version": "4.0",
-  "fileCount": 57,
+  "fileCount": 59,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -43,9 +43,11 @@
     "R27.37_RAILWAY_BUILD_COMPATIBILITY_AR.md",
     "R27.38_INTERACTION_QUIET_IDLE_AUDIT_AR.md",
     "R27.39_EDITABLE_FOCUS_SAFE_AUDIT_AR.md",
-    "R27.40_CENTRAL_DATABASE_ARCHITECTURE_AUDIT_AR.md"
+    "R27.40_CENTRAL_DATABASE_ARCHITECTURE_AUDIT_AR.md",
+    "R27.41_INTERNAL_ADMIN_AND_CENTRAL_DATABASE_AUDIT_AR.md"
   ],
   "retainedTests": [
+    "tests/r27-41-internal-admin-and-central-db-smoke.js",
     "tests/r27-28-boot-readiness-regression.js",
     "tests/r27-28-firebase-mirror-smoke.js",
     "tests/r27-28-persistent-volume-smoke.js",
@@ -66,5 +68,5 @@
     "tests/r27-40-central-server-cache-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.40 separates database, account-authentication, and provider readiness. Environment-verified Railway admin credentials can authenticate before catalog/provider hydration; ordinary accounts are held behind a bounded server-side database-ready wait. Read-only catalog and public-statistics APIs become available as soon as the database mirror is hydrated, while writes and provider-dependent operations remain gated until full application readiness. A single-flight server-side warmup prepares shared catalog/statistics snapshots for all visitors; browsers continue requesting API snapshots and never download the full database. The admin database overview safely detects a Railway PostgreSQL DATABASE_URL but reports PostgreSQL as unsupported by this Firebase Realtime Database + SQLite build. No production database file or user data is included or modified."
+  "changeSummary": "R27.41 corrects the previous admin/database regression: the administrator can authenticate using the admin profile and password stored in the project's SQLite users root or project settings; ADMIN_EMAIL/ADMIN_PASSWORD Railway variables are not required when the project record exists. If login arrives before database hydration, the bounded readiness wait is followed by a second indexed lookup so a valid database-backed administrator is not rejected. A populated SQLite database on a Railway Volume is an authoritative persistent source without requiring Firebase; empty/missing production databases remain blocked to prevent accidental blank-site startup. /readyz follows core database readiness, separate from provider hydration. Read-only service catalog and order APIs become available from the central server database as soon as it is verified; write/provider-dependent endpoints remain protected until full app readiness. The server warms shared catalog/statistics caches and browsers request only API snapshots/pages, never the complete database file. The release ZIP contains application code and tests, not the user's production database or secrets; Railway deployment and the live volume were not accessed or modified."
 }
