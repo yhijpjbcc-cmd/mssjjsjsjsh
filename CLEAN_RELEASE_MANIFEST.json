@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.39-EDITABLE-FOCUS-SAFE-20261211-01",
+  "buildId": "SADA-4.0-R27.40-CENTRAL-SERVER-CACHE-20261211-01",
   "version": "4.0",
-  "fileCount": 55,
+  "fileCount": 57,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -42,7 +42,8 @@
     "R27.36_RAILWAY_BUILD_FIX_AR.md",
     "R27.37_RAILWAY_BUILD_COMPATIBILITY_AR.md",
     "R27.38_INTERACTION_QUIET_IDLE_AUDIT_AR.md",
-    "R27.39_EDITABLE_FOCUS_SAFE_AUDIT_AR.md"
+    "R27.39_EDITABLE_FOCUS_SAFE_AUDIT_AR.md",
+    "R27.40_CENTRAL_DATABASE_ARCHITECTURE_AUDIT_AR.md"
   ],
   "retainedTests": [
     "tests/r27-28-boot-readiness-regression.js",
@@ -61,8 +62,9 @@
     "tests/r27-36-build-auth-independent-smoke.js",
     "tests/r27-37-railway-build-separation-smoke.js",
     "tests/r27-38-interaction-quiet-idle-smoke.js",
-    "tests/r27-39-editable-focus-safe-smoke.js"
+    "tests/r27-39-editable-focus-safe-smoke.js",
+    "tests/r27-40-central-server-cache-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.39 fixes a remaining interaction-scheduling gap in R27.38: the deferred queue previously resumed after a 1.6-second forced release even without genuine idle budget and did not pause while an input remained focused. The queue now waits while any editable field is focused or an auth request is active, observes activity across all visible form controls, refuses timed-out/low-budget idle callbacks, and uses a conservative no-timeout idle schedule. Authentication/database logic and production data are unchanged."
+  "changeSummary": "R27.40 separates database, account-authentication, and provider readiness. Environment-verified Railway admin credentials can authenticate before catalog/provider hydration; ordinary accounts are held behind a bounded server-side database-ready wait. Read-only catalog and public-statistics APIs become available as soon as the database mirror is hydrated, while writes and provider-dependent operations remain gated until full application readiness. A single-flight server-side warmup prepares shared catalog/statistics snapshots for all visitors; browsers continue requesting API snapshots and never download the full database. The admin database overview safely detects a Railway PostgreSQL DATABASE_URL but reports PostgreSQL as unsupported by this Firebase Realtime Database + SQLite build. No production database file or user data is included or modified."
 }

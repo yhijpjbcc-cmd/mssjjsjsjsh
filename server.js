@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.39-EDITABLE-FOCUS-SAFE-20261211-01';
+const BUILD_ID = 'SADA-4.0-R27.40-CENTRAL-SERVER-CACHE-20261211-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -4725,11 +4725,37 @@ let LOCAL_DB=null;
 let FIREBASE_MIRROR=null;
 let FIREBASE_MIRROR_STARTUP_STATUS={configured:false,ready:false,reason:'not-configured'};
 const APP_RUNTIME_STATE={httpListening:false,databaseReady:false,providerReady:false,appReady:false,attempt:0,lastError:'',lastAttemptAt:null,lastReadyAt:null,retryInMs:0};
-const RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS=new Set(['/api/runtime-status','/api/config','/api/health','/api/release','/api/auth/captcha','/api/auth/captcha/batch','/api/auth/google-config']);
+// Authentication is reachable while the server is booting. The handler lets a verified
+// environment-backed administrator in immediately, while regular accounts wait for the
+// central database mirror instead of being rejected by the global provider-ready gate.
+const RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS=new Set(['/api/runtime-status','/api/config','/api/health','/api/release','/api/auth','/api/auth/captcha','/api/auth/captcha/batch','/api/auth/google-config']);
 const RUNTIME_DATABASE_READY_AUTH_API_PATHS=new Set(['/api/session','/api/logout','/api/auth','/api/auth.php','/api/auth/login','/api/auth/register','/api/auth/google','/api/auth/forgot-password','/api/auth/reset-password','/api/auth/verify-email','/api/auth/register/resend','/api/auth/register/verify']);
+// Only read-only catalog/statistics endpoints may run before provider initialization.
+// All writes and provider-dependent operations remain behind appReady.
+const RUNTIME_DATABASE_READY_READ_API_PATHS=new Set(['/api/catalog','/api/catalog/snapshot','/api/catalog/version','/api/public/site-summary','/api/public/site-order-count','/api/public/best-sellers','/api/admin/catalog/sections','/api/admin/database/config','/api/admin/database/overview']);
+const RUNTIME_DATABASE_READY_WAITERS=new Set();
+let CENTRAL_DATABASE_CACHE_WARMUP_PROMISE=null;
+let CENTRAL_DATABASE_CACHE_WARMUP_COMPLETE=false;
 let RUNTIME_INITIALIZATION_IN_FLIGHT=false;
 let RUNTIME_RETRY_TIMER=null;
 let POST_LISTEN_TASKS_STARTED=false;
+function waitForRuntimeDatabaseReady(timeoutMs=9000){
+  if(APP_RUNTIME_STATE.databaseReady===true)return Promise.resolve(true);
+  const timeout=Math.max(300,Math.min(11000,Number(timeoutMs)||9000));
+  return new Promise(resolve=>{
+    let settled=false,timer=null;
+    const finish=ready=>{if(settled)return;settled=true;if(timer)clearTimeout(timer);RUNTIME_DATABASE_READY_WAITERS.delete(onReady);resolve(ready===true);};
+    const onReady=()=>finish(true);
+    RUNTIME_DATABASE_READY_WAITERS.add(onReady);
+    timer=setTimeout(()=>finish(false),timeout);
+    if(APP_RUNTIME_STATE.databaseReady===true)finish(true);
+  });
+}
+function markRuntimeDatabaseReady(){
+  APP_RUNTIME_STATE.databaseReady=true;
+  for(const notify of [...RUNTIME_DATABASE_READY_WAITERS]){try{notify()}catch(_){}}
+  if(process.env.SADA_NETLIFY_FUNCTION!=='true')scheduleCentralDatabaseCacheWarmup();
+}
 function isRuntimeReady(){return APP_RUNTIME_STATE.appReady===true;}
 function runtimeDiagnosticHint(){
   const message=String(APP_RUNTIME_STATE.lastError||'');
@@ -11600,11 +11626,20 @@ async function routeAPI(req,res,urlObj){
     catch(e){try{await reloadLocalCatalogFromSQLite();}catch(reloadError){console.error('SQLite catalog batch rollback reload failed:',String(reloadError.message||reloadError));}return json(res,503,{ok:false,persisted:false,error:'فشل تأكيد حفظ دفعة الكتالوج في SQLite؛ لم تُعلن العملية كنجاح. '+String(e.message||e).slice(0,160)});}
     });
   }
+  // A safe overview reports connection state and record counts without exposing URLs,
+  // service-account JSON, tokens, account rows, or passwords.
+  if(p==='/api/admin/database/overview'&&req.method==='GET'){
+    if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
+    const localStatus=LOCAL_DB?.status?.()||null;
+    const firebaseStatus=FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS;
+    const postgresConfigured=/^postgres(?:ql)?:\/\//i.test(String(process.env.DATABASE_URL||''));
+    return json(res,200,{ok:true,architecture:'server-central-database-cache',browserConnectsDirectly:false,browserDownloadsFullDatabase:false,sourceOfTruth:FIREBASE_MIRROR?'firebase-realtime-database':(DATA_IS_PERSISTENT?'railway-volume-sqlite':'local-sqlite-nonpersistent'),sharedServerCache:true,runtime:publicRuntimeStatus(),firebase:{configured:!!FIREBASE_DATABASE_URL,credentialConfigured:firebaseServiceAccountConfigured(),ready:firebaseStatus?.initialized===true,status:firebaseStatus},sqlite:{ready:localStatus?.ready===true,nodeCount:Number(localStatus?.nodeCount||0),revision:Number(localStatus?.revision||0),databaseFile:'database/sadairaq.sqlite',databaseFileExists:fs.existsSync(LOCAL_DATABASE_FILE),volumeMounted:!!PERSISTENT_VOLUME_ROOT,persistent:DATA_IS_PERSISTENT},records:applicationDatabaseRootCounts(),catalog:{cacheEntries:CATALOG_SNAPSHOT_CACHE.size,cacheReady:CENTRAL_DATABASE_CACHE_WARMUP_COMPLETE,warmupRunning:!!CENTRAL_DATABASE_CACHE_WARMUP_PROMISE},railwayPostgres:{configured:postgresConfigured,connected:false,supportedByThisBuild:false,message:postgresConfigured?'تم العثور على DATABASE_URL لكن هذا الإصدار لا يستخدم PostgreSQL؛ المصدر المدعوم حالياً Firebase Realtime Database مع SQLite.':'لم يتم ضبط DATABASE_URL؛ هذا طبيعي عند استخدام Firebase مع SQLite على Railway Volume.'}});
+  }
   // Firebase credentials are provided only through Railway environment variables.
   if(p==='/api/admin/database/config'&&req.method==='GET'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
     const info=firebaseDatabaseDiagnosticInfo();
-    return json(res,200,{ok:true,configured:!!(FIREBASE_DATABASE_URL&&firebaseServiceAccountStatus().ok),databaseHost:info.host||null,credentialConfigured:!!info.credentialConfigured,credentialSource:info.credentialSource,mode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',mirror:FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS,requiresRestart:false,secretsStoredInRailway:true});
+    return json(res,200,{ok:true,configured:!!(FIREBASE_DATABASE_URL&&firebaseServiceAccountStatus().ok),databaseHost:info.host||null,credentialConfigured:!!info.credentialConfigured,credentialSource:info.credentialSource,mode:FIREBASE_MIRROR?'firebase-primary-with-sqlite-hot-cache':'sqlite-local-primary',sharedServerCache:true,browserConnectsDirectly:false,mirror:FIREBASE_MIRROR?.status?.()||FIREBASE_MIRROR_STARTUP_STATUS,requiresRestart:false,secretsStoredInRailway:true});
   }
   if(p==='/api/admin/database/config'&&req.method==='POST'){
     if(!isAdmin(req))return json(res,403,{ok:false,error:'غير مصرح'});
@@ -13338,6 +13373,7 @@ async function routeAPI(req,res,urlObj){
       if(pw.length<8) return json(res,422,{ok:false,error:'كلمة المرور يجب أن تكون 8 أحرف على الأقل'});
       const email=normalizeEmail(b.email);if(!validEmail(email))return json(res,422,{ok:false,error:'أدخل بريدك الإلكتروني الصحيح.'});
       if(u.toLowerCase()===ADMIN_USER.toLowerCase()) return json(res,409,{ok:false,error:'اسم المستخدم محجوز'});
+      if(!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000))return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة الحسابات المركزية لا تزال تتزامن على الخادم. لم ننشئ الحساب ولم نغيّر بياناته؛ أعد المحاولة بعد اكتمال الاتصال.',retryAfterMs:3000});
       const store=readJSON('users.json',{users:{}});store.users=store.users&&typeof store.users==='object'?store.users:{};
       if(Object.keys(store.users).some(k=>k.toLowerCase()===u.toLowerCase()||String(store.users[k]?.username||'').toLowerCase()===u.toLowerCase()))return json(res,409,{ok:false,error:'اسم المستخدم موجود مسبقاً'});
       if(!FIREBASE_ENABLED){
@@ -13408,22 +13444,38 @@ async function routeAPI(req,res,urlObj){
     const bundledOwnerEmail=String(BUNDLED_ADMIN_AUTH.email||'').trim().toLowerCase();
     const isBundledOwner=!!bundledOwnerEmail&&submittedEmail===bundledOwnerEmail;
     if(submittedEmail===String(ADMIN_USER||'').trim().toLowerCase()||isBundledOwner){
+      const configuredAdminEmail=submittedEmail===String(ADMIN_USER||'').trim().toLowerCase();
+      const envAdminPasswordValid=configuredAdminEmail&&(
+        (!!ADMIN_PASSWORD&&safeEqual(pw,ADMIN_PASSWORD))||
+        (String(process.env.ADMIN_PASSWORD_HASH||'').startsWith('scrypt$')&&verifyPassword(pw,process.env.ADMIN_PASSWORD_HASH))
+      );
+      // A Railway environment credential can be checked without reading the user/catalog
+      // database. Bundled or SQLite-stored credentials wait until the mirror is hydrated,
+      // so an existing adminPasswordOverride is never bypassed during cold startup.
+      if(!envAdminPasswordValid&&!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000))return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة بيانات الإدارة لم تكتمل مزامنتها بعد. لم نرفض الحساب ولم نغيّر كلمة مروره؛ أعد المحاولة بعد اتصال الخادم.',retryAfterMs:3000});
       if(!adminPasswordConfigured())return json(res,503,{ok:false,code:'admin_password_not_configured',error:'تسجيل دخول الإدارة غير مهيأ على الخادم. أضف بيانات الإدارة في Railway أو استخدم حزمة الإدارة التي تحتوي حساب المالك.'});
       const settings=readJSON('settings.json',{});
       // The owner's bundled account stays usable even if Railway has an older ADMIN_EMAIL/ADMIN_PASSWORD.
       // A deliberate password reset (adminPasswordOverride) takes precedence and disables the bundled password.
       const bundledOwnerValid=isBundledOwner&&settings.adminPasswordOverride!==true&&String(BUNDLED_ADMIN_AUTH.passwordHash||'').startsWith('scrypt$')&&verifyPassword(pw,BUNDLED_ADMIN_AUTH.passwordHash);
-      const configuredAdminValid=submittedEmail===String(ADMIN_USER||'').trim().toLowerCase()&&adminPasswordValid(pw);
+      const storedAdminHash=String(settings.adminPasswordHash||'');
+      const configuredAdminValid=configuredAdminEmail&&(
+        (!!ADMIN_PASSWORD&&safeEqual(pw,ADMIN_PASSWORD))||
+        (String(process.env.ADMIN_PASSWORD_HASH||'').startsWith('scrypt$')&&verifyPassword(pw,process.env.ADMIN_PASSWORD_HASH))||
+        (storedAdminHash.startsWith('scrypt$')&&verifyPassword(pw,storedAdminHash))||
+        (settings.adminPasswordOverride!==true&&String(BUNDLED_ADMIN_AUTH.passwordHash||'').startsWith('scrypt$')&&verifyPassword(pw,BUNDLED_ADMIN_AUTH.passwordHash))
+      );
       if(!bundledOwnerValid&&!configuredAdminValid)return json(res,401,{ok:false,code:'invalid_admin_credentials',error:'بيانات دخول الإدارة غير صحيحة. تحقق من البريد وكلمة المرور أو إعدادات الإدارة.'});
       const adminIdentity=isBundledOwner?BUNDLED_ADMIN_AUTH.email:ADMIN_USER;
-      const canEnsureAdminProfile=firebaseServiceAccountConfigured()||!!String(process.env.FIREBASE_DATABASE_SECRET||'').trim()||(process.env.NODE_ENV==='test'&&process.env.FIREBASE_ALLOW_UNAUTHENTICATED==='true');
+      const canEnsureAdminProfile=APP_RUNTIME_STATE.databaseReady===true&&(firebaseServiceAccountConfigured()||!!String(process.env.FIREBASE_DATABASE_SECRET||'').trim()||(process.env.NODE_ENV==='test'&&process.env.FIREBASE_ALLOW_UNAUTHENTICATED==='true'));
       if(canEnsureAdminProfile&&!ADMIN_PROFILE_BOOTSTRAP_DONE&&!ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT){
         const bootstrap=ensureAdminSQLiteUserProfile().then(result=>{ADMIN_PROFILE_BOOTSTRAP_DONE=true;return result;}).catch(e=>{console.warn('[ADMIN_PROFILE_BOOTSTRAP_FAILED]',String(e.message||e).slice(0,180));}).finally(()=>{if(ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT===bootstrap)ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT=null;});
         ADMIN_PROFILE_BOOTSTRAP_IN_FLIGHT=bootstrap;
       }
-      // Never delay a valid owner login while the optional SQLite profile link is being verified.
-      const sessionToken=setSession(res,{role:'admin',username:adminIdentity});return json(res,200,{ok:true,role:'admin',username:adminIdentity,sessionToken});
+      // An environment-authenticated admin session is independent of provider/catalog hydration.
+      const sessionToken=setSession(res,{role:'admin',username:adminIdentity});return json(res,200,{ok:true,role:'admin',username:adminIdentity,sessionToken,databaseReady:APP_RUNTIME_STATE.databaseReady===true});
     }
+    if(!await waitForRuntimeDatabaseReady(Number(process.env.SADA_AUTH_DATABASE_WAIT_MS)||9000))return json(res,503,{ok:false,code:'database_syncing',phase:'database',error:'قاعدة حسابات الموقع لا تزال تتزامن على الخادم. لم يتم تسجيل الدخول أو تغيير أي بيانات؛ أعد المحاولة بعد اكتمال الاتصال.',retryAfterMs:3000});
     const store=LOCAL_DATABASE_PRIMARY?{users:{}}:readJSON('users.json',{users:{}});let actualUsername=u,user=null,remoteRecord=null,remoteLookupFailed=false;
     // Resolve a valid email against the email field first. Searching the generic username
     // resolver first can match a legacy alias before the true email owner is checked.
@@ -15319,7 +15371,8 @@ const server=http.createServer(async (req,res)=>{
       return json(res,200,{...publicRuntimeStatus(),buildId:BUILD_ID,checkedAt:nowISO()});
     }
     const authCanUseDatabase=APP_RUNTIME_STATE.databaseReady===true&&RUNTIME_DATABASE_READY_AUTH_API_PATHS.has(u.pathname);
-    if(u.pathname.startsWith('/api/')&&!isRuntimeReady()&&!RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS.has(u.pathname)&&!authCanUseDatabase){
+    const databaseReadCanProceed=APP_RUNTIME_STATE.databaseReady===true&&req.method==='GET'&&RUNTIME_DATABASE_READY_READ_API_PATHS.has(u.pathname);
+    if(u.pathname.startsWith('/api/')&&!isRuntimeReady()&&!RUNTIME_BOOTSTRAP_PUBLIC_API_PATHS.has(u.pathname)&&!authCanUseDatabase&&!databaseReadCanProceed){
       res.setHeader('Retry-After','3');
       const phase=APP_RUNTIME_STATE.databaseReady?'providers':'database';
       const code=APP_RUNTIME_STATE.lastError?'runtime_initialization_failed':'runtime_initializing';
@@ -15407,40 +15460,53 @@ function gracefulServerShutdown(signal){
 }
 process.once('SIGTERM',()=>gracefulServerShutdown('SIGTERM'));
 process.once('SIGINT',()=>gracefulServerShutdown('SIGINT'));
-function startPostListenTasks(){
-  // Statistics are server-side snapshots, not a prerequisite for serving the login page.
-  setTimeout(()=>{const started=Date.now();warmPublicSiteSummaryCaches().then(()=>console.log('[PUBLIC_SITE_SUMMARY_READY]',JSON.stringify({elapsedMs:Date.now()-started}))).catch(error=>console.warn('[PUBLIC_SITE_SUMMARY_WARMUP_FAILED]',String(error?.message||error).slice(0,180)));},2500);
-  if(databaseBackupBotConfig().token)startDatabaseBotPolling();
-  startDatabaseAutomationScheduler();
-  // Always warm the customer-facing catalog after the listener is ready. The previous
-  // 250k-node cutoff skipped the warmup altogether, leaving the first customer to build
-  // the complete catalog indexes and compressed snapshot on their own request.
-  const sqliteNodeCountAtBoot=LOCAL_DATABASE_PRIMARY?Number(LOCAL_DB?.status?.().nodeCount||0):0;
-  const catalogRootsForWarmup=['services','categoryMeta','providerServices','adminFreeServices','manualServices','catalogSettings','settings'];
-  const sqliteCatalogNodeCountAtBoot=LOCAL_DATABASE_PRIMARY&&typeof LOCAL_DB?.countNodes==='function'?catalogRootsForWarmup.reduce((sum,root)=>sum+Number(LOCAL_DB.countNodes(root)||0),0):sqliteNodeCountAtBoot;
-  console.info('[CATALOG_STARTUP_WARMUP_SCHEDULED]',JSON.stringify({nodeCount:sqliteNodeCountAtBoot,catalogNodeCount:sqliteCatalogNodeCountAtBoot,mode:'background-yielding',scopes:['sadairaq','all']}));
-  setTimeout(()=>setImmediate(async()=>{
-    const warmStarted=Date.now();
+function scheduleCentralDatabaseCacheWarmup(){
+  if(APP_RUNTIME_STATE.databaseReady!==true||CENTRAL_DATABASE_CACHE_WARMUP_COMPLETE)return CENTRAL_DATABASE_CACHE_WARMUP_PROMISE||Promise.resolve(null);
+  if(CENTRAL_DATABASE_CACHE_WARMUP_PROMISE)return CENTRAL_DATABASE_CACHE_WARMUP_PROMISE;
+  const run=async()=>{
+    const started=Date.now();
+    // These shared server caches are populated after the DB mirror is ready, before
+    // provider hydration finishes. Every browser then reads the same API snapshots.
+    const summaryTask=warmPublicSiteSummaryCaches();
     try{
-      const result=await ensureLocalServiceCatalogSeeded();
-      console.info(LOCAL_DATABASE_PRIMARY?'[SQLITE_CATALOG_READY]':'[FIREBASE_CATALOG_READY]',JSON.stringify({services:result.count,categories:result.categories||0,source:result.source,elapsedMs:Date.now()-warmStarted}));
-      try{const free=await ensureAdminFreeServicesSQLite({refresh:!LOCAL_DATABASE_PRIMARY});console.info('[SQLITE_ADMIN_FREE_SERVICES_READY]',JSON.stringify({count:Object.keys(adminFreeServiceObject(free)).length}));}
-      catch(error){console.warn('[CATALOG_OPTIONAL_FREE_STORE] Background refresh deferred:',String(error.message||error).slice(0,180));}
+      console.info('[CATALOG_STARTUP_WARMUP_SCHEDULED]',JSON.stringify({mode:'shared-server-cache',databaseReady:true,providerReady:APP_RUNTIME_STATE.providerReady===true,scopes:['sadairaq','all']}));
+      const seeded=await ensureLocalServiceCatalogSeeded();
+      let freeCount=0;
+      try{const free=await ensureAdminFreeServicesSQLite({refresh:false});freeCount=Object.keys(adminFreeServiceObject(free)).length;}
+      catch(error){console.warn('[CENTRAL_CACHE_FREE_SERVICES_DEFERRED]',String(error?.message||error).slice(0,160));}
       const warmed=[];
       for(const scope of ['sadairaq','all']){
         try{const index=catalogSectionIndexForPlatform(scope);warmed.push({scope,ok:!!index?.ok,sections:Array.isArray(index?.sections)?index.sections.length:0});}
-        catch(error){warmed.push({scope,ok:false,error:String(error.message||error).slice(0,120)});}
+        catch(error){warmed.push({scope,ok:false,error:String(error?.message||error).slice(0,120)});}
         await new Promise(resolve=>setImmediate(resolve));
       }
       console.info('[CATALOG_SECTION_INDEX_WARMED]',JSON.stringify(warmed));
-      const snapshotStarted=Date.now(),warm=await warmPublicCatalogSnapshotCache();
-      if(warm.status===200)console.info('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({ms:Date.now()-snapshotStarted,status:warm.status}));
-      else console.warn('[CATALOG_SNAPSHOT_WARMUP_DEFERRED]',JSON.stringify(warm));
-      console.info('[CATALOG_STARTUP_WARMUP_COMPLETE]',JSON.stringify({elapsedMs:Date.now()-warmStarted,services:result.count,categories:result.categories||0,sections:warmed}));
+      const snapshot=await warmPublicCatalogSnapshotCache();
+      if(snapshot?.status===200)console.info('[CATALOG_SNAPSHOT_WARMED]',JSON.stringify({status:snapshot.status,source:'shared-server-cache'}));
+      await Promise.allSettled([summaryTask]);
+      const ok=snapshot?.status===200;
+      CENTRAL_DATABASE_CACHE_WARMUP_COMPLETE=ok;
+      const report={ok,sharedServerCache:true,services:Number(seeded?.count||0),categories:Number(seeded?.categories||0),freeServices:freeCount,sections:warmed,snapshotStatus:Number(snapshot?.status||0),elapsedMs:Date.now()-started};
+      console.info(ok?'[CENTRAL_DATABASE_CACHE_READY]':'[CENTRAL_DATABASE_CACHE_PARTIAL]',JSON.stringify(report));
+      if(!ok&&!SHUTDOWN_STARTED)setTimeout(()=>scheduleCentralDatabaseCacheWarmup().catch(()=>{}),30000).unref?.();
+      return report;
     }catch(error){
-      console.error('[CATALOG_STARTUP_WARMUP_FAILED]',JSON.stringify({elapsedMs:Date.now()-warmStarted,error:String(error.message||error).slice(0,220),firebase:firebaseDatabaseDiagnosticInfo()}));
+      await Promise.allSettled([summaryTask]);
+      console.warn('[CENTRAL_DATABASE_CACHE_WARMUP_FAILED]',JSON.stringify({elapsedMs:Date.now()-started,error:String(error?.message||error).slice(0,180)}));
+      if(!SHUTDOWN_STARTED)setTimeout(()=>scheduleCentralDatabaseCacheWarmup().catch(()=>{}),30000).unref?.();
+      return {ok:false,error:String(error?.message||error).slice(0,180)};
     }
-  }),0);
+  };
+  CENTRAL_DATABASE_CACHE_WARMUP_PROMISE=new Promise(resolve=>setImmediate(()=>run().then(resolve,()=>resolve({ok:false})))).finally(()=>{CENTRAL_DATABASE_CACHE_WARMUP_PROMISE=null;});
+  return CENTRAL_DATABASE_CACHE_WARMUP_PROMISE;
+}
+
+function startPostListenTasks(){
+  // The central DB-ready transition already starts the shared server cache warmup.
+  // Keep this idempotent call as a recovery path if a prior warmup had to retry.
+  scheduleCentralDatabaseCacheWarmup();
+  if(databaseBackupBotConfig().token)startDatabaseBotPolling();
+  startDatabaseAutomationScheduler();
   // Keep the local catalog mirror (services, current prices, section metadata and deletion ledger)
   // synchronized from SQLite. Requests continue reading the last committed local snapshot
   // while this refresh is in flight; only a complete successful read replaces the mirror.
@@ -15522,7 +15588,7 @@ async function initializeAppRuntimeAfterListen(){
       if(cloudConfigured&&!cloudReady)throw new Error('لم يؤكد اتصال Firebase ومزامنة قاعدة البيانات بعد.');
       if(!cloudConfigured&&!durableLocalFallback)throw new Error('يلزم ربط Firebase أو تخزين دائم موثوق قبل فتح وظائف الموقع.');
       if(!cloudConfigured&&durableLocalFallback)ensureDatabaseNotUnexpectedlyEmpty('persistent-sqlite');
-      APP_RUNTIME_STATE.databaseReady=true;
+      markRuntimeDatabaseReady();
       console.info('[APP_DATABASE_READY]',JSON.stringify({mode:cloudReady?'firebase-primary-with-sqlite-hot-cache':'persistent-sqlite',nodeCount:Number(LOCAL_DB?.status?.().nodeCount||0),firebaseBootstrapMs:STARTUP_DIAGNOSTICS.firebaseBootstrapMs}));
     }
     const providerStartedAt=Date.now();
@@ -15555,7 +15621,7 @@ if(process.env.SADA_NETLIFY_FUNCTION==='true'){
   server.sadaReady=initializeFirebaseMirrorForRuntime().then(async()=>{
     const durable=!!FIREBASE_MIRROR||DATA_IS_PERSISTENT;
     if(!durable)throw new Error('يلزم تخزين دائم قبل تفعيل وظائف الموقع.');
-    APP_RUNTIME_STATE.databaseReady=true;
+    markRuntimeDatabaseReady();
     await ensureProviderRuntimeHydrated();
     APP_RUNTIME_STATE.providerReady=true;APP_RUNTIME_STATE.appReady=true;APP_RUNTIME_STATE.lastReadyAt=nowISO();
     return Promise.allSettled([hydrateTelegramChannelsFromSQLite(),hydrateApiServicesFromSQLite()]);
