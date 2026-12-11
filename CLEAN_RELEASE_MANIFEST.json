@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.33-RESPONSIVE-INPUT-COOPERATIVE-BOOT-20261211-01",
+  "buildId": "SADA-4.0-R27.35-INDEXED-AUTH-DEADLINE-20261211-01",
   "version": "4.0",
-  "fileCount": 42,
+  "fileCount": 46,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -35,7 +35,9 @@
     "R27.31_EARLY_LOGIN_PERFORMANCE_AUDIT_AR.md",
     "R27.32_THEME_CATALOG_AUDIT_AR.md",
     "R27.33_RESPONSIVE_INPUT_AUDIT_AR.md",
-    "RAILWAY_STORAGE_SETUP_AR.md"
+    "RAILWAY_STORAGE_SETUP_AR.md",
+    "R27.34_INTERACTION_CONTROLS_AUDIT_AR.md",
+    "R27.35_AUTHENTICATION_FLOW_AUDIT_AR.md"
   ],
   "retainedTests": [
     "tests/r27-28-boot-readiness-regression.js",
@@ -48,8 +50,10 @@
     "tests/r27-30-instant-auth-boot-smoke.js",
     "tests/r27-31-early-shell-smoke.js",
     "tests/r27-32-theme-and-offer-catalog-smoke.js",
-    "tests/r27-33-interactive-runtime-scheduler-smoke.js"
+    "tests/r27-33-interactive-runtime-scheduler-smoke.js",
+    "tests/r27-34-interaction-controls-regression.js",
+    "tests/r27-35-authentication-flow-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.33 preserves the proven early-login startup mode and makes the 129-script legacy runtime cooperative: one script is executed per idle slice, and subsequent work yields after auth-page focus, touch, keyboard, input, paste, and composition activity. The mobile login form uses a lower-repaint style profile, non-intercepting field icons, and a bounded 12-second database-ready gate with a clear message instead of a 45-second silent wait. Permanent regression tests protect early login visibility, input responsiveness, auth safety, and release metadata. No database, user records, credentials, or production secrets are bundled. Production Firebase/Railway behavior still requires live verification."
+  "changeSummary": "R27.35 fixes the stuck authentication path. SQLite identity lookups use a users-only partial scalar index and fetch only matching records; duplicate usernames fail safely. Login no longer rebuilds users.json in SQLite-primary mode, and registration writes directly to the primary SQLite account store after indexed duplicate checks. Successful login updates only the matched user row; legacy plaintext password hashes migrate to scrypt in that row. Password scrypt verification is asynchronous. Browser login/register requests have a 15-second abort deadline; CAPTCHA loading has a 6.5-second deadline; buttons restore in finally; localStorage failures cannot block an established session. The retained end-to-end auth test runs a production-mode server against 2,502 synthetic SQLite accounts plus 12,000 unrelated catalog rows and verifies username/email login, bad credentials, admin login, session, CAPTCHA, duplicate registration, legacy hash migration, and new-account registration/login. npm run build includes all release regression checks. No production database, secrets, or user credentials are bundled."
 }

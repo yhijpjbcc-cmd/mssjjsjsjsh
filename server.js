@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.33-RESPONSIVE-INPUT-COOPERATIVE-BOOT-20261211-01';
+const BUILD_ID = 'SADA-4.0-R27.35-INDEXED-AUTH-DEADLINE-20261211-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -2362,6 +2362,7 @@ function catalogContains(actual,expected){if(expected===undefined)return true;if
 function safeEqual(a,b){ const aa=Buffer.from(String(a||'')); const bb=Buffer.from(String(b||'')); if(aa.length!==bb.length) return false; return crypto.timingSafeEqual(aa,bb); }
 function hashPassword(password){ const salt=crypto.randomBytes(16).toString('hex'); const hash=crypto.scryptSync(String(password),salt,64).toString('hex'); return `scrypt$${salt}$${hash}`; }
 function verifyPassword(password,stored){ const v=String(stored||''); if(!v.startsWith('scrypt$')) return safeEqual(password,v); const parts=v.split('$'); if(parts.length!==3) return false; try{return safeEqual(crypto.scryptSync(String(password),parts[1],64).toString('hex'),parts[2]);}catch(_){return false;} }
+function verifyPasswordAsync(password,stored){const v=String(stored||'');if(!v.startsWith('scrypt$'))return Promise.resolve(safeEqual(password,v));const parts=v.split('$');if(parts.length!==3)return Promise.resolve(false);return new Promise(resolve=>crypto.scrypt(String(password),parts[1],64,(error,derived)=>resolve(!error&&safeEqual(derived.toString('hex'),parts[2]))));}
 function adminPasswordConfigured(){
   // The bundled owner credential must remain usable even if stale Railway
   // variables were left behind during earlier deployments.
@@ -2442,14 +2443,41 @@ function consumeEmailChallenge(email,purpose,code,expectedUsername=''){
 async function findRemoteUserByUsername(username,preferredSQLiteKey=''){
   const wanted=String(username||'').trim();if(!wanted)return null;const fold=v=>String(v??'').trim().toLocaleLowerCase('en-US');const target=fold(wanted);let lastError=null;
   const fields=['username','userName','user','handle','email','mail','emailAddress','login','loginName','uid','firebaseUid','phone','phoneNumber'];
-  const localStore=readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
+  const localStore=LOCAL_DATABASE_PRIMARY?{users:{}}:readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
   const localEntry=Object.entries(localUsers).find(([key,v])=>fold(v?.username||key)===target||fold(key)===target);
   const localUser=localEntry?.[1]&&typeof localEntry[1]==='object'?localEntry[1]:null;
   if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
-    const dbUsers=LOCAL_DB.get('users')||{};
-    let found=localEntry||Object.entries(dbUsers).find(([key,v])=>v&&typeof v==='object'&&(fold(v.username||v.userName||v.user||key)===target||fold(key)===target));
-    if(found){const key=String(found[0]);const current=LOCAL_DB.get('users/'+firebaseSafeKey(key))||found[1];if(current&&typeof current==='object')return {username:String(current.username||current.userName||current.user||key),user:current,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};}
-    return null;
+    const identityFields=['username','userName','user','handle','login','loginName','uid','firebaseUid','authUid','userId','user_id','authUserId','firebaseKey','databaseKey','email','mail','emailAddress','email_address','phone','phoneNumber'];
+    const candidates=new Set();
+    // The common username-keyed case is a single indexed primary-key read.
+    candidates.add(firebaseSafeKey(wanted));
+    if(localEntry)candidates.add(firebaseSafeKey(localEntry[0]));
+    // Legacy rows may have random SQLite keys. Find them through the scalar-value
+    // identity index; never materialize the entire users subtree into Node memory.
+    if(typeof LOCAL_DB.findCollectionRecordKeysByScalarValue==='function'){
+      for(const key of LOCAL_DB.findCollectionRecordKeysByScalarValue('users',identityFields,wanted,{maxDepth:5,limit:200}))candidates.add(key);
+    }else{
+      // Compatibility fallback for an older SQLite schema: request only direct identity fields.
+      for(const row of LOCAL_DB.readCollectionRecords('users',identityFields)){
+        if(identityFields.some(field=>fold(row[field])===target)||fold(decodeSQLiteSafeKey(row._key))===target)candidates.add(String(row._key));
+      }
+    }
+    const matches=[];
+    for(const key of candidates){
+      let current=null;
+      try{current=LOCAL_DB.get('users/'+firebaseSafeKey(key));}catch{}
+      if(!current||typeof current!=='object'||Array.isArray(current))continue;
+      const identityValues=identityFields.map(field=>current[field]).filter(value=>String(value??'').trim()!=='');
+      const explicit=identityValues.some(value=>fold(value)===target);
+      const keyMatches=fold(decodeSQLiteSafeKey(key))===target||fold(key)===target;
+      if(!explicit&&!keyMatches)continue;
+      if(keyMatches&&identityValues.length&&!explicit)continue;
+      matches.push({key,current});
+    }
+    if(matches.length>1)throw new Error('اسم المستخدم مرتبط بأكثر من سجل في قاعدة الحسابات؛ لم يتم اختيار حساب عشوائي. تواصل مع الدعم لتوحيد السجلات.');
+    if(!matches.length)return null;
+    const {key,current}=matches[0];
+    return {username:String(current.username||current.userName||current.user||current.handle||current.login||current.loginName||decodeSQLiteSafeKey(key)||key),user:current,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};
   }
   if(localUser&&!FIREBASE_ENABLED)return {username:String(localUser.username||localEntry[0]),user:localUser,firebasePath:'users/'+firebaseSafeKey(localEntry[0]),source:'local'};
   if(!FIREBASE_ENABLED)return null;
@@ -2505,8 +2533,16 @@ async function findRemoteUserByUsername(username,preferredSQLiteKey=''){
 // it is never sufficient by itself to select a SQLite balance record.
 async function findRemoteUserByEmail(email,preferredSQLiteKey='',usernameHint=''){
   const target=normalizeEmail(email);if(!validEmail(target))return null;
-  const localStore=readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
-  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){const matches=Object.entries(LOCAL_DB.get('users')||{}).filter(([key,user])=>user&&typeof user==='object'&&firebaseRecordEmail(user)===target);if(matches.length>1)throw new Error('البريد الإلكتروني مرتبط بأكثر من حساب محلي؛ لم يتم تعديل الرصيد.');if(!matches.length)return null;const [key,user]=matches[0];return {username:String(user.username||user.userName||key),user,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};}
+  const localStore=LOCAL_DATABASE_PRIMARY?{users:{}}:readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const fields=['email','mail','emailAddress','email_address','e-mail'];
+    const keys=LOCAL_DB.findCollectionRecordKeysByScalarValue('users',fields,target,{maxDepth:5,limit:200});
+    const matches=[];
+    for(const key of keys){const user=LOCAL_DB.get('users/'+firebaseSafeKey(key));if(user&&typeof user==='object'&&!Array.isArray(user)&&firebaseRecordEmail(user)===target)matches.push([key,user]);}
+    if(matches.length>1)throw new Error('البريد الإلكتروني مرتبط بأكثر من حساب محلي؛ لم يتم تعديل الرصيد.');
+    if(!matches.length)return null;
+    const [key,user]=matches[0];return {username:String(user.username||user.userName||user.handle||decodeSQLiteSafeKey(key)||key),user,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};
+  }
   // Use the same schema-tolerant email extractor as the SQLite directory. Older local
   // profiles may store their email as email_address, E-mail, or inside profile/contact;
   // reading only email/mail/emailAddress made the card display an email that this resolver
@@ -2571,6 +2607,25 @@ async function findRemoteUserByExactUsername(username,preferredSQLiteKey='',emai
   const fold=v=>String(v??'').trim().toLocaleLowerCase('en-US');
   if(!wanted)return null;
   const target=fold(wanted),targetEmail=validEmail(email)?normalizeEmail(email):'';
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const fields=['username','userName','user','handle','login','loginName','uid','firebaseUid','authUid','userId','user_id','authUserId','firebaseKey','databaseKey'];
+    const candidates=new Set([firebaseSafeKey(wanted)]);
+    const preferred=String(preferredSQLiteKey||'').trim();if(preferred&&/^[A-Za-z0-9_-]{1,200}$/.test(preferred))candidates.add(preferred);
+    for(const key of LOCAL_DB.findCollectionRecordKeysByScalarValue('users',fields,wanted,{maxDepth:5,limit:200}))candidates.add(key);
+    const matches=[];
+    for(const key of candidates){const record=LOCAL_DB.get('users/'+firebaseSafeKey(key));if(!record||typeof record!=='object'||Array.isArray(record))continue;
+      const identityValues=fields.map(field=>record[field]).filter(value=>String(value??'').trim()!=='');
+      const explicit=identityValues.some(value=>fold(value)===target),keyMatch=fold(key)===target||fold(decodeSQLiteSafeKey(key))===target;
+      if(!(explicit||keyMatch))continue;
+      if(keyMatch&&identityValues.length&&!explicit)continue;
+      const recordEmail=firebaseRecordEmail(record);if(targetEmail&&recordEmail&&recordEmail!==targetEmail)continue;
+      matches.push([key,record]);
+    }
+    const unique=new Map(matches.map(([key,record])=>[String(key),record]));
+    if(unique.size>1)throw new Error('اسم المستخدم مرتبط بأكثر من سجل محلي؛ لم يتم تعديل الرصيد.');
+    const found=[...unique.entries()][0];if(!found)return null;
+    const [key,record]=found;return {username:String(record.username||record.userName||record.user||record.handle||record.login||record.loginName||decodeSQLiteSafeKey(key)||key),user:record,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};
+  }
   const localStore=readJSON('users.json',{users:{}}),localUsers=localStore&&localStore.users&&typeof localStore.users==='object'?localStore.users:{};
   const localMatches=Object.entries(localUsers).filter(([key,u])=>u&&typeof u==='object'&&(fold(u.username||u.userName||key)===target||fold(key)===target));
   if(localMatches.length>1)throw new Error('اسم المستخدم مرتبط بأكثر من حساب محلي؛ لم يتم تعديل الرصيد.');
@@ -2840,13 +2895,27 @@ function recordSuccessfulUserLogin(username){
   const who=String(username||'').trim();if(!who)return '';
   const at=nowISO();
   try{
-    const store=readJSON('users.json',{users:{}}),users=store.users&&typeof store.users==='object'?store.users:{};
-    const key=Object.keys(users).find(k=>k===who)||Object.keys(users).find(k=>k.toLowerCase()===who.toLowerCase());
-    if(key){users[key]={...users[key],lastLoginAt:at};store.users=users;writeJSON('users.json',store);}
     if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
-      const rows=LOCAL_DB.get('users')||{};
-      const dbKey=Object.keys(rows).find(k=>k===who)||Object.keys(rows).find(k=>String(rows[k]?.username||rows[k]?.userName||rows[k]?.user||k).toLowerCase()===who.toLowerCase());
-      if(dbKey){const current=LOCAL_DB.get('users/'+firebaseSafeKey(dbKey))||rows[dbKey];if(current&&typeof current==='object')LOCAL_DB.patch('users/'+firebaseSafeKey(dbKey),{lastLoginAt:at});}
+      // Update one user row only. The former code materialized the entire users table
+      // on every successful login, which could block the event loop on large accounts.
+      const identityFields=['username','userName','user','handle','login','loginName'];
+      const candidateKeys=new Set([firebaseSafeKey(who)]);
+      if(typeof LOCAL_DB.findCollectionRecordKeysByScalarValue==='function'){
+        for(const key of LOCAL_DB.findCollectionRecordKeysByScalarValue('users',identityFields,who,{maxDepth:4,limit:50}))candidateKeys.add(key);
+      }
+      for(const key of candidateKeys){
+        const dbPath='users/'+firebaseSafeKey(key);let current=null;
+        try{current=LOCAL_DB.get(dbPath);}catch{}
+        const matches=current&&typeof current==='object'&&!Array.isArray(current)&&(
+          [current.username,current.userName,current.user,current.handle,current.login,current.loginName].some(value=>String(value??'').trim().toLowerCase()===who.toLowerCase())||
+          decodeSQLiteSafeKey(key).toLowerCase()===who.toLowerCase()||String(key).toLowerCase()===who.toLowerCase()
+        );
+        if(matches){LOCAL_DB.patch(dbPath,{lastLoginAt:at});break;}
+      }
+    }else{
+      const store=readJSON('users.json',{users:{}}),users=store.users&&typeof store.users==='object'?store.users:{};
+      const key=Object.keys(users).find(k=>k===who)||Object.keys(users).find(k=>k.toLowerCase()===who.toLowerCase());
+      if(key){users[key]={...users[key],lastLoginAt:at};store.users=users;writeJSON('users.json',store);}
     }
   }catch(e){console.warn('Could not update user last-login timestamp:',String(e.message||e).slice(0,100));}
   if(FIREBASE_ENABLED)setImmediate(async()=>{try{const record=await findRemoteUserByUsername(who);const pathName=record?.firebasePath||('users/'+firebaseSafeKey(who));await firebasePatchJson(pathName,{lastLoginAt:at},3500);}catch(e){console.warn('Remote last-login timestamp could not be synced:',String(e.message||e).slice(0,100));}});
@@ -2899,9 +2968,28 @@ async function ensureAdminSQLiteUserProfile(){
 }
 async function findAccountByEmail(email){
   const normalized=normalizeEmail(email);if(!validEmail(normalized))return null;
-  const store=readJSON('users.json',{users:{}});
-  const users=LOCAL_DATABASE_PRIMARY&&LOCAL_DB?(LOCAL_DB.get('users')||{}):(store.users&&typeof store.users==='object'?store.users:{});
-  // In local-primary mode SQLite is authoritative; the JSON file is only a compatibility mirror.
+  const store=LOCAL_DATABASE_PRIMARY?{users:{}}:readJSON('users.json',{users:{}});
+  if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+    const emailFields=['email','mail','emailAddress','email_address','e-mail'];
+    const keys=new Set([firebaseSafeKey(normalized)]);
+    if(typeof LOCAL_DB.findCollectionRecordKeysByScalarValue==='function'){
+      for(const key of LOCAL_DB.findCollectionRecordKeysByScalarValue('users',emailFields,normalized,{maxDepth:5,limit:200}))keys.add(key);
+    }else{
+      for(const row of LOCAL_DB.readCollectionRecords('users',emailFields))if(emailFields.some(field=>normalizeEmail(row[field])===normalized))keys.add(String(row._key));
+    }
+    const localMatches=[];
+    for(const key of keys){
+      let user=null;try{user=LOCAL_DB.get('users/'+firebaseSafeKey(key));}catch{}
+      if(user&&typeof user==='object'&&!Array.isArray(user)&&firebaseRecordEmail(user)===normalized)localMatches.push([key,user]);
+    }
+    if(localMatches.length>1)throw new Error('البريد مرتبط بأكثر من سجل محلي؛ يلزم توحيد الحسابات يدوياً لتجنب الدخول إلى حساب خاطئ.');
+    if(localMatches.length===1){const [key,user]=localMatches[0];return {username:String(user.username||user.userName||key),user,firebasePath:'users/'+firebaseSafeKey(key),source:'sqlite'};}
+    if(normalized===normalizeEmail(ADMIN_USER))return {username:ADMIN_USER,user:{email:ADMIN_USER,role:'admin'},source:'admin'};
+    // SQLite is the hot, synchronized account cache. Do not fall back to a full users-root
+    // transfer when this indexed lookup misses; that used to stall sign-in for large accounts.
+    return null;
+  }
+  const users=store.users&&typeof store.users==='object'?store.users:{};
   const localMatches=Object.entries(users).filter(([,u])=>u&&typeof u==='object'&&firebaseRecordEmail(u)===normalized);
   if(localMatches.length>1)throw new Error('البريد مرتبط بأكثر من سجل محلي؛ يلزم توحيد الحسابات يدوياً لتجنب الدخول إلى حساب خاطئ.');
   if(localMatches.length===1){const [key,user]=localMatches[0];return {username:String(user.username||key),user,firebasePath:'users/'+firebaseSafeKey(key),source:'local'};}
@@ -4409,9 +4497,15 @@ function createUserNotification(username, data={}){
 }
 async function listUserNotifications(username){
   const user=String(username||'').trim(),all=readJSON('user_notifications.json',{}),local=Array.isArray(all[user])?all[user]:[];let remote=[];
-  try{const v=await firebaseGetJson('userNotifications/'+firebaseSafeKey(user),4500);if(v&&typeof v==='object')remote=(Array.isArray(v)?v:Object.values(v)).filter(x=>x&&typeof x==='object').map(x=>({...x,user}));}catch(_){}
+  // Read both remote notification data and read-state in parallel; sequential Firebase
+  // waits added up to 7.5 seconds and made the notification center appear empty/late.
+  const [remoteResult,seenResult]=await Promise.allSettled([
+    firebaseGetJson('userNotifications/'+firebaseSafeKey(user),4500),
+    firebaseGetJson('userNotificationSeen/'+firebaseSafeKey(user),3000)
+  ]);
+  if(remoteResult.status==='fulfilled'){const v=remoteResult.value;if(v&&typeof v==='object')remote=(Array.isArray(v)?v:Object.values(v)).filter(x=>x&&typeof x==='object').map(x=>({...x,user}));}
   const merged=new Map();for(const n of [...remote,...local]){if(n?.id)merged.set(String(n.id),{...merged.get(String(n.id)),...n,user});}
-  const seen={...(readNotificationSeen()[user]||{})};try{const rs=await firebaseGetJson('userNotificationSeen/'+firebaseSafeKey(user),3000);if(rs&&typeof rs==='object')Object.assign(seen,rs)}catch(_){}
+  const seen={...(readNotificationSeen()[user]||{})};if(seenResult.status==='fulfilled'&&seenResult.value&&typeof seenResult.value==='object')Object.assign(seen,seenResult.value);
   const own=[...merged.values()].map(n=>({...sanitizeNotification(n),read:!!(n.read||seen[n.id]),user}));
   const broadcasts=readNotifications().filter(n=>n.active!==false).map(n=>{const clean=sanitizeNotification(n);return {...clean,read:!!seen[clean.id],type:clean.type||'broadcast'};});
   return [...own,...broadcasts].sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)).slice(0,500);
@@ -13232,6 +13326,8 @@ async function routeAPI(req,res,urlObj){
     return json(res,410,{ok:false,verificationRequired:false,error:'تم إلغاء التحقق من البريد عند التسجيل؛ أعد إرسال نموذج التسجيل لإنشاء الحساب مباشرة.'});
   }
   if(p==='/api/auth' && req.method==='POST'){
+    const authRequestStartedAt=performance.now();
+    res.once('finish',()=>{try{console.info('[AUTH_REQUEST_METRICS]',JSON.stringify({status:Number(res.statusCode)||0,durationMs:Number((performance.now()-authRequestStartedAt).toFixed(1)),databaseMode:LOCAL_DATABASE_PRIMARY?'sqlite-indexed':'legacy'}));}catch{}});
     const wait=rateLimit(req,'auth'); if(wait) return json(res,429,{ok:false,error:'محاولات كثيرة، أعد المحاولة بعد '+wait+' ثانية'},{'Retry-After':String(wait)});
     const b=await bodyJSON(req);const captchaError=consumeMathCaptcha(req,b);if(captchaError)return json(res,422,{ok:false,error:captchaError,captchaFailed:true});
     const u=String(b.username||'').trim(),pw=String(b.password||'');
@@ -13245,12 +13341,21 @@ async function routeAPI(req,res,urlObj){
       const store=readJSON('users.json',{users:{}});store.users=store.users&&typeof store.users==='object'?store.users:{};
       if(Object.keys(store.users).some(k=>k.toLowerCase()===u.toLowerCase()||String(store.users[k]?.username||'').toLowerCase()===u.toLowerCase()))return json(res,409,{ok:false,error:'اسم المستخدم موجود مسبقاً'});
       if(!FIREBASE_ENABLED){
-        const localEmailMatch=Object.values(store.users).find(row=>row&&typeof row==='object'&&firebaseRecordEmail(row)===email);
-        if(localEmailMatch)return json(res,409,{ok:false,error:'هذا البريد مرتبط بحساب موجود بالفعل. سجّل الدخول باستخدامه أو ببريد آخر.'});
+        if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB){
+          try{
+            const existingUsername=await findRemoteUserByUsername(u);
+            if(existingUsername)return json(res,409,{ok:false,error:'اسم المستخدم موجود مسبقاً في قاعدة الحسابات الحالية'});
+            const existingEmail=await findAccountByEmail(email);
+            if(existingEmail)return json(res,409,{ok:false,error:'هذا البريد مرتبط بحساب موجود بالفعل. سجّل الدخول باستخدامه أو ببريد آخر.'});
+          }catch(error){return json(res,503,{ok:false,error:'تعذر التحقق من عدم تكرار الحساب في قاعدة البيانات؛ لم يتم إنشاء حساب جديد. أعد المحاولة.'});}
+        }else{
+          const localEmailMatch=Object.values(store.users).find(row=>row&&typeof row==='object'&&firebaseRecordEmail(row)===email);
+          if(localEmailMatch)return json(res,409,{ok:false,error:'هذا البريد مرتبط بحساب موجود بالفعل. سجّل الدخول باستخدامه أو ببريد آخر.'});
+        }
         const now=nowISO();
         const user={username:u,name,email,emailVerified:false,emailVerificationRequired:false,passwordHash:hashPassword(pw),balance:0,level:'مبتدئ',telegram:'',phone:'',joined:now,lastLoginAt:now,totalSpent:0,totalOrders:0,role:'user',storageMode:'local-only'};
-        store.users[u]=user;
-        try{writeJSON('users.json',store);if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB)LOCAL_DB.set('users/'+firebaseSafeKey(u),user);}catch(e){console.error('[AUTH_REGISTER_LOCAL_WRITE_FAILED]',String(e.message||e).slice(0,180));return json(res,507,{ok:false,error:'تعذر حفظ الحساب محلياً على الاستضافة. تحقق من صلاحية مجلد البيانات أو ربط Railway Volume.'});}
+        if(!LOCAL_DATABASE_PRIMARY)store.users[u]=user;
+        try{if(LOCAL_DATABASE_PRIMARY&&LOCAL_DB)LOCAL_DB.set('users/'+firebaseSafeKey(u),user);else writeJSON('users.json',store);}catch(e){console.error('[AUTH_REGISTER_LOCAL_WRITE_FAILED]',String(e.message||e).slice(0,180));return json(res,507,{ok:false,error:'تعذر حفظ الحساب محلياً على الاستضافة. تحقق من صلاحية مجلد البيانات أو ربط Railway Volume.'});}
         const sessionToken=setSession(res,{role:'user',username:u});
         const clean={...user};delete clean.password;delete clean.passwordHash;
         return json(res,200,{ok:true,role:'user',username:u,user:clean,sessionToken,emailVerificationRequired:false,storageMode:'local-only',message:'تم إنشاء الحساب وحفظه في تخزين الموقع المحلي؛ SQLite غير مطلوب للتسجيل.'});
@@ -13319,7 +13424,7 @@ async function routeAPI(req,res,urlObj){
       // Never delay a valid owner login while the optional SQLite profile link is being verified.
       const sessionToken=setSession(res,{role:'admin',username:adminIdentity});return json(res,200,{ok:true,role:'admin',username:adminIdentity,sessionToken});
     }
-    const store=readJSON('users.json',{users:{}});let actualUsername=u,user=null,remoteRecord=null,remoteLookupFailed=false;
+    const store=LOCAL_DATABASE_PRIMARY?{users:{}}:readJSON('users.json',{users:{}});let actualUsername=u,user=null,remoteRecord=null,remoteLookupFailed=false;
     // Resolve a valid email against the email field first. Searching the generic username
     // resolver first can match a legacy alias before the true email owner is checked.
     if(validEmail(u)){
@@ -13327,7 +13432,7 @@ async function routeAPI(req,res,urlObj){
         const foundByEmail=await findAccountByEmail(u);
         if(foundByEmail&&foundByEmail.source!=='admin'){
           actualUsername=String(foundByEmail.username||foundByEmail.user?.username||u);user=foundByEmail.user;
-          if(foundByEmail.source==='firebase'&&foundByEmail.firebasePath)remoteRecord={username:actualUsername,user,firebasePath:foundByEmail.firebasePath};
+          if((foundByEmail.source==='firebase'||foundByEmail.source==='sqlite')&&foundByEmail.firebasePath)remoteRecord={username:actualUsername,user,firebasePath:foundByEmail.firebasePath,source:foundByEmail.source};
         }
       }catch(e){remoteLookupFailed=true;console.warn('Email login lookup failed:',String(e.message||e).slice(0,120));}
     }
@@ -13337,15 +13442,29 @@ async function routeAPI(req,res,urlObj){
     if(!user&&!remoteLookupFailed){try{remoteRecord=await findRemoteUserByUsername(u);if(remoteRecord){actualUsername=remoteRecord.username||u;user=remoteRecord.user;}}catch(e){remoteLookupFailed=true;console.warn('Legacy account login lookup failed:',String(e.message||e).slice(0,120));}}
     // In SQLite-primary mode the persistent database is authoritative, not the JSON mirror.
     // Always refresh the user row before verifying the password or returning profile data.
-    if(LOCAL_DATABASE_PRIMARY&&!remoteLookupFailed){try{const authoritative=await findRemoteUserByUsername(actualUsername);if(authoritative){remoteRecord=authoritative;actualUsername=authoritative.username||actualUsername;user=authoritative.user;}else user=null;}catch(e){remoteLookupFailed=true;console.warn('[SQLITE_LOGIN_LOOKUP_FAILED]',String(e.message||e).slice(0,140));}}
-    if(user&&String(user.passwordHash||user.password||user.passHash||user.pass||'').length>0&&verifyPassword(pw,user.passwordHash||user.password||user.passHash||user.pass||'')){
+    if(LOCAL_DATABASE_PRIMARY&&!remoteLookupFailed){try{const authoritative=remoteRecord?.source==='sqlite'?remoteRecord:await findRemoteUserByUsername(actualUsername);if(authoritative){remoteRecord=authoritative;actualUsername=authoritative.username||actualUsername;user=authoritative.user;}else user=null;}catch(e){remoteLookupFailed=true;console.warn('[SQLITE_LOGIN_LOOKUP_FAILED]',String(e.message||e).slice(0,140));}}
+    if(user&&String(user.passwordHash||user.password||user.passHash||user.pass||'').length>0&&await verifyPasswordAsync(pw,user.passwordHash||user.password||user.passHash||user.pass||'')){
       if(isSadaAdminBannedAccount(user)||SADA_ADMIN_BANNED_USERNAMES.has(String(actualUsername||u).trim().toLowerCase()))return json(res,403,{ok:false,code:'account_banned',error:'تم حظر حسابك من تسجيل الدخول. يرجى التواصل مع الإدارة.'});
-      // Mirror a remote-only legacy account locally without replacing its financial/order fields.
-      if(!store.users[actualUsername]||!String(user.passwordHash||'').startsWith('scrypt$')){const upgraded={...(store.users[actualUsername]||user),...user,username:actualUsername};if(!String(user.passwordHash||'').startsWith('scrypt$'))upgraded.passwordHash=hashPassword(pw);delete upgraded.password;delete upgraded.pass;delete upgraded.passHash;store.users[actualUsername]=upgraded;writeJSON('users.json',store);
+      // In SQLite-primary mode, do not rebuild a growing users.json mirror on every
+      // successful login. Keep SQLite as the single account store and migrate only
+      // legacy plaintext hashes on the one matched record.
+      if(LOCAL_DATABASE_PRIMARY&&remoteRecord?.source==='sqlite'){
+        if(!String(user.passwordHash||'').startsWith('scrypt$')){
+          const upgradedHash=hashPassword(pw),upgradeAt=nowISO();
+          try{
+            await firebasePatchJson(remoteRecord.firebasePath||('users/'+firebaseSafeKey(actualUsername)),{passwordHash:upgradedHash,password:null,pass:null,passHash:null,passwordUpdatedAt:upgradeAt},5000);
+            user={...user,passwordHash:upgradedHash};delete user.password;delete user.pass;delete user.passHash;
+          }catch(error){
+            console.error('[AUTH_LEGACY_PASSWORD_MIGRATION_FAILED]',String(error.message||error).slice(0,160));
+            return json(res,503,{ok:false,error:'تم التحقق من كلمة المرور القديمة، لكن لم نتمكن من تحديث تخزينها بأمان. لم يتم فتح الجلسة؛ أعد المحاولة بعد استقرار قاعدة البيانات.'});
+          }
+        }
+      }else if(!store.users[actualUsername]||!String(user.passwordHash||'').startsWith('scrypt$')){
+        const upgraded={...(store.users[actualUsername]||user),...user,username:actualUsername};if(!String(user.passwordHash||'').startsWith('scrypt$'))upgraded.passwordHash=hashPassword(pw);delete upgraded.password;delete upgraded.pass;delete upgraded.passHash;store.users[actualUsername]=upgraded;writeJSON('users.json',store);
         if(remoteRecord&&remoteRecord.firebasePath&&!String(user.passwordHash||'').startsWith('scrypt$')){try{await firebasePatchJson(remoteRecord.firebasePath,{passwordHash:upgraded.passwordHash,password:null,pass:null,passHash:null,passwordUpdatedAt:nowISO()},5000);}catch(e){console.warn('Legacy password hash remote migration skipped:',String(e.message||e).slice(0,100));}}
       }
       const lastLoginAt=recordSuccessfulUserLogin(actualUsername);
-      const localUser={...(readJSON('users.json',{users:{}}).users?.[actualUsername]||user),lastLoginAt};
+      const localUser={...((LOCAL_DATABASE_PRIMARY?user:readJSON('users.json',{users:{}}).users?.[actualUsername])||user),lastLoginAt};
       const sessionToken=setSession(res,{role:localUser.role==='admin'?'admin':'user',username:actualUsername});const clean={...localUser};delete clean.password;delete clean.passwordHash;delete clean.pass;delete clean.passHash;
       return json(res,200,{ok:true,role:localUser.role==='admin'?'admin':'user',username:actualUsername,user:clean,sessionToken,legacyAccountRecovered:!Boolean(store.users?.[u])});
     }
