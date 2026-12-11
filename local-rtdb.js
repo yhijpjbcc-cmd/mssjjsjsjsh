@@ -62,8 +62,6 @@ function createLocalRtdb(options = {}) {
       value TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_rtdb_nodes_prefix ON rtdb_nodes(path);
-    DROP INDEX IF EXISTS idx_rtdb_nodes_scalar_text;
-    CREATE INDEX IF NOT EXISTS idx_rtdb_users_scalar_text ON rtdb_nodes(lower(trim(value, '"')), path) WHERE kind='scalar' AND path LIKE 'users/%';
     CREATE TABLE IF NOT EXISTS rtdb_meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -131,52 +129,6 @@ function createLocalRtdb(options = {}) {
       record[field] = parseType(row.kind, row.value);
     }
     return [...records.values()];
-  }
-
-  const scalarIdentityLookupStatements = new Map();
-  function findCollectionRecordKeysByScalarValue(pathname, fieldNames = [], targetValue = '', options = {}) {
-    const p = normalizePath(pathname);
-    if (!p) throw new Error('جذر المجموعة مطلوب للبحث في قاعدة البيانات.');
-    const target = String(targetValue ?? '').trim().toLocaleLowerCase('en-US');
-    if (!target) return [];
-    const names = [...new Set((Array.isArray(fieldNames) ? fieldNames : [])
-      .map(value => String(value || '').trim()).filter(Boolean))];
-    if (!names.length) throw new Error('يجب تحديد حقول الهوية للبحث في قاعدة البيانات.');
-    for (const name of names) {
-      if (name.includes('/') || FORBIDDEN.has(name) || /[.#$\[\]\u0000-\u001f\u007f]/.test(name)) throw new Error('اسم حقل الهوية غير صالح.');
-    }
-    const maxDepth = Math.max(2, Math.min(8, Number(options.maxDepth) || 5));
-    const limit = Math.max(1, Math.min(1000, Number(options.limit) || 200));
-    const usersOnly = p === 'users';
-    const signature = [p, names.join('\u0000'), maxDepth, limit].join('\u0001');
-    let statement = scalarIdentityLookupStatements.get(signature);
-    if (!statement) {
-      const suffix = names.map(() => "(lower(substr(path, length(path)-length(?)+1))=lower(?) AND substr(path, length(path)-length(?), 1)='/')").join(' OR ');
-      statement = db.prepare(`
-        SELECT path
-        FROM rtdb_nodes
-        WHERE kind='scalar'
-          ${usersOnly ? "AND path LIKE 'users/%'" : ''}
-          AND lower(trim(value, '"'))=?
-          AND path>=? AND path<?
-          AND (length(path)-length(replace(path,'/',''))-?) BETWEEN 2 AND ?
-          AND (${suffix})
-        ORDER BY path
-        LIMIT ?
-      `);
-      scalarIdentityLookupStatements.set(signature, statement);
-      if (scalarIdentityLookupStatements.size > 32) scalarIdentityLookupStatements.delete(scalarIdentityLookupStatements.keys().next().value);
-    }
-    const prefix = p + '/';
-    const baseSlashCount = (p.match(/\//g) || []).length;
-    const params = [target, prefix, p + '0', baseSlashCount, maxDepth, ...names.flatMap(name => [name, name, name]), limit];
-    const keys = new Set();
-    for (const row of statement.iterate(...params)) {
-      const relative = String(row.path || '').slice(prefix.length);
-      const key = relative.split('/')[0];
-      if (key) keys.add(key);
-    }
-    return [...keys];
   }
 
   function getRevision() { return Number(getRevisionStmt.get()?.value || 0); }
@@ -436,7 +388,7 @@ function createLocalRtdb(options = {}) {
   }
   function revision(pathname) { return pathname === undefined ? getRevision() : getRootRevision(pathname); }
   function close() { try { db.close(); } catch {} }
-  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, mirrorWrite, mirrorCompareAndSet, query, readCollectionRecords, findCollectionRecordKeysByScalarValue, importRoot, exportRoot, countChildren, countNodes, status, revision, backupTo, close, _db: db };
+  return { filename, get, set, patch, remove, transaction: runTransaction, compareAndSet, mirrorWrite, mirrorCompareAndSet, query, readCollectionRecords, importRoot, exportRoot, countChildren, countNodes, status, revision, backupTo, close, _db: db };
 }
 
 module.exports = { createLocalRtdb, normalizePath };

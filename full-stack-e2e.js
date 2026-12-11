@@ -10,9 +10,7 @@ const { createLocalRtdb } = require('./local-rtdb');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'sada-full-stack-e2e-'));
 const DATA = path.join(TMP, 'data');
-const PROVIDER_RATE_FILE = path.join(TMP, 'provider-rate.txt');
 fs.mkdirSync(DATA, { recursive: true });
-fs.writeFileSync(PROVIDER_RATE_FILE, '0.10');
 const ENCRYPTION_KEY = 'full-stack-e2e-encryption-key-stable-2026-12';
 const ADMIN_EMAIL = 'hsydgyg5@gmail.com';
 const ADMIN_PASSWORD = 'E2E-Admin-Password-Only-For-Local-Test-2026!';
@@ -141,7 +139,6 @@ function writeTestPreload() {
   fs.writeFileSync(file, String.raw`
 'use strict';
 const Module = require('node:module');
-const fs = require('node:fs');
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === 'google-auth-library') {
@@ -155,12 +152,9 @@ Module._load = function(request, parent, isMain) {
       const action = String(payload.action || '');
       process.stderr.write('[E2E_PROVIDER_CALL] ' + JSON.stringify({ action, url: String(url) }) + '\n');
       if (action === 'balance') return { ok: true, status: 200, text: async () => JSON.stringify({ balance: '12.34', currency: 'USD' }) };
-      if (action === 'services') {
-        const rate = fs.readFileSync(process.env.SADA_E2E_PROVIDER_RATE_FILE, 'utf8').trim();
-        return { ok: true, status: 200, text: async () => JSON.stringify({ services: [
-          { service: '909', name: 'خدمة اختبار E2E من المزود', category: 'قسم انستغرام', rate, min: 100, max: 10000, type: 'Default', refill: true }
-        ] }) };
-      }
+      if (action === 'services') return { ok: true, status: 200, text: async () => JSON.stringify({ services: [
+        { service: '909', name: 'خدمة اختبار E2E من المزود', category: 'قسم انستغرام', rate: '0.10', min: 100, max: 10000, type: 'Default', refill: true }
+      ] }) };
       if (action === 'add') return { ok: true, status: 200, text: async () => JSON.stringify({ order: 'MOCK-PROVIDER-ORDER-778899' }) };
       if (action === 'status') return { ok: true, status: 200, text: async () => JSON.stringify({ status: 'Completed', remains: 0, start_count: 100, charge: '0.10', currency: 'USD' }) };
       throw new Error('Unexpected fake provider action: ' + action);
@@ -232,7 +226,7 @@ async function main() {
   const syntheticServices = Object.fromEntries(Array.from({ length: 3681 }, (_, index) => {
     const key = index === 0 ? 'svc_4111' : `svc_${5000 + index}`;
     const providerServiceId = index === 0 ? '909' : String(10000 + index);
-    return [key, { key, fbKey: key, name: index === 0 ? 'خدمة اختبار انستغرام' : `خدمة اختبار ${index + 1}`, providerName: 'مزود E2E', providerId: index === 0 ? 'provider_1' : 'manual-support', providerServiceId, smmpartyId: providerServiceId, serviceId: providerServiceId, siteServiceId: String(4111 + index), internalServiceId: String(4111 + index), app: 'Instagram', apps: ['Instagram'], platform: 'Instagram', platforms: ['Instagram'], servicePlatform: 'Instagram', groups: ['قسم انستغرام'], categories: ['قسم انستغرام'], category: 'قسم انستغرام', price: 187.5, sellingUsd: 0.15, rateUsd: 0.15, rate: 0.15, sellingPriceUsd: 0.15, providerRateUsd: 0.1, basePrice: 125, min: 100, max: 10000, scope: 'all', showInAll: true, visibility: 'all', active: true, enabled: true, providerAvailable: true, availabilityStatus: 'available', refill: true, cancel: true, description: `وصف اختباري محفوظ ${index + 1}` }];
+    return [key, { key, fbKey: key, name: index === 0 ? 'خدمة اختبار انستغرام' : `خدمة اختبار ${index + 1}`, providerName: 'مزود E2E', providerId: 'provider_1', providerServiceId, smmpartyId: providerServiceId, serviceId: providerServiceId, siteServiceId: String(4111 + index), internalServiceId: String(4111 + index), app: 'Instagram', apps: ['Instagram'], platform: 'Instagram', platforms: ['Instagram'], servicePlatform: 'Instagram', groups: ['قسم انستغرام'], categories: ['قسم انستغرام'], category: 'قسم انستغرام', price: 187.5, sellingUsd: 0.15, rateUsd: 0.15, rate: 0.15, sellingPriceUsd: 0.15, providerRateUsd: 0.1, basePrice: 125, min: 100, max: 10000, active: true, enabled: true, providerAvailable: true, availabilityStatus: 'available', refill: true, cancel: true, description: `وصف اختباري محفوظ ${index + 1}` }];
   }));
   const syntheticServiceKeys = Object.keys(syntheticServices);
   database.importRoot({
@@ -279,7 +273,6 @@ async function main() {
     TELEGRAM_API_BASE: `http://127.0.0.1:${telegramPort}`,
     SADA_DISABLE_TELEGRAM_POLLING: '1',
     FAKE_FIREBASE_PORT: String(firebasePort),
-    SADA_E2E_PROVIDER_RATE_FILE: PROVIDER_RATE_FILE,
     SADA_ALLOW_OLDER_NODE_FOR_TESTS: '1'
   };
 
@@ -355,33 +348,6 @@ async function main() {
     }
     assert.ok(providerCalls.some(c => c.action === 'services'), 'fake provider catalog should have been called');
 
-    // Dynamically change the verified provider cost and prove the server publishes the
-    // new site price with the fixed 50% markup without an admin review step.
-    const historicalOrderBeforePricing = JSON.stringify((firebaseRoot.orders && typeof firebaseRoot.orders === 'object' ? Object.values(firebaseRoot.orders) : []).find(o => o && o.localId === 'e2e_order_0001'));
-    fs.writeFileSync(PROVIDER_RATE_FILE, '0.20');
-    const automaticPriceSync = await request('POST', '/api/admin/pricing/sync', {}, adminCookie);
-    assert.equal(automaticPriceSync.status, 200, JSON.stringify(automaticPriceSync.data));
-    assert.equal(automaticPriceSync.data.ok, true, JSON.stringify(automaticPriceSync.data));
-    assert.ok(Number(automaticPriceSync.data.pricesChanged) >= 1, 'valid supplier price change should be applied automatically');
-    const repricedSnapshot = await request('GET', '/api/catalog/snapshot');
-    assert.equal(repricedSnapshot.status, 200, JSON.stringify(repricedSnapshot.data));
-    const repricedService = repricedSnapshot.data.value.services.svc_4111;
-    assert.equal(Number(firebaseRoot.services?.svc_4111?.providerRateUsd ?? firebaseRoot.services?.svc_4111?.smmRateUsd), 0.20, 'private supplier cost should be saved in Firebase');
-    assert.equal(repricedService.providerRateUsd, undefined, 'public catalog must not expose supplier cost to customers');
-    assert.equal(Number(repricedService.sellingUsd), 0.30, 'site selling price should automatically become supplier cost + 50%');
-    assert.equal(Number(repricedService.price), 375, 'IQD selling price alias should track USD selling price at the configured internal rate');
-    const historicalOrderAfterPricing = JSON.stringify((firebaseRoot.orders && typeof firebaseRoot.orders === 'object' ? Object.values(firebaseRoot.orders) : []).find(o => o && o.localId === 'e2e_order_0001'));
-    assert.equal(historicalOrderAfterPricing, historicalOrderBeforePricing, 'repricing must not rewrite the historical order snapshot');
-    results.push('Automatic pricing PASS: live provider cost $0.10 -> $0.20 repriced site $0.15 -> $0.30 at 50% markup; historical order snapshot remained unchanged');
-
-    // An unexpected zero supplier rate must not replace the last trusted price.
-    fs.writeFileSync(PROVIDER_RATE_FILE, '0');
-    const zeroPriceSync = await request('POST', '/api/admin/pricing/sync', {}, adminCookie);
-    assert.equal(zeroPriceSync.status, 200, JSON.stringify(zeroPriceSync.data));
-    const afterZeroSnapshot = await request('GET', '/api/catalog/snapshot');
-    assert.equal(Number(afterZeroSnapshot.data.value.services.svc_4111.sellingUsd), 0.30, 'suspicious zero provider rate must preserve the last trusted selling price');
-    results.push('Pricing safety PASS: suspicious zero provider rate did not overwrite the last trusted supplier/site price');
-
     const settingBefore = await request('POST', '/api/admin/maintenance', { enabled: true, title: 'E2E', message: 'فحص عام مؤقت' }, adminCookie);
     assert.equal(settingBefore.status, 200, JSON.stringify(settingBefore.data));
     await new Promise(r => setTimeout(r, 700));
@@ -419,27 +385,6 @@ async function main() {
     assert.equal(Object.keys(firebaseRoot.orders || {}).length, order?.status===200?1:0, 'order count should reflect the confirmed paid-order result');
     assert.ok(telegramCalls.filter(c => c.path.endsWith('/sendDocument')).length >= 1, 'the standalone Telegram backup endpoint should still work');
 
-    // Add a provider through the admin API and prove the encrypted canonical record
-    // is committed to Firebase before the API reports success. The following restart
-    // deletes only SQLite, so the same provider must hydrate again from Firebase.
-    const redeployProviderId = 'provider_redeploy_e2e';
-    const redeployProviderKey = 'fake-provider-api-key-redeploy-e2e-2026';
-    const providerSave = await request('POST', '/api/providers', {
-      providers: [{ id: redeployProviderId, name: 'مزود اختبار دوام إعادة النشر', url: 'https://provider-redeploy.mock.invalid/api/v2', key: redeployProviderKey, requestFormat: 'json' }],
-      activeProvider: redeployProviderId,
-      activeProviders: [redeployProviderId]
-    }, adminCookie);
-    assert.equal(providerSave.status, 200, JSON.stringify(providerSave.data));
-    assert.equal(providerSave.data.durableStorage, true, 'provider API must confirm Firebase durability');
-    assert.equal(providerSave.data.activeProvider, redeployProviderId, 'provider API must persist the selected provider');
-    assert.deepEqual(providerSave.data.activeProviders, [redeployProviderId], 'provider API must persist the active provider set');
-    const cloudProviderRecord = firebaseRoot.providers?.runtime?.providers?.[redeployProviderId];
-    assert.ok(cloudProviderRecord?.keyEncrypted, 'Firebase must contain an encrypted provider credential');
-    assert.equal(JSON.stringify(cloudProviderRecord).includes(redeployProviderKey), false, 'provider API key must never be stored in plaintext');
-    assert.equal(firebaseRoot.providers.runtime.activeProvider, redeployProviderId, 'Firebase canonical provider must store active selection');
-    assert.deepEqual(firebaseRoot.providers.runtime.activeProviders, [redeployProviderId], 'Firebase canonical provider must store the full active list');
-    results.push('Provider persistence PASS: admin added a provider; encrypted credentials and active state committed to Firebase without plaintext secrets');
-
     // Stop the server, delete only the local SQLite hot cache, and restart from fake Firebase.
     await stopApp();
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(path.join(DATA, 'database', 'sadairaq.sqlite' + suffix), { force: true });
@@ -451,12 +396,6 @@ async function main() {
     assert.equal(sessionAfterReboot.status, 200, JSON.stringify(sessionAfterReboot.data));
     assert.equal(sessionAfterReboot.data.authenticated, true, 'signed session must survive restart and cache rebuild');
     assert.equal(sessionAfterReboot.data.username, 'sampleuser');
-    const providersAfterReboot = await request('GET', '/api/providers', undefined, adminCookie);
-    assert.equal(providersAfterReboot.status, 200, JSON.stringify(providersAfterReboot.data));
-    assert.equal(providersAfterReboot.data.durableStorage, true);
-    assert.equal(providersAfterReboot.data.providers?.[redeployProviderId]?.hasKey, true, 'provider added before redeploy must still be present with a usable credential');
-    assert.equal(providersAfterReboot.data.activeProvider, redeployProviderId, 'active provider selection must survive redeploy');
-    results.push('Provider redeploy PASS: provider, encrypted key availability and active selection survived deletion of SQLite and Firebase rehydration');
     const restoredUsers = await request('GET', '/api/local-db?path=users', undefined, adminCookie);
     assert.equal(restoredUsers.status, 200, JSON.stringify(restoredUsers.data));
     assert.equal(restoredUsers.data.data.sampleuser.balance, order?.status===200?9812.5:10000);

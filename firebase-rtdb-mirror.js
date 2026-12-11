@@ -392,55 +392,43 @@ function createFirebaseRtdbMirror(options = {}) {
     const roots = currentRootPaths([...(options.rootPaths || []), ...remoteRootNames]);
     let mergedRoots = 0, remoteOnlyRoots = 0, localOnlyRoots = 0, remoteWrites = 0, downloadedRoots = 0;
     const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 4));
-    const reportProgress = (detail) => {
-      if (typeof options.onProgress !== 'function') return;
-      try { options.onProgress({ ...detail, total: roots.length }); } catch (_) {}
-    };
     let cursor = 0;
     async function worker() {
       while (cursor < roots.length) {
-        const index = cursor++;
-        const root = roots[index];
-        const rootStartedAt = Date.now();
-        try {
-          const localValue = rawGet(root);
-          const remoteValue = await request(root, 'GET', undefined, options.timeoutMs || requestTimeoutMs);
-          let finalValue;
-          if (isExistingMirror) {
-            // Firebase is authoritative after the first migration. Newly-created local roots
-            // are uploaded; existing remote roots hydrate the local hot cache.
-            if (remoteValue === null || remoteValue === undefined) {
-              // A root already recorded in the prior marker and now missing remotely was
-              // intentionally deleted; never resurrect it from a stale local container.
-              if (previouslyManagedRoots.has(root)) finalValue = null;
-              else {
-                finalValue = localValue;
-                if (localValue !== null && localValue !== undefined) {
-                  await request(root, 'PUT', localValue, options.timeoutMs || requestTimeoutMs);
-                  remoteWrites++;
-                }
+        const root = roots[cursor++];
+        const localValue = rawGet(root);
+        const remoteValue = await request(root, 'GET', undefined, options.timeoutMs || requestTimeoutMs);
+        let finalValue;
+        if (isExistingMirror) {
+          // Firebase is authoritative after the first migration. Newly-created local roots
+          // are uploaded; existing remote roots hydrate the local hot cache.
+          if (remoteValue === null || remoteValue === undefined) {
+            // A root already recorded in the prior marker and now missing remotely was
+            // intentionally deleted; never resurrect it from a stale local container.
+            if (previouslyManagedRoots.has(root)) finalValue = null;
+            else {
+              finalValue = localValue;
+              if (localValue !== null && localValue !== undefined) {
+                await request(root, 'PUT', localValue, options.timeoutMs || requestTimeoutMs);
+                remoteWrites++;
               }
-            } else {
-              finalValue = remoteValue;
-              if (!equalJson(localValue, finalValue)) downloadedRoots++;
             }
           } else {
-            finalValue = mergePreferLocal(remoteValue, localValue);
-            if (remoteValue === null || remoteValue === undefined) localOnlyRoots++;
-            else if (localValue === null || localValue === undefined) remoteOnlyRoots++;
-            else mergedRoots++;
-            if (finalValue !== null && finalValue !== undefined && !equalJson(remoteValue, finalValue)) {
-              await request(root, 'PUT', finalValue, options.timeoutMs || requestTimeoutMs);
-              remoteWrites++;
-            }
+            finalValue = remoteValue;
+            if (!equalJson(localValue, finalValue)) downloadedRoots++;
           }
-          if (finalValue === null || finalValue === undefined) rawRemove(root);
-          else if (!equalJson(localValue, finalValue)) rawSet(root, finalValue);
-          reportProgress({ index: index + 1, root, status: 'ok', elapsedMs: Date.now() - rootStartedAt });
-        } catch (error) {
-          reportProgress({ index: index + 1, root, status: 'failed', elapsedMs: Date.now() - rootStartedAt, error: String(error?.message || error).slice(0, 180) });
-          throw error;
+        } else {
+          finalValue = mergePreferLocal(remoteValue, localValue);
+          if (remoteValue === null || remoteValue === undefined) localOnlyRoots++;
+          else if (localValue === null || localValue === undefined) remoteOnlyRoots++;
+          else mergedRoots++;
+          if (finalValue !== null && finalValue !== undefined && !equalJson(remoteValue, finalValue)) {
+            await request(root, 'PUT', finalValue, options.timeoutMs || requestTimeoutMs);
+            remoteWrites++;
+          }
         }
+        if (finalValue === null || finalValue === undefined) rawRemove(root);
+        else if (!equalJson(localValue, finalValue)) rawSet(root, finalValue);
       }
     }
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
