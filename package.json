@@ -5,19 +5,20 @@
   "description": "صدى العراق 4.0 — Firebase Realtime Database للتخزين السحابي الدائم، وSQLite كذاكرة تشغيل سريعة، وTelegram للنسخ الاحتياطي والاستعادة.",
   "scripts": {
     "start": "node server.js",
-    "test": "npm run build",
-    "build": "npm run preflight && npm run test:boot",
+    "test": "npm run build && npm run test:boot",
+    "build": "npm run preflight && npm run check:runtime",
     "prestart": "node --check server.js",
     "preflight": "node preflight.js",
     "test:full": "npm test",
     "backup:before-deploy": "node database-backup.js --predeploy",
-    "test:boot": "node tests/r27-36-build-auth-independent-smoke.js && node tests/r27-31-early-shell-smoke.js && node tests/r27-32-theme-and-offer-catalog-smoke.js && node tests/r27-33-interactive-runtime-scheduler-smoke.js && node tests/r27-30-instant-auth-boot-smoke.js && node tests/r27-29-backup-policy-smoke.js && node tests/r27-29-empty-database-guard-smoke.js && node tests/r27-28-boot-readiness-regression.js && node tests/r27-28-runtime-smoke.js && node tests/r27-28-startup-failure-smoke.js && node tests/r27-28-persistent-volume-smoke.js && node tests/r27-28-firebase-mirror-smoke.js && node tests/r27-34-interaction-controls-regression.js && node tests/r27-35-authentication-flow-smoke.js",
-    "doctor": "npm test"
+    "test:boot": "node tests/r27-37-railway-build-separation-smoke.js && node tests/r27-36-build-auth-independent-smoke.js && node tests/r27-31-early-shell-smoke.js && node tests/r27-32-theme-and-offer-catalog-smoke.js && node tests/r27-33-interactive-runtime-scheduler-smoke.js && node tests/r27-30-instant-auth-boot-smoke.js && node tests/r27-29-backup-policy-smoke.js && node tests/r27-29-empty-database-guard-smoke.js && node tests/r27-28-boot-readiness-regression.js && node tests/r27-28-runtime-smoke.js && node tests/r27-28-startup-failure-smoke.js && node tests/r27-28-persistent-volume-smoke.js && node tests/r27-28-firebase-mirror-smoke.js && node tests/r27-34-interaction-controls-regression.js && node tests/r27-35-authentication-flow-smoke.js",
+    "doctor": "npm test",
+    "check:runtime": "node --check server.js && node --check local-rtdb.js && node --check database-backup.js && node --check restore-database-backup.js && node --check firebase-rtdb-mirror.js && node --check api-addon.js && node --check provider-network-security.js && node --check telegram-bot-polling.js && node --check catalog-backup.js && node --check service-catalog-identity.js && node --check translation-providers.js && node --check preflight.js"
   },
   "engines": {
     "node": "22.23.0"
   },
-  "buildId": "SADA-4.0-R27.36-BUILD-PREFLIGHT-RUNTIME-AUTH-20261211-01",
+  "buildId": "SADA-4.0-R27.37-RAILWAY-BUILD-TEST-SEPARATION-20261211-01",
   "dependencies": {
     "google-auth-library": "11.3.4"
   },

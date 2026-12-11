@@ -17,15 +17,15 @@ const required = [
   'server.js', 'local-rtdb.js', 'database-backup.js', 'restore-database-backup.js',
   'firebase-rtdb-mirror.js', 'index.html', 'package.json', 'config.json', 'railway.json',
   'BUILD_ID.txt', 'version.txt', 'api-addon.js', 'provider-network-security.js',
-  'telegram-bot-polling.js', 'catalog-backup.js', 'bundled-assets.json', 'preflight.js',
-  'tests/r27-35-authentication-flow-smoke.js', 'tests/r27-36-build-auth-independent-smoke.js'
+  'telegram-bot-polling.js', 'catalog-backup.js', 'service-catalog-identity.js',
+  'translation-providers.js', 'bundled-assets.json', 'preflight.js'
 ];
 const missing = required.filter((name) => {
   try { return !fs.statSync(path.join(root, name)).isFile(); }
   catch { return true; }
 });
 if (missing.length) {
-  fail(`Missing required build files: ${missing.join(', ')}`);
+  fail(`Missing required runtime files in the GitHub deployment source: ${missing.join(', ')}. Upload/commit the complete project runtime files; the tests/ folder is not required for Railway image build.`);
   process.exit(1);
 }
 
@@ -35,6 +35,17 @@ const railway = readJson('railway.json');
 const server = readText('server.js');
 const html = readText('index.html');
 const addon = readText('api-addon.js');
+
+const buildCommand = String(pkg.scripts?.build || '');
+const testCommand = String(pkg.scripts?.test || '');
+const runtimeCheck = String(pkg.scripts?.['check:runtime'] || '');
+if (buildCommand !== 'npm run preflight && npm run check:runtime' ||
+    testCommand !== 'npm run build && npm run test:boot' ||
+    !runtimeCheck.includes('node --check server.js') ||
+    !runtimeCheck.includes('node --check local-rtdb.js')) {
+  fail('Build/test separation mismatch: Railway build must validate runtime files only; full regression suite belongs to npm test.');
+  process.exit(1);
+}
 
 const node = process.versions.node.split('.').map(Number);
 const nodeOk = node[0] === 22 && (node[1] > 23 || (node[1] === 23 && node[2] >= 0));
