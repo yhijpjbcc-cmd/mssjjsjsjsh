@@ -84,11 +84,16 @@ const startupOk = deferredScripts === 129 &&
   html.includes('SADA_NOTIFICATION_NAV_PENDING__') &&
   bootstrap.includes('const RUNTIME_BATCH_SIZE=1') &&
   bootstrap.includes('function scheduleRuntimeSlice(') &&
-  bootstrap.includes('RUNTIME_INPUT_COOLDOWN_MS=75') &&
-  bootstrap.includes('RUNTIME_MAX_INPUT_PAUSE_MS=180') &&
-  bootstrap.includes('window.requestIdleCallback(run,{timeout:96})') &&
-  bootstrap.includes('let runtimeLastInputAt=0') &&
-  !bootstrap.includes('RUNTIME_INPUT_COOLDOWN_MS=850') &&
+  bootstrap.includes('RUNTIME_INPUT_COOLDOWN_MS=500') &&
+  bootstrap.includes('RUNTIME_MIN_IDLE_BUDGET_MS=24') &&
+  bootstrap.includes('window.requestIdleCallback(run)') &&
+  bootstrap.includes('let runtimeLastActivityAt=0') &&
+  bootstrap.includes('idleBudget<RUNTIME_MIN_IDLE_BUDGET_MS') &&
+  bootstrap.includes('quietFor<RUNTIME_INPUT_COOLDOWN_MS') &&
+  bootstrap.includes('function userIsEditingOrSubmitting()') &&
+  bootstrap.includes('active.isContentEditable===true') &&
+  bootstrap.includes('#auth-page button:disabled,button[data-auth-busy=\"1\"],button[data-sada-busy=\"1\"],button[aria-busy=\"true\"]') &&
+  !bootstrap.includes('RUNTIME_FORCE_IDLE_AFTER_MS') &&
   !bootstrap.includes('setTimeout(runBatch,0)');
 if (!startupOk) {
   fail(`Early-login/deferred-runtime regression: expected 129 deferred scripts, final theme and bounded interaction scheduling (found ${deferredScripts})`);

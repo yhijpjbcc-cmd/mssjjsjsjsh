@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.37-RAILWAY-BUILD-TEST-SEPARATION-20261211-01",
+  "buildId": "SADA-4.0-R27.39-EDITABLE-FOCUS-SAFE-20261211-01",
   "version": "4.0",
-  "fileCount": 51,
+  "fileCount": 55,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -40,7 +40,9 @@
     "R27.34_INTERACTION_CONTROLS_AUDIT_AR.md",
     "R27.35_AUTHENTICATION_FLOW_AUDIT_AR.md",
     "R27.36_RAILWAY_BUILD_FIX_AR.md",
-    "R27.37_RAILWAY_BUILD_COMPATIBILITY_AR.md"
+    "R27.37_RAILWAY_BUILD_COMPATIBILITY_AR.md",
+    "R27.38_INTERACTION_QUIET_IDLE_AUDIT_AR.md",
+    "R27.39_EDITABLE_FOCUS_SAFE_AUDIT_AR.md"
   ],
   "retainedTests": [
     "tests/r27-28-boot-readiness-regression.js",
@@ -57,8 +59,10 @@
     "tests/r27-34-interaction-controls-regression.js",
     "tests/r27-35-authentication-flow-smoke.js",
     "tests/r27-36-build-auth-independent-smoke.js",
-    "tests/r27-37-railway-build-separation-smoke.js"
+    "tests/r27-37-railway-build-separation-smoke.js",
+    "tests/r27-38-interaction-quiet-idle-smoke.js",
+    "tests/r27-39-editable-focus-safe-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.36 fixes the Railway image build failure introduced by R27.35. The previous inline preflight incorrectly required ADMIN_EMAIL plus ADMIN_PASSWORD/ADMIN_PASSWORD_HASH or a bundled admin-auth.json during image build. This project stores its existing admin verifier in persistent runtime settings/SQLite, and production secrets must not be injected into the build container. The preflight is now a standalone script with actionable diagnostics; it validates files, Node 22.23+, release identifiers, early login shell, deferred runtime protections, and Railway readiness/backup configuration without requiring or packaging admin credentials. All R27.35 authentication and R27.34 interaction regression tests are retained. A dedicated R27.36 regression test runs the preflight with ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_PASSWORD_HASH removed to ensure future image builds do not require production auth secrets."
+  "changeSummary": "R27.39 fixes a remaining interaction-scheduling gap in R27.38: the deferred queue previously resumed after a 1.6-second forced release even without genuine idle budget and did not pause while an input remained focused. The queue now waits while any editable field is focused or an auth request is active, observes activity across all visible form controls, refuses timed-out/low-budget idle callbacks, and uses a conservative no-timeout idle schedule. Authentication/database logic and production data are unchanged."
 }
