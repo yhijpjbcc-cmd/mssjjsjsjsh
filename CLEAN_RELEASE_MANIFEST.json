@@ -1,7 +1,7 @@
 {
-  "buildId": "SADA-4.0-R27.35-INDEXED-AUTH-DEADLINE-20261211-01",
+  "buildId": "SADA-4.0-R27.36-BUILD-PREFLIGHT-RUNTIME-AUTH-20261211-01",
   "version": "4.0",
-  "fileCount": 46,
+  "fileCount": 49,
   "runtime": [
     ".node-version",
     "BUILD_ID.txt",
@@ -26,7 +26,8 @@
     "service-catalog-identity.js",
     "telegram-bot-polling.js",
     "translation-providers.js",
-    "version.txt"
+    "version.txt",
+    "preflight.js"
   ],
   "documentation": [
     "R27.26_CHANGELOG_AR.md",
@@ -37,7 +38,8 @@
     "R27.33_RESPONSIVE_INPUT_AUDIT_AR.md",
     "RAILWAY_STORAGE_SETUP_AR.md",
     "R27.34_INTERACTION_CONTROLS_AUDIT_AR.md",
-    "R27.35_AUTHENTICATION_FLOW_AUDIT_AR.md"
+    "R27.35_AUTHENTICATION_FLOW_AUDIT_AR.md",
+    "R27.36_RAILWAY_BUILD_FIX_AR.md"
   ],
   "retainedTests": [
     "tests/r27-28-boot-readiness-regression.js",
@@ -52,8 +54,9 @@
     "tests/r27-32-theme-and-offer-catalog-smoke.js",
     "tests/r27-33-interactive-runtime-scheduler-smoke.js",
     "tests/r27-34-interaction-controls-regression.js",
-    "tests/r27-35-authentication-flow-smoke.js"
+    "tests/r27-35-authentication-flow-smoke.js",
+    "tests/r27-36-build-auth-independent-smoke.js"
   ],
   "excluded": "Secrets, environment files, live SQLite databases, node_modules, runtime data and temporary files are not included in the deployable ZIP.",
-  "changeSummary": "R27.35 fixes the stuck authentication path. SQLite identity lookups use a users-only partial scalar index and fetch only matching records; duplicate usernames fail safely. Login no longer rebuilds users.json in SQLite-primary mode, and registration writes directly to the primary SQLite account store after indexed duplicate checks. Successful login updates only the matched user row; legacy plaintext password hashes migrate to scrypt in that row. Password scrypt verification is asynchronous. Browser login/register requests have a 15-second abort deadline; CAPTCHA loading has a 6.5-second deadline; buttons restore in finally; localStorage failures cannot block an established session. The retained end-to-end auth test runs a production-mode server against 2,502 synthetic SQLite accounts plus 12,000 unrelated catalog rows and verifies username/email login, bad credentials, admin login, session, CAPTCHA, duplicate registration, legacy hash migration, and new-account registration/login. npm run build includes all release regression checks. No production database, secrets, or user credentials are bundled."
+  "changeSummary": "R27.36 fixes the Railway image build failure introduced by R27.35. The previous inline preflight incorrectly required ADMIN_EMAIL plus ADMIN_PASSWORD/ADMIN_PASSWORD_HASH or a bundled admin-auth.json during image build. This project stores its existing admin verifier in persistent runtime settings/SQLite, and production secrets must not be injected into the build container. The preflight is now a standalone script with actionable diagnostics; it validates files, Node 22.23+, release identifiers, early login shell, deferred runtime protections, and Railway readiness/backup configuration without requiring or packaging admin credentials. All R27.35 authentication and R27.34 interaction regression tests are retained. A dedicated R27.36 regression test runs the preflight with ADMIN_EMAIL, ADMIN_PASSWORD, and ADMIN_PASSWORD_HASH removed to ensure future image builds do not require production auth secrets."
 }
