@@ -346,7 +346,7 @@ function purgeCatalogServiceSnapshots(){
 purgeCatalogServiceSnapshots();
 const APP_NAME = 'صدى العراق';
 const APP_VERSION = '4.0';
-const BUILD_ID = 'SADA-4.0-R27.17-SNOW-RESTORE-CATALOG-RECOVERY-CACHE-20261208-01';
+const BUILD_ID = 'SADA-4.0-R27.18-MENU-CAPTCHA-PERFORMANCE-20261212-01';
 // Keep the owner's admin identity available after packaging, but store only a scrypt hash
 // in the project. Railway variables can still explicitly override this packaged credential.
 function loadBundledAdminAuth(){
@@ -561,7 +561,7 @@ async function releaseAsiacellOperationLock(lock){
   if(!lock?.path||!lock.owner)return;
   try{await firebaseTransaction(lock.path,current=>current&&current.owner===lock.owner?{write:true,value:null,result:{released:true}}:{write:false,result:{released:false}},4000,4)}catch(_){/* The lease expires automatically; never retry a money-moving provider call here. */}
 }
-const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:30}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:180}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
+const RATE_RULES = { auth:{window:60_000,max:12}, captcha:{window:60_000,max:90}, email:{window:10*60_000,max:5}, registerEmail:{window:10*60_000,max:10}, provider:{window:60_000,max:20}, order:{window:60_000,max:20}, translation:{window:60_000,max:180}, api:{window:60_000,max:60}, general:{window:60_000,max:60} };
 // SECURITY (1.6.29-p1): the left-most X-Forwarded-For value is chosen by the caller and let attackers reset every
 // rate limit (login, register, API) by changing it. Railway's proxy appends the real client IP on the right, so
 // use the TRUSTED_PROXY_HOPS-th value from the right (default 1). TRUSTED_PROXY_HOPS=0 restores the legacy behaviour.
